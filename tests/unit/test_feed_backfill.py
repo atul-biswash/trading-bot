@@ -300,7 +300,9 @@ async def test_a_two_bar_hole_is_repaired_by_one_ranged_read(
     assert len(client.reads) == 1
     assert (client.reads[0]["limit"], client.reads[0]["start_time"]) == (2, bar(6).open_time)
     assert client.reads[0]["end_time"] == bar(7).open_time
-    assert vars(lines(caplog, "feed_backfilled")[0]).get("bars") == 2
+    done = lines(caplog, "feed_backfilled")
+    assert len(done) == 1
+    assert vars(done[0]).get("bars") == 2
     assert hooks.notified == [5, 8]
 
 
@@ -561,14 +563,26 @@ async def test_a_failed_read_leaves_the_gap_guard_unchanged(
 async def test_a_read_that_never_returns_is_cut_off_at_the_deadline(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """MUTATION: drop the outer ``wait_for`` -- this test never returns (the harness times out)."""
+    """The handler returns within the deadline even though the read never does.
+
+    The test's own limit is `pytest.fail`, so a handler that does not return is an
+    unmet assertion and not a ``TimeoutError`` escaping the test body (a crash).
+
+    MUTATION: drop the outer ``wait_for`` -- the handler never returns and the test
+    fails at its own two-second limit.
+    """
     provider, _client, stream, _hooks = await started(hang=True, deadline_s=0.05)
     with caplog.at_level(logging.INFO, logger=_LOGGER):
         await stream.emit(*_BTC, bar(5))
-        await asyncio.wait_for(stream.emit(*_BTC, bar(8)), timeout=2.0)
+        try:
+            await asyncio.wait_for(stream.emit(*_BTC, bar(8)), timeout=2.0)
+        except TimeoutError:
+            pytest.fail("the handler did not return within the deadline")
 
     _assert_the_guard_stands(provider, caplog)
-    assert vars(lines(caplog, "feed_backfill_failed")[0]).get("reason") == "deadline"
+    failed = lines(caplog, "feed_backfill_failed")
+    assert len(failed) == 1
+    assert vars(failed[0]).get("reason") == "deadline"
 
 
 async def test_an_empty_answer_is_a_failure(caplog: pytest.LogCaptureFixture) -> None:
@@ -578,7 +592,9 @@ async def test_an_empty_answer_is_a_failure(caplog: pytest.LogCaptureFixture) ->
         await stream.emit(*_BTC, bar(8))
 
     _assert_the_guard_stands(provider, caplog)
-    assert vars(lines(caplog, "feed_backfill_failed")[0]).get("reason") == "empty"
+    failed = lines(caplog, "feed_backfill_failed")
+    assert len(failed) == 1
+    assert vars(failed[0]).get("reason") == "empty"
 
 
 _BAD_ANSWERS: dict[str, tuple[str, Callable[[], list[Candle]]]] = {
@@ -654,6 +670,7 @@ async def test_the_read_is_bounded_per_call_and_in_attempts() -> None:
     await stream.emit(*_BTC, bar(5))
     await stream.emit(*_BTC, bar(7))
 
+    assert len(client.reads) == 1
     assert (client.reads[0]["timeout_s"], client.reads[0]["attempts"]) == (1.5, 2)
 
 
@@ -762,7 +779,9 @@ async def test_each_pair_is_repaired_on_its_own_grid_and_one_failure_spares_the_
     assert indices(provider, _ETH) == [0, 1, 2, 3, 4, 5, 8]
     assert provider.bars_since_gap(*_BTC) is None
     assert provider.bars_since_gap(*_ETH) == 1
+    assert len(client.reads) == 2
     by_pair = {(r["symbol"], r["timeframe"]): r for r in client.reads}
+    assert set(by_pair) == {_BTC, _ETH}
     assert by_pair[_BTC]["start_time"] == bar(6).open_time
     assert by_pair[_ETH]["start_time"] == bar(6, symbol="ETHUSDT", timeframe="5m").open_time
     assert by_pair[_ETH]["end_time"] == bar(7, symbol="ETHUSDT", timeframe="5m").open_time
