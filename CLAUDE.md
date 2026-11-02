@@ -1443,6 +1443,25 @@ data.
   > still needs cross-pass state the driver refuses to hold, so the escalation
   > half of site 4 is still not built. And the refusal half has now fired once
   > in production (`M5k-124`).
+
+  > **ANNOTATED AT M5o P162 (H6, R-OD): *"and the buffer does not backfill"*, in
+  > the first paragraph's list of what the shortest timeframe is a floor
+  > beneath, IS NO LONGER TRUE OF A HOLE THE REPAIR CLOSES.** The sentence read
+  > *"add every bar that never arrived because the feed dropped and the buffer
+  > does not backfill."* From `fa805ed`, when a live closed bar arrives more
+  > than one timeframe after the buffer's newest, the provider fetches the
+  > missing bars over REST before appending it and inserts them without
+  > notifying any subscriber (R-OF); a hole of `min(buffer_size, 1000)` bars or
+  > more is repaired by a reseed. **What survives, and it is the bullet's
+  > argument:** the shortest timeframe is still a floor and not a bound. A
+  > failed, empty or defective answer leaves the hole and the gap guard exactly
+  > as before; a partial answer leaves a smaller one; a hole with no live bar
+  > after it is not repaired at all; a backtest keeps every hole it was given
+  > (`backfill=False`); and the repair's own worst case, 3.5 s, is charged to
+  > the candle pipeline and is not a term in the coherence validator (the
+  > owner's question, `M5o-073`). The staleness stamp, the refusal and the
+  > escalation half above are untouched. Recorded in `docs/RUN_LEDGER.md`
+  > section 91 and the results section after it.
 - **An exit must always be permitted — that rule governs *limits*, not
   venue-state uncertainty.** A limit that could trap an open position would be a
   risk rule that creates risk, which is why no limit gates a `CLOSE`. It does
