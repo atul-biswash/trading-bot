@@ -8730,3 +8730,70 @@ The digests of the saved responses (`klines_BTCUSDT_1m.json`, `klines_ETHUSDT_5m
 - `M5o-076`: a ranged klines read answers exactly the open times asked for, both ends inclusive, and costs weight 2; the adapter's two assumptions about `startTime` and `endTime` hold on Testnet. MEASURED.
 - `M5o-077`: Testnet's per-minute request-weight limit is 6000 (`REQUEST_WEIGHT`, `MINUTE`, 1), with `ORDERS` 50 per 10 s and 160000 per day and `RAW_REQUESTS` 300000 per 5 minutes; H1's +5 per entry and H6's 2 per repair together are 0.23% of one minute's budget in the worst case, so weight does not bind either. This closes `M5o-052` for Testnet only. MEASURED (the figures), REASONED (the headroom).
 - `M5o-078`: 252 fields of 42 venue bars equal the S4 frozen store's, exponent included, with no venue-only or store-only open; a first comparison against the development tree's stale store read 0 bars and was not taken as a result. MEASURED.
+
+## 93. M5o P162 H6: the arming audit's predicted kills, committed before the survey runs (P162 C10, R-T, R-DQ)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, UNMEASURED. **The survey that scores these predictions has not been run when this section is committed**, and the spec it reads (`h6_spec.json`, in the session scratchpad and carried here in substance) was written first.
+
+**How the predictions were made.** Each by reading the assertions of the tests downstream of the mutated point, not their names (*reason from what a thing reaches*), by checking that each fixture can express the mutation (`M5e-079`: say what the mutated code now DOES), and by asking of every test that reaches the point whether its assertion looks at what the mutation moves (`M5e-022`, `M5i-095`). **The rule for a miss** is the owner's from M5k: more kills than predicted is recorded; fewer HALTS the survey until each missing kill is explained.
+
+**Two hardenings made before predicting, because a prediction is a review instrument** (`M5e-051`). Writing the predictions found tests that would have failed by a crash and not by a wrong value, the defect `M5o-063` recorded in H1: the deadline test's own two-second limit raised `TimeoutError` out of the test body (now `pytest.fail`), and four assertions indexed a record or a read before asserting the count (now each asserts the length first). They were made in the commit before this section, under the full gate.
+
+**Where and how it runs.** `scripts/worktree_survey.py`, in a detached worktree of the commit under test outside the repository, git's fsmonitor disabled for it, credential slots blanked, the import location of `trading_bot` and `tests` proven inside the worktree before any result counts, an unmutated baseline required green, every restore shown SHA-equal, and the worktree removed after. No file is copied in (the spec's `copy` is empty): the tests are committed, so the worktree's own bytes are the bytes under test. Six test files run each time: `test_feed_backfill`, `test_market_data`, `test_replay`, `test_binance_client`, `test_n4_trade_counts` and `test_backtest_engine`.
+
+### 1. The 30 mutations and their predicted kills
+
+`F` is `tests/unit/test_feed_backfill.py`. Kills are counted by test, a parametrised test counted by its variants. "What it now does" is `M5e-079`'s sentence.
+
+| # | File | What the mutated code now does | Predicted kills | Count |
+|---|---|---|---|---|
+| q01 | `market_data.py` | the handler never calls the repair | every `F` test whose success or failure LINE depends on it (the 1-bar, 2-bar, gap-free, no-subscriber, precedes, reconnect, three reseed-insert-shape, reseed-clears, failed-read, deadline, empty-answer, nine defect variants, two partial variants, bound, off-grid, two-pair, two timeframe variants, engine no-signal and next-bar tests) | **31** |
+| q02 | `market_data.py` | a bar exactly one step after the last (the normal case) is treated as a hole: a read per contiguous bar | the tests that count reads or failure lines (1-bar, 2-bar, precedes, reconnect, the three reseed shapes, failed-read, deadline, empty-answer, nine defect variants, two partial variants, bound, contiguous, stale, off-grid, two-pair, two timeframe variants) | **28** |
+| q03 | `market_data.py` | an off-grid live bar is no longer refused by the repair, and a read is made for it | `test_an_off_grid_live_bar_is_not_repaired` | 1 |
+| q04 | `market_data.py` | a hole exactly as long as the buffer is inserted, not reseeded (`>` for `>=`) | `test_a_hole_as_long_as_the_buffer_is_repaired_by_a_reseed` | 1 |
+| q05 | `market_data.py` | the reseed threshold ignores the REST page | `test_a_hole_longer_than_one_rest_page_is_a_reseed_not_a_huge_insert` | 1 |
+| q06 | `market_data.py` | an empty reseed is accepted and the buffer is left empty | `test_an_empty_reseed_answer_leaves_the_old_buffer_and_its_gap_record` | 1 |
+| q07 | `market_data.py` | a reseed leaves the old gap record in place | `test_a_reseed_clears_an_older_gap_record` | 1 |
+| q08 | `market_data.py` | the insert does not drop the memoised frame itself | **none: an equivalent mutant, declared** (`_append` drops the frame when it appends the live bar that always follows) | **0** |
+| q09 | `market_data.py` | the repaired bars are inserted newest first | the 2-bar, gap-free, no-subscriber, reconnect, one-short-of-the-buffer and next-bar tests | 6 |
+| q10 | `market_data.py` | each repaired bar is also passed to `_notify` | the 1-bar, 2-bar, no-subscriber, reconnect, two-pair, engine no-signal and next-bar tests | 7 |
+| q11 | `market_data.py` | a failed fetch is logged under a misspelled reason | `test_a_failed_read_leaves_the_gap_guard_unchanged` | 1 |
+| q12 | `market_data.py` | a deadline is reported as a fetch failure | `test_a_read_that_never_returns_is_cut_off_at_the_deadline` | 1 |
+| q13 | `market_data.py` | the repair has no outer deadline | the same test, by its own `pytest.fail` | 1 |
+| q14 | `market_data.py` | three attempts, not two | `test_the_read_is_bounded_per_call_and_in_attempts` | 1 |
+| q15 | `market_data.py` | a 2.5 s call timeout, not 1.5 | the same test | 1 |
+| q16 | `market_data.py` | descending order is not refused | `[descending order]` | 1 |
+| q17 | `market_data.py` | an off-grid bar is not refused | `[an off-grid open time]` | 1 |
+| q18 | `market_data.py` | a bar after the live bar is not refused | `[a bar after the range]` | 1 |
+| q19 | `market_data.py` | a bar equal to the buffered newest, or to the live bar, is not a duplicate | `[the newest bar already buffered]`, `[the live bar itself]` | 2 |
+| q20 | `market_data.py` | a forming bar is not refused | `[a forming bar]` | 1 |
+| q21 | `market_data.py` | an empty answer is not refused as empty | `test_an_empty_answer_is_a_failure` | 1 |
+| q22 | `market_data.py` | another series' bar is not refused | `[another symbol's bar]` | 1 |
+| q23 | `market_data.py` | the `backfill` flag is ignored | `test_a_provider_built_without_backfill_leaves_every_hole_alone` and the two N4 outcome tests | 3 |
+| q24 | `market_data.py` | a forming live bar is repaired against | `test_a_forming_bar_makes_no_read` | 1 |
+| q25 | `market_data.py` | the response is not validated at all | the nine defect variants, the empty-answer test, and two pre-existing gap tests whose fake's seeded bars are then inserted ahead of the live bar (`test_a_missing_bar_records_one_gap_and_logs_it_once`, `test_a_second_gap_replaces_the_first_and_logs_again`) | **12** |
+| q26 | `market_data.py` | a reseed asks for `buffer_size` bars, not `history_limit` | the buffer-length, REST-page and reseed-clears tests | 3 |
+| q27 | `binance_client.py` | the adapter drops `attempts` | `test_get_klines_bounds_one_call_and_its_attempts` | 1 |
+| q28 | `binance_client.py` | the adapter drops the per-call timeout | the same test | 1 |
+| q29 | `replay.py` | the replay refuses only a ranged read with a start | `test_a_ranged_read_is_refused_so_a_backtest_keeps_its_holes` | 1 |
+| q30 | `backtesting/engine.py` | the backtest root leaves the repair on | the two N4 outcome tests | 2 |
+
+**Totals:** 30 mutations, **114 predicted kills** (31+28+1+1+1+1+1+0+6+7+1+1+1+1+1+1+1+1+2+1+1+1+3+1+12+3+1+1+1+2), 29 of them predicted to fail at least one test. **q08 is predicted to fail none and is the survey's deliberate equivalent mutant**: its prediction is the empty set, so the survey reads it as MATCH when nothing fails and as MORE if a test does, and a kill would mean a path on which a repaired buffer is read before the live bar is appended, which is a finding. **No mutation is predicted to be a crash.** A crash (a test's own unpack, an index error) would be recorded as one and as a miss against a prediction of a kill.
+
+### 2. The abstentions, in advance
+
+Declared in the spec beside each mutation, and stated here for the ones that are not obvious:
+
+- **q01 and q02 abstain from the failed-reseed and empty-reseed tests.** They call `_repair_hole` directly, so the handler's call is not on their path (q01), and an extra read on a contiguous bar cannot reach a state they build (q02).
+- **q02 abstains from the gap-free-frame, no-subscriber, engine and reseed-clears tests, and from the seven pre-existing gap tests.** An extra read on a contiguous bar logs one more failure line and changes no buffer, no signal and no assertion they make; the pre-existing tests select records by event.
+- **q09 abstains from every one-bar-hole fixture**: reversing one bar changes nothing.
+- **q10 abstains from the tests that read state AT the read** (precedes-append) or attach no subscriber to what the repair inserts.
+- **q16 to q22 each abstain from the other eight defect variants**, because each variant has exactly one defect and an earlier rule catches the others; q19 is the one mutation that two variants share.
+- **q25 abstains from five of the seven pre-existing gap tests**: their fake answers a ranged read with the seeded bars, which q25 inserts ahead of the live bar, and only two of the seven read the gap's size or start.
+- **q23 and q30 may reach `test_backtest_engine` or `test_replay`** through the extra failure lines. Neither was found to count provider log records; any kill there is recorded as MORE and diagnosed.
+
+### 3. What this section does not establish
+
+- It does not establish that the 114 are right; the survey does, and a miss is recorded either way.
+- It does not cover the stream (`websocket_client.py` is not edited), the watchdog, the engine or the coherence validator, none of which H6 changed.
+- It does not mutate the log text of `feed_backfilled`'s fields other than through the tests that read them (`bars`, `mode`, `still_missing`, `from`, `to` are each read by a test; `symbol` and `timeframe` by two), so a mutation of a field only the first test reads would be caught by that one test.
