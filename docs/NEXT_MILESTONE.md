@@ -450,6 +450,8 @@ is not mainnet's, and only mainnet history is long enough.
 
 *Arming condition:* **whoever next edits `main` in `scripts/download_data.py` or adds a start time to `ExchangeClient.get_klines` in `core/interfaces.py`.**
 
+> **ANNOTATED AT M5o P162 (H6): *"`ExchangeClient.get_klines` in `core/interfaces.py` takes `limit` and no start time"* IS NO LONGER TRUE, AND THIS CONDITION'S SECOND CLAUSE FIRED.** `b901254` added `start_time` and `end_time` (and `timeout_s` and `attempts`) to the port, to the Binance adapter and to the replay client, for U12's repair. **The S1 design question this paragraph left open was settled otherwise before then**, by the recorder and the historical store (`data/kline_recorder.py` builds its own keyless `startTime` request through an injected fetcher), and nothing about S1 changes: neither the recorder nor `scripts/download_data.py` was edited or now needs the port. **REAFFIRMED, not resolved:** the condition's first clause (`main` in `scripts/download_data.py`) is untouched, and the port's range is available to whoever builds a downloader on it. Recorded in `docs/RUN_LEDGER.md`'s arming-audit section after section 93.
+
 > **ANNOTATED AT M5m P99, BY THE OWNER'S RULINGS: THREE SENTENCES OF S1 NO LONGER
 > DESCRIBE ITS SCOPE.** The rulings, verbatim:
 >
