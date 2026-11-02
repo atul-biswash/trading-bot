@@ -436,6 +436,9 @@ async def backtest_system(
             history_limit=config.data.history_limit,
             buffer_size=config.data.buffer_size,
             owns_client=False,
+            # H6's REST repair is a live-feed repair. A stored series' holes are what a
+            # backtest measures, so they stay gaps: no read, and no line per hole.
+            backfill=False,
         )
         for pair in selected:
             provider.track(pair.symbol, pair.timeframe)

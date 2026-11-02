@@ -44,6 +44,23 @@ Missing bars are still never fetched: a REST backfill is deferred by the project
 owner's ruling, P91 pin 4. What survives: everything above, including that the
 buffer stays ordered and may be incomplete.)
 
+(ANNOTATED AT M5o P162, H6, R-OF: **the backfill is now built, and "Gaps are not
+backfilled" and "Missing bars are still never fetched" above are no longer true of a
+hole the repair closes.** When a live closed bar arrives more than one timeframe after
+the buffer's last, :meth:`BufferedMarketDataProvider._repair_hole` fetches the missing
+bars over REST BEFORE that bar is appended, because the bars before it would otherwise
+be dropped as stale. A repaired bar is inserted into the buffer and reaches NO
+subscriber and NO chain observer; the live bar is then appended and notified normally,
+on a gap-free buffer. The fetch is bounded (1.5 s a call, 2 attempts, 4.0 s in all). If
+it fails, or the response is empty or has any defect, nothing is written and the gap
+guard stands exactly as before: the live bar's append records the gap. A partial answer
+is inserted and the bars still missing are a smaller gap. A hole at least as long as the
+buffer, or than one REST page, is repaired by a RESEED of the whole buffer, never by a
+partial insert. The stream has no reconnect hook and needs none: the first bar after a
+reconnect is what reveals the hole. What survives: the append gate, its three cases, the
+single latest-gap record and everything that reads it, and that a hole is never repaired
+when no live bar arrives to reveal it.)
+
 Concurrency
 -----------
 State is mutated only from inside the asyncio event loop — by ``start()`` during
@@ -57,11 +74,12 @@ methods directly.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -94,7 +112,30 @@ INDEX_NAME: Final = "open_time"
 _DEFAULT_HISTORY_LIMIT: Final = 500
 _DEFAULT_BUFFER_SIZE: Final = 1000
 
+#: The repair's bound (H6). It runs on the candle pipeline BEFORE the handler chain, so it
+#: is a budget and not an abstinence: one round trip is cut off at 1.5 s, a failing read is
+#: tried at most twice (1.5 + the client's 0.5 s first backoff + 1.5 = 3.5 s), and the
+#: whole repair is cut off at 4.0 s whatever the client does. Not a term in the config
+#: coherence check; whether it belongs there is the owner's (docs/RUN_LEDGER.md section 91).
+_BACKFILL_CALL_TIMEOUT_S: Final = 1.5
+_BACKFILL_ATTEMPTS: Final = 2
+_BACKFILL_DEADLINE_S: Final = 4.0
+
+#: The most bars one klines request returns. A hole of this many bars or more cannot be
+#: fetched in one call, so it is repaired by a reseed.
+_KLINES_PAGE: Final = 1000
+
+_MILLISECOND: Final = timedelta(milliseconds=1)
+
 _Key = tuple[str, str]
+
+
+class _BackfillRefusedError(Exception):
+    """A repair that must not be applied; ``reason`` is the short code the log line carries."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +151,42 @@ class _Gap:
     missing_bars: int
     last_before: datetime
     resumed_from: datetime
+
+
+def _refusal_reason(
+    candles: Sequence[Candle], key: _Key, last: datetime, revealing: datetime, step: timedelta
+) -> str | None:
+    """Why a ranged response must not be inserted, or ``None`` if every bar in it is sound.
+
+    The response is asked to be the bars that OPEN strictly between ``last`` (the
+    buffer's newest bar) and ``revealing`` (the live bar that showed the hole), on
+    the timeframe's grid anchored at ``last``, closed, for this series, strictly
+    increasing. **One defect refuses the whole response**, not the bar: a venue
+    answer that repeats a bar or invents an off-grid one is not one to take the
+    rest of on trust. The reasons are the codes the ``feed_backfill_failed`` line
+    carries, and each has a test that produces it alone.
+    """
+    if not candles:
+        return "empty"
+    seen: set[datetime] = set()
+    previous = last
+    for candle in candles:
+        if candle.symbol.upper() != key[0] or candle.timeframe != key[1]:
+            return "wrong_series"
+        if not candle.is_closed:
+            return "forming_bar"
+        opened = candle.open_time
+        if opened in (last, revealing) or opened in seen:
+            return "duplicate_bar"
+        if opened < last or opened > revealing:
+            return "out_of_range"
+        if (opened - last) % step:
+            return "off_grid"
+        if opened < previous:
+            return "out_of_order"
+        seen.add(opened)
+        previous = opened
+    return None
 
 
 def _key(symbol: str, timeframe: str) -> _Key:
@@ -177,6 +254,8 @@ class BufferedMarketDataProvider(MarketDataProvider):
         buffer_size: int = _DEFAULT_BUFFER_SIZE,
         owns_client: bool = False,
         clock: Callable[[], float] = time.monotonic,
+        backfill_deadline_s: float = _BACKFILL_DEADLINE_S,
+        backfill: bool = True,
     ) -> None:
         """Build a provider over injected ports.
 
@@ -184,16 +263,28 @@ class BufferedMarketDataProvider(MarketDataProvider):
         ``True`` only when :meth:`create` built the client itself; an injected
         client belongs to the caller, and silently closing someone else's
         connection pool is a nasty surprise in a long-lived process.
+
+        ``backfill_deadline_s`` cuts off one REST repair of a feed hole; it is a
+        parameter so a test can prove the cut-off without waiting four seconds.
+
+        ``backfill=False`` turns the repair off: no read is made and no line is
+        logged for a hole, which then stays a gap exactly as before H6. The
+        backtest root passes it, because the hole in a stored series is what a
+        backtest measures (R-DZ is the owner's); every live path keeps the default.
         """
         if history_limit < 1:
             raise ValueError("history_limit must be >= 1")
         if buffer_size < history_limit:
             raise ValueError("buffer_size must be >= history_limit")
+        if backfill_deadline_s <= 0:
+            raise ValueError("backfill_deadline_s must be > 0")
 
         self._client = client
         self._stream = stream
         self._history_limit = history_limit
         self._buffer_size = buffer_size
+        self._backfill_deadline_s = backfill_deadline_s
+        self._backfill = backfill
         self._owns_client = owns_client
 
         self._buffers: dict[_Key, deque[Candle]] = {}
@@ -326,6 +417,11 @@ class BufferedMarketDataProvider(MarketDataProvider):
         missed and not backfilled (see the module docstring). The window is
         bounded by the seeding round-trips, typically well under a second for a
         handful of pairs, which is far shorter than the shortest supported bar.
+
+        (ANNOTATED AT M5o P162, H6: **"missed and not backfilled" is no longer
+        true of that window.** The first live bar reveals a bar missed inside it
+        as a one-bar hole and the repair fetches it. What survives: the ordering
+        and the window's size.)
         """
         if self._started:
             return
@@ -533,6 +629,190 @@ class BufferedMarketDataProvider(MarketDataProvider):
             },
         )
 
+    # -- feed-hole repair (H6, R-OF) ----------------------------------------
+    async def _repair_hole(self, key: _Key, candle: Candle) -> None:
+        """Close the hole in front of ``candle`` from REST, if there is one. Never raises.
+
+        **R-OF.** A repaired bar restores the buffer's continuity and reaches NO
+        subscriber and NO chain observer: this method inserts into the buffer and
+        nothing else. The live ``candle`` is appended and notified by the caller as
+        any live bar is, on the repaired buffer. A failure leaves the buffer as it
+        was and the existing gap guard stands: :meth:`_append` records the gap when
+        it appends the live bar, exactly as it did before a repair existed.
+
+        **Only a failure to LEARN anything is caught here.** ``Exception`` is caught
+        so that a repair can never cost the live bar; a cancellation is a
+        ``BaseException`` and propagates, so a stop still stops. The buffer is
+        written only after the response is fully validated and with no ``await``
+        between the check and the write, so a cut-off can only ever strike a read.
+        """
+        buffer = self._buffers[key]
+        if not self._backfill or not candle.is_closed or not buffer:
+            return
+        last = buffer[-1].open_time
+        step_ms = timeframe_to_ms(key[1])
+        delta_ms = (candle.open_time - last) // _MILLISECOND
+        if delta_ms <= step_ms:
+            return  # contiguous, re-delivered or stale: nothing is missing
+        step = timedelta(milliseconds=step_ms)
+        first_missing = last + step
+        last_missing = candle.open_time - step
+        if delta_ms % step_ms:
+            self._log_backfill_failed(key, first_missing, last_missing, 0, "off_grid")
+            return
+        missing = delta_ms // step_ms - 1
+        reseed = missing >= min(self._buffer_size, _KLINES_PAGE)
+        try:
+            await asyncio.wait_for(
+                self._reseed(key, first_missing, last_missing, missing)
+                if reseed
+                else self._insert_missing(key, last, candle.open_time, step, missing),
+                timeout=self._backfill_deadline_s,
+            )
+        except _BackfillRefusedError as exc:
+            self._log_backfill_failed(key, first_missing, last_missing, missing, exc.reason)
+        except TimeoutError:
+            self._log_backfill_failed(key, first_missing, last_missing, missing, "deadline")
+        except Exception as exc:
+            self._log_backfill_failed(
+                key, first_missing, last_missing, missing, "fetch_failed", exc
+            )
+
+    async def _insert_missing(
+        self, key: _Key, last: datetime, revealing: datetime, step: timedelta, missing: int
+    ) -> None:
+        """Fetch the ``missing`` bars between ``last`` and ``revealing`` and insert them in order.
+
+        One ranged read. The response is validated whole before anything is
+        written and a defect refuses all of it, so no bar of an untrustworthy
+        response reaches the buffer. A response with FEWER bars than were missing
+        is not a defect: what the venue returned is inserted, and the bars it did
+        not return are left as a gap, recorded by the same code that records one
+        when a live bar is appended.
+        """
+        candles = await self._client.get_klines(
+            key[0],
+            key[1],
+            limit=missing,
+            start_time=last + step,
+            end_time=revealing - step,
+            timeout_s=_BACKFILL_CALL_TIMEOUT_S,
+            attempts=_BACKFILL_ATTEMPTS,
+        )
+        reason = _refusal_reason(candles, key, last, revealing, step)
+        if reason is not None:
+            raise _BackfillRefusedError(reason)
+
+        buffer = self._buffers[key]
+        for candle in candles:
+            self._record_gap_if_any(key, candle)
+            buffer.append(candle)
+        self._frames.pop(key, None)
+        still_missing = missing - len(candles)
+        _log.info(
+            "%s/%s: backfilled %d of %d missing bar(s) between %s and %s",
+            key[0],
+            key[1],
+            len(candles),
+            missing,
+            candles[0].open_time.isoformat(),
+            candles[-1].open_time.isoformat(),
+            extra={
+                "event": "feed_backfilled",
+                "symbol": key[0],
+                "timeframe": key[1],
+                "from": candles[0].open_time.isoformat(),
+                "to": candles[-1].open_time.isoformat(),
+                "bars": len(candles),
+                "mode": "insert",
+                "still_missing": still_missing,
+            },
+        )
+
+    async def _reseed(
+        self, key: _Key, first_missing: datetime, last_missing: datetime, missing: int
+    ) -> None:
+        """Replace the buffer with the latest ``history_limit`` bars, for a hole too long to insert.
+
+        A hole at least as long as the buffer (or than one REST page) cannot be
+        inserted without evicting the bars the insert just made, so the buffer is
+        REBUILT as the boot seed builds it, through the same gate. **The fetch comes
+        first and the swap second**: a failed or empty answer leaves the old buffer,
+        its gap record and its frame exactly as they were. The swap runs with no
+        ``await`` in it, so nothing observes the half-built buffer.
+        """
+        candles = await self._client.get_klines(
+            key[0],
+            key[1],
+            limit=self._history_limit,
+            timeout_s=_BACKFILL_CALL_TIMEOUT_S,
+            attempts=_BACKFILL_ATTEMPTS,
+        )
+        if any(c.symbol.upper() != key[0] or c.timeframe != key[1] for c in candles):
+            raise _BackfillRefusedError("wrong_series")
+        old_buffer = self._buffers[key]
+        old_gap = self._gaps.pop(key, None)
+        self._buffers[key] = deque(maxlen=self._buffer_size)
+        accepted = sum(1 for c in candles if self._append(key, c))
+        if accepted == 0:
+            self._buffers[key] = old_buffer
+            if old_gap is not None:
+                self._gaps[key] = old_gap
+            self._frames.pop(key, None)
+            raise _BackfillRefusedError("empty")
+        _log.info(
+            "%s/%s: reseeded with %d closed bar(s) to cover %d missing between %s and %s",
+            key[0],
+            key[1],
+            accepted,
+            missing,
+            first_missing.isoformat(),
+            last_missing.isoformat(),
+            extra={
+                "event": "feed_backfilled",
+                "symbol": key[0],
+                "timeframe": key[1],
+                "from": self._buffers[key][0].open_time.isoformat(),
+                "to": self._buffers[key][-1].open_time.isoformat(),
+                "bars": accepted,
+                "mode": "reseed",
+            },
+        )
+
+    def _log_backfill_failed(
+        self,
+        key: _Key,
+        first_missing: datetime,
+        last_missing: datetime,
+        missing: int,
+        reason: str,
+        exc: Exception | None = None,
+    ) -> None:
+        """Say a repair did not happen, and why. The gap guard stands; nothing was written."""
+        extra: dict[str, object] = {
+            "event": "feed_backfill_failed",
+            "symbol": key[0],
+            "timeframe": key[1],
+            "from": first_missing.isoformat(),
+            "to": last_missing.isoformat(),
+            "missing_bars": missing,
+            "reason": reason,
+        }
+        if exc is not None:
+            extra["error_type"] = type(exc).__name__
+            extra["error"] = str(exc)
+        _log.warning(
+            "%s/%s: could not backfill %d missing bar(s) between %s and %s (%s); "
+            "the gap guard stands",
+            key[0],
+            key[1],
+            missing,
+            first_missing.isoformat(),
+            last_missing.isoformat(),
+            reason,
+            extra=extra,
+        )
+
     def _make_handler(self, key: _Key) -> CandleHandler:
         """Build the stream callback for one pair.
 
@@ -542,6 +822,10 @@ class BufferedMarketDataProvider(MarketDataProvider):
         """
 
         async def handler(candle: Candle) -> None:
+            # A hole before this bar is repaired FIRST: once the bar is appended the
+            # bars before it would be dropped as stale. The repair never raises and
+            # notifies nobody, so the live bar below is handled whatever it does.
+            await self._repair_hole(key, candle)
             if not self._append(key, candle):
                 _log.debug(
                     "Ignored non-advancing candle for %s/%s at %s",
