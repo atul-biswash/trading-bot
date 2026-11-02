@@ -8797,3 +8797,88 @@ Declared in the spec beside each mutation, and stated here for the ones that are
 - It does not establish that the 114 are right; the survey does, and a miss is recorded either way.
 - It does not cover the stream (`websocket_client.py` is not edited), the watchdog, the engine or the coherence validator, none of which H6 changed.
 - It does not mutate the log text of `feed_backfilled`'s fields other than through the tests that read them (`bars`, `mode`, `still_missing`, `from`, `to` are each read by a test; `symbol` and `timeframe` by two), so a mutation of a field only the first test reads would be caught by that one test.
+
+## 94. M5o P162 H6: the arming audit scored, section 91's predictions scored, and where H6 stands (P162 C11)
+
+An observation log, so this section only adds; a citation names its file (R-EG). It scores what sections 91 and 93 predicted against what the survey, the gates and the Testnet read observed, and finishes the arming audit. Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED.
+
+### 1. The mutation survey (section 93's 30 mutations, 114 predicted kills)
+
+Run once, with `scripts/worktree_survey.py` in a detached worktree of `aaf17db` (the commit that carries section 93; the only commit after it, `4f1cb3d`, is documents) outside the repository, git's fsmonitor disabled for it, credential slots blank, standard error empty (0 bytes), the import location printed from inside the worktree (`trading_bot` and the `tests` package both resolved under `survey-wt4`) before any result counted, an unmutated baseline of **352 passed** over the six test files, every restore shown SHA-equal (**30 of 30**), every copied file shown intact (none were copied: the tests are committed), and `git worktree list` showing the main worktree only afterwards. Its output has SHA-256 `18baba31660d9627742dbe984900dc2115ced20ae92a8c73d3d4b9cec908bfe6`.
+
+| Result | Count |
+|---|---|
+| mutations that ran | 30 |
+| **MATCH** (predicted set equals observed set) | **30** |
+| MORE (kills beyond the prediction) | 0 |
+| FEWER (a predicted kill absent; would have halted) | 0 |
+| kills observed against 114 predicted | **114** |
+| failures classified as crashes | **0** |
+
+Per mutation, predicted against observed: q01 31/31, q02 28/28, q03 to q07 1/1 each, **q08 0/0**, q09 6/6, q10 7/7, q11 to q18 1/1 each, q19 2/2, q20 to q22 1/1 each, q23 3/3, q24 1/1, q25 12/12, q26 3/3, q27 to q29 1/1 each, q30 2/2. **q08, the declared equivalent mutant, killed nothing in the six files**, as predicted: the insert's own frame drop is redundant with `_append`'s. MEASURED over these six files; it would not be true of a caller that read a repaired buffer between the insert and the live bar's append, and none exists.
+
+**This is the first survey of M5o with no miss in either direction.** H1's had one MORE (q05) and one FEWER that halted it (q14), and both were defects in tests and in a declared abstention. That is recorded as a fact and not as evidence that the predictions were better: the predictions were made after writing the tests and after a hardening commit that removed five crash-shaped assertions, so a clean run is the expected outcome of predicting from the assertions and is no measure of how thorough the tests are. The measure is what the 114 kills reach, and part 2 says what they do not.
+
+### 2. What the survey does and does not establish
+
+- **It establishes** that each of the repair's rules is held by a test that fails by an assertion on a wrong value, singly: the handler's call (q01), the hole test (q02, q03), the reseed threshold at both of its terms and the reseed's own atomicity (q04 to q07, q26), insertion order and the no-notification rule (q09, q10), the failure reasons (q11, q12), the deadline and the two bound constants (q13 to q15), each of the validator's nine rules (q16 to q22, q25), the flag and its seam to the backtest root (q23, q24, q30), and the adapter's and replay client's parts of the port (q27 to q29).
+- **q25 confirms M5o-072 by measurement.** With the validator removed, exactly two of the seven pre-existing gap tests died (`test_a_missing_bar_records_one_gap_and_logs_it_once` and `test_a_second_gap_replaces_the_first_and_logs_again`) and five did not, as predicted; and with the handler's call removed (q01) **none** of the seven died. So they pass through the failure path and abstain from "backfill disabled", which section 91 said by reasoning (`M5o-072`, REASONED) and this section now measures.
+- **q23 and q30 hold the seam to the backtest root from both sides.** Ignoring the flag in the provider (q23) and leaving it on in the root (q30) each kill exactly the two N4 outcome tests, which count the backtest's log records. No test constructs `backtest_system` and asserts the flag; the N4 count is the whole of that seam (`M5o-075`).
+- **It does NOT establish** anything about the venue: every fixture is scripted, and the repair has never run against a real feed drop (`M5o-083`).
+
+### 3. Section 91's predictions, scored
+
+| Prediction | Observed | Verdict |
+|---|---|---|
+| each fixture's outcome (the rows of 3a) | 40 of the file's 41 tests passed on their first run, against code written to them; the 41st (the `backfill=False` test) was added after the gate found the N4 failures | HELD |
+| **36 new tests, range 32 to 40** (32 in the file, 3 adapter, 1 replay) | **46**: 41 in the new file (nine refusal variants and not seven, the `backfill=False` test, and the engine control arms), 4 adapter and 1 replay | **MORE, outside the range** |
+| the gate after the last code commit about **5636 passed**, range 5632 to 5640 | **5646 passed, 4 skipped, 3 warnings** (5600 before H6, +5 at `b901254`, +41 at `fa805ed`) | MORE, outside the range, and it follows from the line above |
+| `ruff format` one file more, `mypy` unchanged, `ruff check` clean | 274 files before and **275** after for `ruff format`; mypy **136** source files, unchanged by H6 (no `src/` file was added); `ruff check` clean | HELD |
+| a klines request weighs 2 whatever its `limit`; a repair is 1 call and weight 2, a retried failure at most 2 calls and weight 4 | **2** at 30 bars and at 12 bars, from the venue's own counter (section 92); the 1-call and 2-attempt figures are the code's constants, pinned by q14 and q15 | HELD for the weight (MEASURED); the call counts are the code's (pinned) |
+| **zero existing assertions change** | **zero were changed**, but **two existing tests FAILED** at the first full gate of the provider commit: `test_n4_trade_counts::test_filled_fok_refused_and_expired_are_distinct_and_in_their_fields[10-6]` and `[1000-0]`, which count the backtest's log records and read 6 for 3, because the replay client's refusal logged one `feed_backfill_failed` line per hole | **MISSED**, in the one direction section 91 had named as a caveat (*any test that counts the provider logger's WARNING records after a gap*), and fixed by design (`backfill=False` at the backtest root) with the assertions untouched |
+| three helper definitions change (two fakes and `ReplayClient`) | the two fakes in `test_market_data.py` and `test_modes.py` and `ReplayClient`, plus the port and the adapter | HELD |
+| `test_get_klines_passes_params_and_all_candles_closed` does not change | unchanged and passing | HELD |
+| the seven pre-existing gap tests pass through the failure path and abstain from "backfill disabled" | measured by q01 (0 of 7 killed) and q25 (2 of 7) | HELD, now MEASURED |
+| `test_live_engine`'s gap tests never reach the new code | unchanged and passing; they use a fake provider | HELD |
+
+**Daemon counts** around every full gate this prompt ran: 3 before, 3 after and 3 after 30 s, the same as at H1's close. The unexplained +1 of H1's `M5o-049` did not recur.
+
+### 4. The arming audit
+
+`scripts/check_arming_conditions.py` was run against the four documents that carry conditions, and the output kept (the session scratchpad's `arm_h6_*.txt`): `CLAUDE.md` 2 candidates, 2 parsed, 0 unparsed (exit 0); `docs/NEXT_MILESTONE.md` **60 candidates, 59 parsed, 1 unparsed** (Q-C section 3's leg-set condition, the one the owner accepted as unparseable; exit 1); `docs/QB_ESCALATION.md` 1 candidate, 0 parsed, **1 unparsed** (the halt flag's first writer, accepted by ruling at `M5k-118`; exit 1); `docs/QC_PROTECTIVE_ORDERS.md` 0 candidates (exit 0). **The two exit-1 runs are the same two the owner has already accepted, and no third unparsed candidate appeared.** H6 edited, in `src/`: `core/interfaces.py` (`ExchangeClient.get_klines`), `exchange/binance_client.py` (`BinanceClient.get_klines`, `_epoch_ms`), `backtesting/replay.py` (`ReplayClient.get_klines`), `backtesting/engine.py` (the provider's construction in `backtest_system`) and `data/market_data.py` (`BufferedMarketDataProvider`, a new set of methods). Each condition naming one of those, read in full:
+
+| Condition (by content) | Names | Disposition |
+|---|---|---|
+| **U12**: *"whoever next edits `_record_gap_if_any` in `data/market_data.py` to fetch bars, or adds a start time to `ExchangeClient.get_klines` in `core/interfaces.py`"* | `data/market_data.py`, `core/interfaces.py` | **FIRED, and the item is built.** The second clause fired at `b901254`; the first, read literally, did not (the repair is a new method and `_record_gap_if_any` is reused unchanged). Annotated at `b80bd0f` and `dd8eb79` |
+| **S1**: *"whoever next edits `main` in `scripts/download_data.py` or adds a start time to `ExchangeClient.get_klines` in `core/interfaces.py`"* | `core/interfaces.py` | **FIRED (second clause); REAFFIRMED, not resolved.** S1's design question was settled otherwise before H6 (the recorder's own keyless request); nothing about S1 changes. Annotated at `4f1cb3d`, because the sentence *"takes `limit` and no start time"* it rests on was made false |
+| *"whoever writes `paper/simulator.py` or `backtesting/engine.py`"* (U6) | `backtesting/engine.py` | NOT FIRED: the item is struck (*RESOLVED AT M5m P105*) and H6 added a keyword argument to a provider construction, which is not writing an executor substitute |
+| *"whoever next edits the fill model in `backtesting/engine.py`"* | `backtesting/engine.py` | NOT FIRED: the edit is not in the fill model |
+| *"whoever next edits `FeedWatchdog` in `data/watchdog.py`, or `_run` in `exchange/websocket_client.py`"* | the stream and watchdog | NOT FIRED: neither file was edited (the diff below is empty); the repair is entirely on the provider's side of the handler |
+| *"whoever next edits `config/models.py`'s coherence block"* | `config/models.py` | NOT FIRED: not edited. **The question whether the repair's bound belongs in that block is the owner's (`M5o-073`) and is the reason this condition stays armed** |
+| *"whoever next edits `ReconciliationDriver.__call__` ..."* and the other reconciliation, executor, booking, store and sizing conditions | `execution/`, `persistence/`, `risk/`, `engine/modes.py` | NOT FIRED: no file under `execution/` was edited (the diff below is empty); `engine/modes.py` and `persistence/store.py` were not edited either |
+| **The live-trading block**: *"whoever next edits the mode resolution in `Settings.__init__` or `_cmd_run`, or authorises a run in `TradingMode.LIVE`"*; and `refuse_live_trading` (two NEXT_MILESTONE conditions) | `config/settings.py`, `main.py` | **NOT FIRED**: `git diff --stat e10e86c..HEAD -- src/trading_bot/config/settings.py src/trading_bot/main.py scripts/check_testnet.py` is empty. **`CLAUDE.md` did change (`dd8eb79`), by one 19-line hunk at line 1446, inside the staleness bullet; the live-trading block begins at line 1956**, so the block is armed and unedited |
+| `build_placement` (CLAUDE.md, line 873) and the other `execution/placement.py` conditions | `execution/placement.py` | NOT FIRED: not edited |
+| every other NEXT_MILESTONE condition (research protocol, S4 tools, store, census, strategies, `PHASE_HISTORY`, the M5n carried items) | none H6 touched | NOT FIRED |
+
+**The frozen files:** `git diff --stat e10e86c..HEAD` over `scripts/s4_compare.py`, `s4_latch_compare.py`, `s4_wick_annotate.py`, `trade_census.py`, `config.s4.yaml`, `backtesting/sharpe_stats.py`, `scripts/n7_evaluate.py`, `docs/M5N_PREREGISTRATION.md` and `docs/S4_PREREGISTRATION.md` is **empty**. So are `data/watchdog.py`, `exchange/websocket_client.py`, `config/models.py` and everything under `execution/`. The whole of H6's `src/` change is five files, **387 insertions and 6 deletions** (`git diff --stat e10e86c..HEAD -- src scripts`).
+
+### 5. Where H6 stands
+
+**Built, and verified as far as scripts reach:** the port, the adapter, the replay refusal, the repair, the reseed, the validator, the flag, the logging and the R-OF behaviour (a repaired bar reaches no subscriber, a failure leaves the guard as it stood, a long hole is a reseed), by 46 new tests and a 114-kill survey with no miss. **Observed against the venue:** that a ranged read returns exactly the bars asked for and that they equal the recorder store's (252 fields, 0 differing, section 92).
+
+**Not reached, and not claimed:**
+
+- **A repair against a real feed hole.** Every fixture is scripted; the live feed has not dropped since the code existed, and the S4 run's four holes predate it. Whether a real reconnect delivers the revealing bar in the order and at the moment the fixture assumes is REASONED from `_run`.
+- **A range across a store hole.** Neither compared range had one.
+- **The 3.5 s worst case under real latency**, and whether it belongs in the coherence validator (`M5o-073`).
+- **The live venue's klines weight and limits.** Testnet's were read; nothing here says the live venue's are the same.
+- **A hole that no live bar follows** is not repaired by design.
+- **`config/models.py:954`'s string** (*"never backfilled"*) is false for a hole the repair closes and is code (`M5o-070`).
+
+### 6. Findings recorded by this section
+
+- `M5o-079`: the 30-mutation survey scored 30 MATCH, 114 kills against 114 predicted, 0 crashes, 30 of 30 restores SHA-equal, with the declared equivalent mutant q08 killing nothing; the import location was proven inside the worktree and the baseline was 352 passed. MEASURED.
+- `M5o-080`: `M5o-074`, in the provider commit's body, says the work added *"45 tests across C3 and C4"*; the gate says **46** (5600 to 5646: 5 at `b901254` and 41 at `fa805ed`). Annotated here and not amended, the commit being unpushed but the figure a correctness error and not an omission. MEASURED.
+- `M5o-081`: section 91's predictions scored: the fixtures, the weight, the format and mypy counts and the helper changes held; the test count (46 against 32 to 40) and the gate figure (5646 against 5632 to 5640) were MORE; and **"zero existing assertions change" was missed in the direction its own caveat named**, two N4 tests failing at the first gate. The seven pre-existing gap tests' abstention from "backfill disabled", REASONED in section 91, is MEASURED here by q01 and q25. MEASURED.
+- `M5o-082`: the arming audit: U12 and S1's second clause FIRED (U12 built and annotated; S1 REAFFIRMED and annotated), the live-trading block, the stream, the watchdog, the coherence block, `execution/` and every frozen file are shown unedited by empty diff stats, and no third unparsed candidate appeared. MEASURED.
+- `M5o-083`: H6 is built and its exit evidence is met except what it could not reach: a repair against a real feed hole, a range across a store hole, the 3.5 s worst case under real latency, the live venue's klines weight and limits, and whether the bound belongs in the coherence validator are UNMEASURED or the owner's; the live-trading block is armed and unedited. UNMEASURED.
