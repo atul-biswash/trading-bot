@@ -286,7 +286,9 @@ class FakeRootClient(ExchangeClient):
             raise self._balances_error
         return list(self._balances)
 
-    async def get_klines(self, symbol: str, timeframe: str, *, limit: int = 500) -> list[Candle]:
+    async def get_klines(
+        self, symbol: str, timeframe: str, *, limit: int = 500, **ranged: Any
+    ) -> list[Candle]:
         self._journal.append(f"seed:{symbol}/{timeframe}")
         return []
 

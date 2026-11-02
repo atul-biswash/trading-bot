@@ -14,6 +14,7 @@ production path uses.
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -121,7 +122,23 @@ class FakeExchangeClient(ExchangeClient):
         self.kline_calls: list[tuple[str, str, int]] = []
         self.close_calls = 0
 
-    async def get_klines(self, symbol: str, timeframe: str, *, limit: int = 500) -> list[Candle]:
+    async def get_klines(
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        limit: int = 500,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Candle]:
+        """Serves the scripted history for ANY request, ranged or not.
+
+        It does not honour a range: a ranged request is answered with the seeded
+        bars, which lie outside it. The H6 repair refuses such a response whole, so
+        the gap tests below that predate the repair run through its failure path.
+        """
         self.kline_calls.append((symbol, timeframe, limit))
         self._journal.append(f"seed:{symbol}/{timeframe}")
         return list(self._history.get((symbol, timeframe), []))

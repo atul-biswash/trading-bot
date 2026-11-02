@@ -109,7 +109,32 @@ class ReplayClient(ExchangeClient):
         self._store = store
         self._window_start = window_start
 
-    async def get_klines(self, symbol: str, timeframe: str, *, limit: int = 500) -> list[Candle]:
+    async def get_klines(
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        limit: int = 500,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Candle]:
+        """The seed. A RANGED read is refused, so a backtest keeps every hole it was given.
+
+        The live provider asks for a range to repair a feed hole (H6). The replay does
+        not answer it, and that is deliberate: the hole in a stored series is what the
+        backtest measures, and repairing it from the store would change every result
+        that read one. The provider treats the refusal as a failed repair, which
+        leaves the gap guard standing exactly as it stood before the repair existed.
+        Whether a backtest should repair holes is R-DZ's question and is not decided
+        here. ``timeout_s`` and ``attempts`` bound a network call and this makes none.
+        """
+        if start_time is not None or end_time is not None:
+            raise ReplayUnsupportedError(
+                "ReplayClient.get_klines: a ranged read is refused. The replay serves the "
+                "seed from the store, and a backtest keeps the holes the store has"
+            )
         if limit < 1:
             raise ValueError(f"limit must be at least 1, got {limit}")
         step = timedelta(milliseconds=timeframe_to_ms(timeframe))

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -51,8 +52,35 @@ class ExchangeClient(ABC):
 
     @abstractmethod
     async def get_klines(
-        self, symbol: str, timeframe: str, *, limit: int = 500
-    ) -> list[Candle]: ...
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        limit: int = 500,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Candle]:
+        """Closed-or-forming candles of ``symbol``/``timeframe``, oldest first.
+
+        With neither time given this is the latest ``limit`` bars, which is what
+        the boot seed and a reseed ask for. ``start_time`` and ``end_time`` are
+        timezone-aware and bound the bars' OPEN times, both inclusive, which is how
+        the venue reads them; the REST backfill (H6) asks for exactly the bars a
+        feed hole omitted, so a range answers with the bars in it and no others.
+        An implementation that cannot serve a range must refuse it, and must not
+        answer it with the latest bars: a caller that asked for a range and was
+        handed something else would insert the wrong bars.
+
+        **``timeout_s`` and ``attempts`` bound one call, and ``None`` means the
+        implementation's own policy**, on the same terms as
+        :meth:`get_own_open_orders`: a caller on a deadline reaches them THROUGH
+        this port. The backfill supplies both, because it runs on the candle
+        pipeline before the handler chain and a read that stalls there delays
+        every pair.
+        """
+        ...
 
     @abstractmethod
     async def create_order(self, request: OrderRequest) -> Order: ...

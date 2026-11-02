@@ -291,6 +291,92 @@ async def test_get_klines_flags_forming_last_candle() -> None:
     assert candles[-1].is_closed is False  # close_time is in the future
 
 
+@freeze_time("2023-11-15 00:00:00")
+async def test_get_klines_sends_a_range_as_exact_integer_milliseconds() -> None:
+    """``startTime`` and ``endTime`` reach the library as ints, floored to the millisecond.
+
+    The end carries 1500 microseconds, so a float round trip (``timestamp() * 1000``)
+    has room to land one millisecond off; floor division of two timedeltas does not.
+
+    MUTATION: ``int(moment.timestamp() * 1000)`` -- the float form -- or sending the
+    seconds, fails the exact values.
+    """
+    client = AsyncMock()
+    client.get_klines.return_value = [KLINE_1]
+    bc = _make(client)
+    start = datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc)
+    end = datetime(2023, 11, 14, 22, 15, 20, 1500, tzinfo=timezone.utc)
+
+    await bc.get_klines("BTCUSDT", "1m", limit=2, start_time=start, end_time=end)
+
+    client.get_klines.assert_awaited_once_with(
+        symbol="BTCUSDT",
+        interval="1m",
+        limit=2,
+        startTime=1_700_000_000_000,
+        endTime=1_700_000_120_001,
+    )
+
+
+@freeze_time("2023-11-15 00:00:00")
+async def test_get_klines_sends_only_the_bound_it_was_given() -> None:
+    """A lone ``start_time`` adds ``startTime`` and no ``endTime``, and the reverse.
+
+    MUTATION: send both keys always (a ``None`` ``endTime``) -- the exact-call
+    assertion fails on the extra key.
+    """
+    client = AsyncMock()
+    client.get_klines.return_value = [KLINE_1]
+    bc = _make(client)
+    start = datetime(2023, 11, 14, 22, 13, 20, tzinfo=timezone.utc)
+
+    await bc.get_klines("BTCUSDT", "1m", limit=1, start_time=start)
+    await bc.get_klines("BTCUSDT", "1m", limit=1, end_time=start)
+
+    assert [call.kwargs for call in client.get_klines.await_args_list] == [
+        {"symbol": "BTCUSDT", "interval": "1m", "limit": 1, "startTime": 1_700_000_000_000},
+        {"symbol": "BTCUSDT", "interval": "1m", "limit": 1, "endTime": 1_700_000_000_000},
+    ]
+
+
+async def test_get_klines_refuses_a_naive_range_before_any_call() -> None:
+    """A naive ``datetime`` would be read as local time and shift the range by the offset."""
+    client = AsyncMock()
+    bc = _make(client)
+
+    with pytest.raises(ValueError, match="start_time must be timezone-aware"):
+        await bc.get_klines("BTCUSDT", "1m", start_time=datetime(2023, 11, 14, 22, 13, 20))
+    with pytest.raises(ValueError, match="end_time must be timezone-aware"):
+        await bc.get_klines("BTCUSDT", "1m", end_time=datetime(2023, 11, 14, 22, 13, 20))
+
+    client.get_klines.assert_not_awaited()
+
+
+@freeze_time("2023-11-15 00:00:00")
+async def test_get_klines_bounds_one_call_and_its_attempts() -> None:
+    """``timeout_s`` rides ``requests_params`` and ``attempts`` caps the retries.
+
+    A read that keeps failing makes exactly ``attempts`` calls however many the client
+    was configured with, and every one carries the per-call timeout.
+
+    MUTATION: drop ``attempts=attempts`` (the client's four apply) or drop the
+    ``_with_call_timeout`` merge -- the call count or the kwargs fail.
+    """
+    client = AsyncMock()
+    client.get_klines.side_effect = ConnectionError("down")
+    bc = _make(client, retry_attempts=4)
+
+    with pytest.raises(ExchangeConnectionError):
+        await bc.get_klines("BTCUSDT", "1m", limit=2, timeout_s=1.5, attempts=2)
+
+    assert client.get_klines.await_count == 2
+    assert all(
+        call.kwargs
+        == {"symbol": "BTCUSDT", "interval": "1m", "limit": 2, "requests_params": {"timeout": 1.5}}
+        for call in client.get_klines.await_args_list
+    )
+
+
 # --------------------------------------------------------------------------
 # Symbol-info cache
 # --------------------------------------------------------------------------

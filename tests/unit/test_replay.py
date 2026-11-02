@@ -408,6 +408,25 @@ class TestTheSeedClient:
         with pytest.raises(ValueError, match="at least 1"):
             await ReplayClient(store, at(0)).get_klines(SYMBOL, "1h", limit=0)
 
+    async def test_a_ranged_read_is_refused_so_a_backtest_keeps_its_holes(
+        self, tmp_path: Path
+    ) -> None:
+        """The live repair (H6) asks for a range; the replay answers it with a refusal, never
+        with the latest bars and never with the store's.
+
+        MUTATION: ignore the range and return the seed -- the refusal is not raised.
+        """
+        client = ReplayClient(store_month(tmp_path, HOLE), at(16))
+        with pytest.raises(ReplayUnsupportedError, match="ranged read is refused"):
+            await client.get_klines(SYMBOL, "1h", start_time=at(10), end_time=at(13))
+        with pytest.raises(ReplayUnsupportedError, match="ranged read is refused"):
+            await client.get_klines(SYMBOL, "1h", end_time=at(13))
+        with pytest.raises(ReplayUnsupportedError, match="ranged read is refused"):
+            await client.get_klines(SYMBOL, "1h", start_time=at(10))
+        # The unranged seed is untouched, and the call bounds are accepted and ignored.
+        seed = await client.get_klines(SYMBOL, "1h", limit=5, timeout_s=1.5, attempts=2)
+        assert [c.open_time for c in seed] == [at(h) for h in (7, 8, 9, 14, 15)]
+
     async def test_close_is_a_no_op_and_idempotent(self, tmp_path: Path) -> None:
         client = ReplayClient(store_month(tmp_path, hours(0)), at(0))
         await client.close()

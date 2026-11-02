@@ -18,6 +18,7 @@ adapter only enforces exchange *filter compliance* on whatever it is handed.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
 from trading_bot.core.enums import TradingMode
@@ -59,6 +60,21 @@ from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from trading_bot.config.settings import Settings
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_MILLISECOND = timedelta(milliseconds=1)
+
+
+def _epoch_ms(moment: datetime, name: str) -> int:
+    """``moment`` as integer milliseconds since the epoch, exactly and without a float.
+
+    Floor division of two ``timedelta`` values is integer arithmetic, so no
+    binary-float rounding can move a bar boundary by a millisecond.
+    """
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError(f"{name} must be timezone-aware, not naive: {moment!r}")
+    return (moment - _EPOCH) // _MILLISECOND
 
 
 class _AsyncBinanceAPI(Protocol):
@@ -187,9 +203,34 @@ class BinanceClient(BaseExchangeClient):
         raw = await self._call(self._client.get_ticker, symbol=symbol)
         return to_ticker(raw)
 
-    async def get_klines(self, symbol: str, timeframe: str, *, limit: int = 500) -> list[Candle]:
+    async def get_klines(
+        self,
+        symbol: str,
+        timeframe: str,
+        *,
+        limit: int = 500,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Candle]:
+        """Klines, the latest ``limit`` or the bars OPENING inside a range. See the port.
+
+        ``startTime`` and ``endTime`` reach the library only when given, as integer
+        milliseconds, so the boot seed's request is byte-for-byte what it was before
+        the range existed. A naive ``datetime`` is refused: it would be read as local
+        time by ``timestamp()``, and a range shifted by the machine's offset fetches
+        the wrong bars without an error.
+        """
+        params: dict[str, Any] = {"symbol": symbol, "interval": timeframe, "limit": limit}
+        if start_time is not None:
+            params["startTime"] = _epoch_ms(start_time, "start_time")
+        if end_time is not None:
+            params["endTime"] = _epoch_ms(end_time, "end_time")
         raw = await self._call(
-            self._client.get_klines, symbol=symbol, interval=timeframe, limit=limit
+            self._client.get_klines,
+            attempts=attempts,
+            **self._with_call_timeout(params, timeout_s),
         )
         candles = to_candles(raw, symbol=symbol, timeframe=timeframe)
         # The most recent candle may still be forming; the mapper marks every
