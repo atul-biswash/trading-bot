@@ -8577,3 +8577,98 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 - Commits since `1da6acc`: `4525f45`, `4ffc2b3`, `1808793`, `57969d9`, `5f6e6a5`, `951070d`, `f0d5dcb`, `c069af7`, `df0b762`, `b36d174`, `b39bb9a`, `407d1a6`, and the commit that records this section. Gate figure at `407d1a6`: **5600 passed, 4 skipped** with the credential slots blanked; the documented figure of 5516 is corrected at the M5o rotation.
 - Git fsmonitor daemons: 3 before and 3 after each of the item's last four gates, and still 3 after the settle wait; one extra appeared across the gate of `f0d5dcb` (2 to 3) and did not recur (`M5o-049`, source still not established).
 - Nothing was pushed.
+
+## 91. M5o P162 H6: the feed path surveyed, and what H6's code is predicted to do (P162 C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Every line number was read at HEAD `1377d20` (the charter commit on `e10e86c`) and not carried from the P159 survey. Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **The predictions in part 3 are committed before any code about them exists (R-T, R-DQ); part 4 is the design they are predictions of.**
+
+### 1. Step 2: the feed path, with citations
+
+| Question | Answer | Where |
+|---|---|---|
+| Where does a live bar enter? | `BinanceMarketDataStream._run` owns the socket for the stream's lifetime; each message reaches `_dispatch`, which maps it to a `Candle`, drops a forming one and awaits every handler for the pair, each isolated by a `try/except` | `exchange/websocket_client.py:359-413` (`_run`), `:415-441` (`_dispatch`) |
+| What is the provider's handler? | `_make_handler` builds one coroutine per pair: `_append`, and on acceptance `_notify` then the chain observers | `data/market_data.py:536-562` |
+| What does `_append` do with a bar? | rejects a forming bar `:483-484`; drops `open_time < last` `:487-488`; replaces `open_time == last` `:489-490`; otherwise calls `_record_gap_if_any` and appends `:491-493`; drops the memoised frame `:494` | `data/market_data.py:474-495` |
+| How is a gap detected, and what is kept? | `delta_ms > step_ms` after the last buffered bar; `missing = max(delta_ms // step_ms - 1, 1)`; ONE record per pair, `_Gap(missing_bars, last_before, resumed_from)`, replaced by a later gap; one `bars_gap_detected` WARNING | `data/market_data.py:497-534`, `_Gap` at `:100-112`, `_gaps` at `:202` |
+| What reads the gap record? | `bars_since_gap` counts from `resumed_from` by timestamp; the engine's `_window_spans_a_gap` refuses a `BUY` (never a `CLOSE`) while `since < warmup_period`, event `buy_refused_bars_gap`, and logs `bars_contiguous_again` once | `data/market_data.py:414-430`; `engine/live_engine.py:333-389` |
+| Is there a reconnect hook? | **No.** `_run` reconnects in a bare `while self._running` loop with a jittered backoff and a fresh `multiplex` socket (`:362-413`); nothing is told that a reconnect happened, and the only reconnect-shaped line in the tree is the library's own `stream_transient_error` WARNING (`:63`, `:371-385`). `feed_resumed` is NOT a stream event: it is the WATCHDOG's `_EVENT_RESUMED`, emitted from `on_chain` on the first accepted bar after a silence, with `gap_s` | `data/watchdog.py:67`, `:125-151` |
+| Where is the boot seed's REST read? | `_seed` calls `self._client.get_klines(symbol, timeframe, limit=self._history_limit)` once per pair before any subscription, through the same `_append` gate | `data/market_data.py:446-472` (the call at `:448`) |
+| What does the port offer? | `get_klines(symbol, timeframe, *, limit=500)` and nothing else: no start time, no end time, no per-call bound | `core/interfaces.py:52-55` |
+| And the adapter? | `BinanceClient.get_klines` passes `symbol`, `interval`, `limit` to the library, maps with `to_candles`, then flips the LAST candle to forming if its `close_time` is in the future | `exchange/binance_client.py:190-199` |
+| Who else implements the port? | `ReplayClient.get_klines` (the seed from the store, `limit` only) and three test doubles: `FakeExchangeClient` (`tests/unit/test_market_data.py:124`), `FakeRootClient` (`tests/unit/test_modes.py:289`), and `ReadOnlyClient` (`tests/unit/test_release_position.py:171`, `*args, **kwargs`, unaffected) | `backtesting/replay.py:112-122` |
+| Is there a precedent for a keyless `startTime` read? | Yes: the recorder builds `.../api/v3/klines?symbol=..&interval=..&startTime=..&limit=..` against the Testnet base and parses it with `parse_klines`, through an injected fetcher | `data/kline_recorder.py:201-209`, `:237-259` |
+| Is there a per-call bound precedent? | Yes: every other read on the port takes `timeout_s` and `attempts`, built into the call by `_with_call_timeout` and `_call(..., attempts=...)`; `attempts` bounds attempts and not time | `exchange/binance_client.py:154-179` and `:228-259`; `exchange/base.py:84-126` |
+
+**The locked sentence a backfill falsifies**, quoted in full from `CLAUDE.md:1390-1394`, the bullet *There is no static staleness guarantee -- only what `last_reconciled_at` reports*: *"The shortest timeframe is a floor, not a bound: add the query's own latency, add every bar the budget skipped, add every bar that never arrived because the feed dropped and the buffer does not backfill."* The clause that stops being true is *"and the buffer does not backfill"*. **What survives:** the bullet's argument. The shortest timeframe is still a floor, a failed or partial backfill still leaves a bar that never arrived (the guard stands), and a feed that never delivers a revealing bar is not repaired at all. The same locked text is quoted at `docs/NEXT_MILESTONE.md:3414-3416` (the U12 entry) with the same finding. **Annotated in place when the code lands (R-OD).**
+
+**Two more texts H6 touches, neither locked decision text.** `data/market_data.py:33-45`, the module docstring: *"Gaps are not backfilled ... Missing bars are still never fetched: a REST backfill is deferred by the project owner's ruling, P91 pin 4"* -- a docstring, so within the standing docstring authority. And `config/models.py:951-956`, inside the `ValueError` the coherence validator raises: *"every bar still queued is lost and never backfilled. A lost bar leaves no NaN to warn anyone"*. **That one is a STRING IN CODE, not a docstring or a comment** (`M5o-070`): the standing authority covers docstring and comment text and "may not change code", so it is left as written and reported. It is also the one place the tree says what a stalled queue costs, and after H6 a one- or two-bar loss it describes is repaired when the next bar arrives.
+
+**The U12 entry's two facts hold, MEASURED against the code just read.** *"it must run before the first post-gap bar is appended, because `_append` drops `open_time < last`"* is true (`market_data.py:487-488`): a bar inserted after the revealing bar would be dropped as stale. *"`ExchangeClient.get_klines` takes `limit` and no start time"* is true (`core/interfaces.py:52-55`). The entry's arming condition (*whoever next edits `_record_gap_if_any` ... to fetch bars, or adds a start time to `ExchangeClient.get_klines`*) **FIRES with H6's second code commit** and is resolved in the audit section.
+
+### 2. What the survey fixes about the design
+
+1. **The trigger is the revealing bar, and it covers a reconnect without a hook.** A hole opens when the stream is down; the first closed bar after it is what shows the hole, whether the stream reconnected, the library recovered, or the queue overflowed. A reconnect that loses nothing shows nothing. So "on gap detection and on reconnect" is ONE trigger, and the stream needs no new method (`M5o-069`, MEASURED from `_run`). The fixture "hole at reconnect" drives the real `BinanceMarketDataStream` through a scripted drop and reconnect, so the claim is exercised by the real loop and not by the provider's handler alone.
+2. **The seat is the provider's per-pair handler, ahead of `_append`.** It is the only place both the buffer's last bar and the revealing candle are in hand before the older bars would be dropped as stale.
+3. **A repaired bar enters through a gate that does not notify.** `_notify` and the chain observers are called by the handler for the live bar only. R-OF reading 2 (charter section 12) extends "signal handler" to every subscriber.
+4. **The fetch is read-only and bounded, and a failure never costs the live bar.** The repair catches `Exception` (not `BaseException`, so a cancellation still propagates), logs `feed_backfill_failed`, and the handler goes on to append the live bar exactly as at `e10e86c`.
+5. **`ReplayClient` refuses a ranged read** (`ReplayUnsupportedError`, the file's own convention for a call a backtest has no business making), so every backtest hole behaves as before: the repair fails, the guard stands, and the evidence the S4 comparison rests on is unmoved. **Whether the backtest should instead serve the repair from the store is R-DZ's question and is the owner's** (`M5o-071`, REASONED).
+
+### 3. Predictions, committed before any code
+
+**The design the predictions are of.** `get_klines(symbol, timeframe, *, limit=500, start_time=None, end_time=None, timeout_s=None, attempts=None)`; `start_time`/`end_time` are timezone-aware `datetime`s sent as `startTime`/`endTime` in milliseconds ONLY when given, so a seed's call is byte-identical to today's. In the provider: when the revealing bar's `open_time` is more than one step after the last buffered bar and on the grid relative to it, `missing = delta // step - 1`. **If `missing >= min(buffer_size, 1000)`** the hole is repaired by a RESEED: fetch the latest `history_limit` bars (the seed's own call), and only on success replace the buffer, drop the frame and the gap record, and re-run the seed's append over the result; otherwise ONE ranged read of `limit=missing` from `last + step` to `revealing - step`. The whole response is validated BEFORE anything is written, and **any** defect refuses it whole: a forming bar, a bar for another symbol or timeframe, an `open_time` outside the range, off the grid, not strictly increasing, or repeated. A valid response is inserted in order through the same gap logic `_append` uses and without notifying anyone; bars that the venue did not return are left as a gap, so a partial repair is a smaller gap and not a failure. The constants are `_BACKFILL_CALL_TIMEOUT_S = 1.5`, `_BACKFILL_ATTEMPTS = 2` and `_BACKFILL_DEADLINE_S = 4.0`, the last an outer `asyncio.wait_for` over the whole repair. Events: `feed_backfilled` (`symbol`, `timeframe`, `from`, `to`, `bars`, plus `mode` and `still_missing`) at INFO, and `feed_backfill_failed` (`symbol`, `timeframe`, `from`, `to`, `missing_bars`, `reason`, and `error_type`/`error` when an exception caused it) at WARNING.
+
+**3a. The fixtures' outcomes.** `B` is the revealing live bar; every count is of the new test file `tests/unit/test_feed_backfill.py` unless a file is named.
+
+| Fixture | Predicted outcome |
+|---|---|
+| 1-bar hole (seed 0..4, live 5, then 7) | ONE ranged call, `limit=1`, `start_time == end_time ==` bar 6's open; buffer holds 0..7 contiguous; **zero** `bars_gap_detected`; `bars_since_gap` is `None`; one `feed_backfilled` with `bars=1`; `on_candle` sees 5 and 7 and **not** 6 |
+| 2-bar hole (live 5, then 8) | ONE call, `limit=2`; buffer 0..8; subscribers see 5 and 8 only |
+| hole at reconnect (real stream: bar 5, a terminal error, the injected sleep, a fresh socket, bar 9) | one repair of bars 6..8 triggered by bar 9 through the real `_run`; subscribers see 5 and 9; the stream is unchanged |
+| hole longer than the buffer (`buffer_size=5`, `history_limit=3`, hole of 6) | ONE call with NO `start_time`/`end_time`, `limit=3`: a RESEED; `feed_backfilled` carries `mode="reseed"`; the old bars are gone; no ranged call |
+| hole longer than one REST page (`buffer_size=1500`, hole of 1200) | a reseed, not a 1200-bar insert: one call, `limit=history_limit` |
+| REST failure (the fetch raises) | the buffer is exactly `e10e86c`'s result: the live bar appended after the hole, ONE `bars_gap_detected`, `bars_since_gap == 1`, one `feed_backfill_failed` with `error_type`; no exception escapes the handler |
+| a response that never returns | the handler returns within the deadline (the test injects 0.05 s), `feed_backfill_failed reason=deadline`, the guard stands |
+| an EMPTY response | `reason=empty`, the guard stands, nothing inserted |
+| a refused response, seven variants: duplicate bar, descending order, off-grid open, a bar before the range, a bar after it, a forming bar, a bar for another symbol | each refused WHOLE: the buffer is the failure result, `feed_backfill_failed`, nothing inserted from the otherwise valid bars of that response |
+| a PARTIAL response (one of two bars) | the bar is inserted; ONE `bars_gap_detected` for the bar still missing; `feed_backfilled` with `bars=1` and `still_missing=1`; `bars_since_gap` counts from the revealing bar |
+| no repaired bar reaches a subscriber or an observer | `on_candle` and `observe_chain` see exactly the live bars of the fixtures above |
+| the repair precedes the append | the journal shows the ranged read before the live bar is visible to any handler |
+| a backfilled bar that would have crossed (engine level, a real `SmaCrossover` on a series whose cross falls in the hole) | **no signal** from the hole bar; the revealing bar is evaluated on a gap-free frame and, being edge-triggered, emits none either |
+| the next live bar after a repair (engine level) | evaluated normally: no `buy_refused_bars_gap` where `e10e86c` would have refused, no `bars_contiguous_again` line |
+| both pairs (BTCUSDT 1m and ETHUSDT 5m, holes on both) | two independent repairs, each one call with its own step arithmetic; a failure on one leaves the other repaired |
+| 1m and 5m step arithmetic | a one-bar 5m hole requests `start == end ==` last + 5 minutes; the 1m one last + 1 minute |
+| contiguous bars; a stale or repeated bar; an empty buffer; an off-grid revealing bar | **no** ranged call in the first three; the fourth logs `feed_backfill_failed reason=off_grid` and makes none |
+| a failed RESEED | the buffer, the gap record and the frame are exactly as before (the fallible step precedes the irreversible one) |
+| a reseed clears an older gap record | `bars_since_gap` is `None` after a successful reseed that follows an unrelated earlier gap |
+| adapter (`tests/unit/test_binance_client.py`) | `startTime`/`endTime` reach the library as integer milliseconds; `timeout_s` becomes `requests_params`; a naive `datetime` is refused |
+| replay (`tests/unit/test_replay.py`) | a ranged read raises `ReplayUnsupportedError` |
+
+**Predicted new tests: 36** (32 in the new file, counting the seven-variant and two-variant parametrisations as their variants; 3 adapter; 1 replay), range **32 to 40**. So the full bare gate after the last code commit should read about **5636 passed** (range 5632 to 5640) credential-blanked, 4 skipped; **`ruff format` one file more** (the new test file), **`mypy` unchanged** (no new `src/` file), `ruff check` clean.
+
+**3b. Call and weight cost per repaired hole.** MEASURED earlier and re-measured in step 5: a klines request weighs **2** whatever its `limit`, on Testnet (the earlier ledger section headed *B1 -- the klines request weight*: `limit=1`, `limit=1000` and `limit=1000&startTime=0` all 2, in `docs/RUN_LEDGER.md`). So, predicted:
+
+| Case | REST calls | Weight |
+|---|---|---|
+| a repaired hole (insert) | 1 | 2 |
+| a reseed | 1 | 2 |
+| a failure that is retried (a transport error) | at most `_BACKFILL_ATTEMPTS = 2` | at most 4 |
+| a failure that is not retryable (a 4xx, a refused response, a `ReplayUnsupportedError`) | 1 | 2 |
+| the engine, the executor, the reconciler | **0 added** | **0 added** |
+
+**Worst-case time for one repair: 1.5 s + 0.5 s backoff + 1.5 s = 3.5 s**, and 4.0 s by the outer deadline, charged to the pair's candle pipeline BEFORE the handler chain starts. **It is not a term in the coherence validator** (`P_sim x D + calls x T_recon + settlement <= alpha x T_min`), whose shipped-config headroom is about 0.25 s per pair; a hole is rare (the S4 run's feed holes were four one- or two-bar episodes, `M5m-761` to `M5m-772`) and the repair is bounded, but **whether the bound belongs in the validator is the owner's ruling and is not made here** (`M5o-073`, REASONED). The documented live weight of a klines request depends on `limit`, and that table is NOT in this tree; the figure above is the Testnet measurement and nothing more (DOCUMENTED elsewhere, UNMEASURED here).
+
+**3c. Existing tests that change.** Predicted: **zero assertions change.** Three helper definitions change: `FakeExchangeClient.get_klines` (`tests/unit/test_market_data.py:124`) and `FakeRootClient.get_klines` (`tests/unit/test_modes.py:289`) gain the new keyword parameters, and `ReplayClient.get_klines` and the port and adapter gain them in `src/`. Specifically:
+
+- **`test_binance_client.py::test_get_klines_passes_params_and_all_candles_closed` does not change**: it asserts the library is called with exactly `symbol`, `interval`, `limit`, and the new keys are added only when given. Abstains from every mutation of the new parameters; the new adapter tests carry them.
+- **The seven gap tests in `test_market_data.py` (`:864-964`) do not change, and they now run through the FAILURE path.** Their fake returns the seeded history (bars 0..4) for every request, so a ranged request is answered with bars outside the range, the response is refused whole, the repair fails, and the guard stands -- one `bars_gap_detected`, `bars_since_gap` as before. **That is R-OF's failure clause pinned by tests written for something else, and it is also why a mutation "backfill disabled" kills none of them** (`M5o-072`, REASONED; they abstain by construction and the new file carries the success path).
+- **`test_replay.py`'s gap tests (`:187-264`, `:384-394`) do not change**: the replay client refuses the ranged read, so the hole is a gap exactly as before. They select log records by `event`, so the added `feed_backfill_failed` WARNING does not count against them.
+- **`test_live_engine.py`'s gap tests use a fake provider** (`FakeMarketDataProvider`, `:61`) with `bars_since_gap` answered by pair, and never reach the new code.
+- **Any test that counts the provider logger's WARNING records after a gap** is the one place a change could appear, since a failed repair adds one. None is known (every gap assertion found selects by `event`); if one moves it is recorded as a finding with the old assertion quoted.
+
+### 4. Findings recorded by this section
+
+- `M5o-069`: the stream has no reconnect hook, and none is added; the revealing bar triggers the repair on a reconnect as on any other drop. MEASURED (`websocket_client.py:359-413`).
+- `M5o-070`: `config/models.py:954`'s error string says a lost bar is *"never backfilled"*; after H6 that is false for a hole the repair closes, and the string is code, so it is reported and left as written. The line is MEASURED; that it becomes false is REASONED.
+- `M5o-071`: `ReplayClient` refuses a ranged read, so backtests keep every hole; serving the repair from the store is R-DZ's question and the owner's. REASONED.
+- `M5o-072`: the existing gap tests pass through the failure path of the new code and abstain from "backfill disabled". REASONED.
+- `M5o-073`: the repair's worst case, 3.5 s (4.0 s by the outer deadline), is charged to the candle pipeline and is not in the coherence validator; whether it should be is the owner's. REASONED.
