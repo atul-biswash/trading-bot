@@ -8672,3 +8672,61 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 - `M5o-071`: `ReplayClient` refuses a ranged read, so backtests keep every hole; serving the repair from the store is R-DZ's question and the owner's. REASONED.
 - `M5o-072`: the existing gap tests pass through the failure path of the new code and abstain from "backfill disabled". REASONED.
 - `M5o-073`: the repair's worst case, 3.5 s (4.0 s by the outer deadline), is charged to the candle pipeline and is not in the coherence validator; whether it should be is the owner's. REASONED.
+
+## 92. M5o P162 H6: the keyless Testnet reads, the rate limits and the REST-versus-store comparison (P162 C8)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **Authorised for this item only, by P162 step 5:** `GET /api/v3/exchangeInfo` and `GET /api/v3/klines` with `startTime` and `endTime`, BTCUSDT 1m and ETHUSDT 5m, one past range per pair inside the S4 window. **No key was read or sent, no write was made, and no other endpoint was called** (no `ping`, no `time`): the weight of each call is therefore read from the response header of that call, and the first call's reading is the minute's own total.
+
+### 1. The three calls
+
+Made at `2026-11-02T23:12:55Z` by a script written for this read (`h6_venue_read.py`, in the session scratchpad and not committed), run with the project interpreter in isolated mode, standard library `urllib` only, no `X-MBX-APIKEY` header. Raw bodies kept; SHA-256 below.
+
+| Call | Status | Bytes | SHA-256 of the body | `x-mbx-used-weight-1m` after |
+|---|---|---|---|---|
+| `GET /api/v3/klines?symbol=BTCUSDT&interval=1m&startTime=1792497600000&endTime=1792499340000&limit=30` | 200 | 4,938 | `4b5702f9695bfb9a60ef27a5ef0004b0bc7519730dac64c0bdd39a5fddcb86be` | 2 |
+| `GET /api/v3/klines?symbol=ETHUSDT&interval=5m&startTime=1792497600000&endTime=1792500900000&limit=12` | 200 | 1,974 | `0d73e6958cd3912a211495205869f9a4946cf1bb1fdde2c405326f7fcfb2d819` | 4 |
+| `GET /api/v3/exchangeInfo` | 200 | 2,622,054 | `d661bd89946b337e4e8070e92b220f03635d1e4410e5d619c80b6938fe486692` | 24 |
+
+**The ranges** are `2026-10-20T12:00:00Z` to `12:29:00Z` (30 one-minute bars) and `2026-10-20T12:00:00Z` to `12:55:00Z` (12 five-minute bars), both inside the S4 run's window (`2026-10-10T06:05:20Z` to `2026-11-01T18:12:18Z`).
+
+### 2. What the ranged read returned
+
+MEASURED: **a ranged read answers exactly the bars asked for.** BTCUSDT returned 30 rows against `limit=30`, ETHUSDT 12 against `limit=12`; the opens of each equal the expected grid exactly (`startTime` + k x one timeframe), both ends inclusive, and every bar's close time is before the read. So the adapter's two assumptions, that `startTime` and `endTime` bound the bars' OPEN times and that both are inclusive, hold on Testnet, and a repair that asks for `last + step` through `revealing - step` gets neither a bar too few nor a bar too many.
+
+### 3. The weights and the rate limits
+
+**MEASURED, from the venue's own counter:** a klines request costs **2** whatever its range or `limit` (30 bars: 2; 12 bars: 2, the counter moving 2 to 4), which agrees with the earlier ledger section headed *B1 -- the klines request weight* (2 at `limit=1`, `limit=1000` and `limit=1000&startTime=0`). `exchangeInfo` cost **20** (the counter moving 4 to 24).
+
+**MEASURED, `rateLimits` from the `exchangeInfo` body:**
+
+| `rateLimitType` | `interval` | `intervalNum` | `limit` |
+|---|---|---|---|
+| `REQUEST_WEIGHT` | `MINUTE` | 1 | **6000** |
+| `ORDERS` | `SECOND` | 10 | 50 |
+| `ORDERS` | `DAY` | 1 | 160000 |
+| `RAW_REQUESTS` | `MINUTE` | 5 | 300000 |
+
+**This closes the item H1 left UNMEASURED** (`M5o-052`, *the venue's per-minute weight limit*, and charter section 12's H1-carried list): on Testnet the per-minute request-weight limit is **6000**, the same figure an earlier ledger section had seen in another endpoint's example response and did not read as the limit. It is MEASURED here as the limit this endpoint states for itself. **It says nothing about the live venue's limit**, which is not read here and is not in this tree (UNMEASURED).
+
+**Headroom, REASONED from those figures.** H1's entry settlement added **+5** weight per filled entry (`get_order` +4 and `myTrades` +5, replacing a +4 read; section 88): 5 of 6000 is 0.083% of one minute's budget for each entry. A repaired hole adds **2** (one request), a retried failure at most **4**, and a reseed 2. Even all of them in the same minute for both pairs (two repairs, 4, plus two entries' settlement, 10) is **14 of 6000, 0.23%**. So the weight limit is not a constraint on H1 or H6; **the constraint on H6 is time, and it is the 3.5 s worst case of section 91**, which is the owner's question (`M5o-073`).
+
+### 4. The comparison with the recorder store
+
+**The first comparison was made against the wrong store and is recorded as such.** The script was first run with the development tree's `data/historical_testnet`, which holds only `2026-10` up to the day it was last recorded into (its files are dated 10 October); it contained none of the 42 open times, so the comparison read **0 bars compared**, 42 venue-only. That is a property of the store given and not of the venue, and it is why a zero is not read as agreement.
+
+**The S4 run's frozen store is `F:\trading bot\store\testnet-s4-2026-11-01`** (the copy whose `--verify-only` the earlier S4 ledger section recorded at 0 gaps, 0 problems over `2026-10-07T10:32Z` to `2026-11-01T18:04Z`). Compared by a second script (`h6_compare.py`, no network) over the SAVED response bodies, through `HistoricalStore.candles`, field by field with the venue's strings against `str(Decimal)` so a trailing zero would show:
+
+| Series | Venue rows | Stored rows | Common opens | Venue-only | Store-only | Fields compared | Differing |
+|---|---|---|---|---|---|---|---|
+| BTCUSDT 1m | 30 | 30 | 30 | 0 | 0 | 180 (open, high, low, close, volume, close time) | **0** |
+| ETHUSDT 5m | 12 | 12 | 12 | 0 | 0 | 72 | **0** |
+
+MEASURED: **252 fields agree to the byte, exponent included.** So the bars a repair would insert are the bars the recorder stored, for these two ranges: the venue does not revise a closed Testnet bar between the recorder's read (October) and this one (November). **What this does not show:** a range across a hole, since neither range had one (the store had no hole to repair); a range at the retention edge; and the live venue. A range of 42 bars in a quiet hour is the evidence that the endpoint and the adapter agree, and it is not evidence about how often a hole occurs.
+
+The digests of the saved responses (`klines_BTCUSDT_1m.json`, `klines_ETHUSDT_5m.json`, `exchangeInfo.json`) are the three in part 1; the comparison script's output file has SHA-256 `4f4cda383a9d2cd8af89470ab43b9ace8581b7f832a03fce96db04dc2fdb249c`.
+
+### 5. Findings recorded by this section
+
+- `M5o-076`: a ranged klines read answers exactly the open times asked for, both ends inclusive, and costs weight 2; the adapter's two assumptions about `startTime` and `endTime` hold on Testnet. MEASURED.
+- `M5o-077`: Testnet's per-minute request-weight limit is 6000 (`REQUEST_WEIGHT`, `MINUTE`, 1), with `ORDERS` 50 per 10 s and 160000 per day and `RAW_REQUESTS` 300000 per 5 minutes; H1's +5 per entry and H6's 2 per repair together are 0.23% of one minute's budget in the worst case, so weight does not bind either. This closes `M5o-052` for Testnet only. MEASURED (the figures), REASONED (the headroom).
+- `M5o-078`: 252 fields of 42 venue bars equal the S4 frozen store's, exponent included, with no venue-only or store-only open; a first comparison against the development tree's stale store read 0 bars and was not taken as a result. MEASURED.
