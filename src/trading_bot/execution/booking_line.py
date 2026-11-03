@@ -57,7 +57,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from datetime import datetime
     from decimal import Decimal
 
-    from trading_bot.core.models import ExitSettlement, HeldExit
+    from trading_bot.core.models import ExitSettlement, HeldExit, PendingBooking
     from trading_bot.execution.bookability import TotalSource
 
 __all__ = [
@@ -68,6 +68,7 @@ __all__ = [
     "disagreement_fields",
     "entry_total_fields",
     "hold_fields",
+    "pending_booking_fields",
     "quote_total_fields",
     "settlement_fields",
 ]
@@ -155,6 +156,30 @@ def settlement_fields(
     }
     if order_created_at is not None:
         fields["order_created_at"] = order_created_at.isoformat()
+    return fields
+
+
+def pending_booking_fields(booking: PendingBooking) -> dict[str, Decimal | str | int]:
+    """A pending booking's fields, under the SAME keys :func:`settlement_fields` writes. R-OG.
+
+    The line that records a sale owed to the books and the line that books it later
+    carry the sale's figures from the persisted :class:`PendingBooking`, which holds
+    the same seven facts a settlement does -- order id, quantity, fee beside its
+    asset, fill count, fill time, and the order's creation time when the venue sent
+    one (OMITTED otherwise, never ``null``). Reading them off the booking and not off
+    a rebuilt settlement is deliberate: the booking's quote total may be the venue's,
+    which is not the fills' sum, so no ``ExitSettlement`` can be rebuilt from it.
+    """
+    fields: dict[str, Decimal | str | int] = {
+        "order_id": booking.order_id,
+        "quantity": booking.quantity,
+        "fee": booking.fee.amount,
+        "fee_asset": booking.fee.asset,
+        "fills": booking.fill_count,
+        "filled_at": booking.filled_at.isoformat(),
+    }
+    if booking.order_created_at is not None:
+        fields["order_created_at"] = booking.order_created_at.isoformat()
     return fields
 
 

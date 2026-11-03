@@ -635,7 +635,15 @@ async def reconcile_open_positions(
             # enumeration, no point query, no settlement; it spends none of
             # `max_calls` and its stamp stops, so it goes stale by design and
             # refuses entries as POSITION_STALE once it does.
+            #
+            # R-OG (M5o P163): A POSITION CARRYING A PENDING BOOKING IS NOT RECONCILED
+            # EITHER. It is SOLD -- its legs were cancelled by the close that sold it -- so
+            # the classifier would read it `DIVERGED` and re-stamp it every pass, and the
+            # stamp would hide that a sale is still owed to the books. The driver's
+            # `_service_pending_bookings` reads its ENTRY instead. Its stamp ages, so
+            # `POSITION_STALE` refuses entries once it passes the bound, as for a held one.
             if not position.settlement_hold
+            and position.pending_booking is None
             and _is_due(position, now=now, dedup_interval=dedup_interval)
         ),
         key=lambda position: (

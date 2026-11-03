@@ -76,6 +76,7 @@ from trading_bot.execution.booking_line import (
     disagreement_fields,
     entry_total_fields,
     hold_fields,
+    pending_booking_fields,
     quote_total_fields,
     settlement_fields,
 )
@@ -144,6 +145,14 @@ _EVENT_ENTRY_RETRY_FAILED = "entry_settlement_retry_failed"
 #: The attempt ceiling was reached, so retrying stops. CRITICAL, once: the position is
 #: protected and trades on, with no cost basis, until an operator or a restart.
 _EVENT_ENTRY_ABANDONED = "entry_settlement_abandoned"
+#: R-OG: the sale a position was owed could not be booked within
+#: `ENTRY_SETTLEMENT_ATTEMPT_LIMIT` attempts since the sale, and the record is HELD.
+_EVENT_BOOKING_ABANDONED = "close_booking_abandoned"
+#: The executor's own booking event, `close_booked` -- a pending sale booked later is
+#: still the bot's own close -- so the census tools read one event for both.
+_EVENT_CLOSE_BOOKED = "close_booked"
+#: R-OG: booking a pending sale raised. The booking is still owed; nothing was written.
+_EVENT_PENDING_BOOK_FAILED = "close_pending_booking_failed"
 _PHASE_ENTRY_SETTLEMENT = "entry_settlement"
 
 #: **The attempt ceiling for a pending entry: the executor's own attempts plus one per
@@ -420,6 +429,14 @@ class ReconciliationDriver:
             # Nothing was due. Silent on purpose: this fires every bar on every
             # pair, and a line per quiet bar is how an operator learns to skim
             # the ones that mean something.
+            #
+            # R-OG: A POSITION CARRYING A PENDING BOOKING IS NEVER DUE (it is sold, and
+            # its cancelled legs have nothing to compare), so a pass can come back empty
+            # with a sale still owed to the books. Its settlement is serviced here, with
+            # the whole call cap unspent.
+            await self._service_pending_bookings_safely(
+                candle, now=now, spare=self._budget.max_calls
+            )
             return
 
         # Sound only because the pass makes exactly one call per returned
@@ -458,10 +475,16 @@ class ReconciliationDriver:
         # unknown point-query count (a failed resolver) leaves nothing to spend. So the
         # coherence validator's `calls x T_recon` term is unchanged by construction.
         spare = remainder - point_queries if point_queries is not None else 0
+        spent = 0
         try:
-            await self._retry_entry_settlements(reported, spare=spare)
+            spent = await self._retry_entry_settlements(reported, now=now, spare=spare)
         except Exception as exc:  # the driver must never raise; see the docstring
             self._log_phase_failure(_PHASE_ENTRY_SETTLEMENT, candle, exc)
+            # How much it spent before it raised is unknown, so it leaves nothing.
+            spent = spare
+        # R-OG: A SALE OWED TO THE BOOKS IS SERVICED FROM WHAT THE ENTRY RETRIES LEFT, so a
+        # pending booking can never spend more of the pass than the cap allows.
+        await self._service_pending_bookings_safely(candle, now=now, spare=spare - spent)
 
         # BOOKING RUNS AFTER RESOLUTION, and the ordering is forced by where an
         # `ExitFill` can come from. There are two fill sites: one inside
@@ -490,9 +513,16 @@ class ReconciliationDriver:
                 )
 
     async def _retry_entry_settlements(
-        self, results: Sequence[tuple[Position, ProtectionAssessment]], *, spare: int
-    ) -> None:
+        self,
+        results: Sequence[tuple[Position, ProtectionAssessment]],
+        *,
+        now: datetime,
+        spare: int,
+    ) -> int:
         """Retry the entry settlement of every pending position this pass visited, within ``spare`` calls.
+
+        **IT RETURNS THE CALLS IT SPENT**, which the caller subtracts from the pass's
+        spare before servicing the sales owed to the books (R-OG).
 
         **ONE ATTEMPT PER POSITION PER PASS, NO WAIT**: the retry is the next pass, as the
         reconciler's own reads are (`ReconciliationBudget`'s ``attempts = 1``). Positions
@@ -518,13 +548,59 @@ class ReconciliationDriver:
                 ):
                     continue
                 spent += _ENTRY_SETTLEMENT_CALLS
-                await self._retry_one_entry(position)
+                await self._retry_one_entry(position, now=now)
+                changed = True
+        finally:
+            if changed:
+                self._persist_state()
+        return spent
+
+    async def _service_pending_bookings_safely(
+        self, candle: Candle, *, now: datetime, spare: int
+    ) -> None:
+        """:meth:`_service_pending_bookings`, with the driver's never-raises contract."""
+        try:
+            await self._service_pending_bookings(candle, now=now, spare=spare)
+        except Exception as exc:  # the driver must never raise; see the docstring
+            self._log_phase_failure(_PHASE_ENTRY_SETTLEMENT, candle, exc)
+
+    async def _service_pending_bookings(self, candle: Candle, *, now: datetime, spare: int) -> None:
+        """Read the entry of every position that carries a PENDING BOOKING and book its sale. R-OG.
+
+        **A PENDING BOOKING IS A SALE THAT FILLED WHILE THE POSITION'S COST BASIS WAS
+        UNKNOWN** (``Position.pending_booking``). The position stays in the portfolio,
+        sold, with cancelled legs, and ``reconcile_open_positions`` leaves it out of
+        its due set; what it is owed is the entry's fills, and this is where they are
+        read: ONE attempt per bar OF ITS OWN SYMBOL (``candle.symbol``), which is the
+        cadence without holding any cross-pass state in the driver (M5e), and
+        :data:`_ENTRY_SETTLEMENT_CALLS` of ``spare`` each. A read that settles the entry
+        books the sale in the same step (:meth:`_book_pending`).
+
+        **THE CEILING IS** :data:`ENTRY_SETTLEMENT_ATTEMPT_LIMIT` **FAILED ATTEMPTS SINCE
+        THE SALE** (the executor restarts the count when it records the sale). At it, one
+        ``CRITICAL`` is raised by :meth:`_retry_one_entry` and the position is simply no
+        longer read: **the record is HELD for an operator, never deleted** -- it keeps
+        counting against ``max_open_positions``, keeps refusing entries, and is persisted.
+        A restart gives it a fresh set of attempts.
+        """
+        spent = 0
+        changed = False
+        try:
+            for position in tuple(self._portfolio.open_positions):
+                if position.pending_booking is None or position.symbol != candle.symbol:
+                    continue
+                if position.entry_settlement_attempts >= ENTRY_SETTLEMENT_ATTEMPT_LIMIT:
+                    continue
+                if spare - spent < _ENTRY_SETTLEMENT_CALLS:
+                    break
+                spent += _ENTRY_SETTLEMENT_CALLS
+                await self._retry_one_entry(position, now=now)
                 changed = True
         finally:
             if changed:
                 self._persist_state()
 
-    async def _retry_one_entry(self, position: Position) -> None:
+    async def _retry_one_entry(self, position: Position, *, now: datetime) -> None:
         """One attempt to read one pending entry's fills; settle it, or count the failure."""
         quote_asset = self._portfolio.quote_asset
         parts = (
@@ -567,6 +643,10 @@ class ReconciliationDriver:
                         "fees": ",".join(f"{fee.asset}={fee.amount}" for fee in settlement.fees),
                     },
                 )
+                if position.pending_booking is not None:
+                    # R-OG: the entry's fills now read, so the sale it was owed is booked in
+                    # this same step. `_book_pending` never raises.
+                    self._book_pending(position, now=now)
                 return
             failure = (
                 outcome.failure
@@ -594,10 +674,41 @@ class ReconciliationDriver:
             },
         )
         if before < ENTRY_SETTLEMENT_ATTEMPT_LIMIT <= position.entry_settlement_attempts:
+            if position.pending_booking is not None:
+                # R-OG: the position is SOLD and the sale is owed to the books. The record is
+                # HELD for an operator -- kept, persisted, counted, refusing entries -- and
+                # never deleted. Its own event, because the position is not protected and
+                # trading: it is a sale waiting for a number.
+                booking = position.pending_booking
+                _log.critical(
+                    "%s's sale is NOT BOOKED: the entry's fills could not be read in %d "
+                    "attempts since the sale, and the record is HELD for an operator",
+                    position.symbol,
+                    position.entry_settlement_attempts,
+                    extra={
+                        "event": _EVENT_BOOKING_ABANDONED,
+                        "symbol": position.symbol,
+                        "failed_attempts": position.entry_settlement_attempts,
+                        "limit": ENTRY_SETTLEMENT_ATTEMPT_LIMIT,
+                        "failure": failure,
+                        "owed_quote_total": booking.quote_total,
+                        "owed_quote_total_source": booking.total_source,
+                        **pending_booking_fields(booking),
+                        "resolution": (
+                            "THE BASE IS ALREADY SOLD: DO NOT SELL IT BY HAND. The sale is "
+                            "recorded on the position in data/state.json with the venue's own "
+                            "figures above, and the position keeps refusing entries. OPERATOR: "
+                            "read the entry order's fills at the venue and enter the trade by "
+                            "hand, then release the record with scripts/release_position.py; a "
+                            "restart retries the entry read with a fresh set of attempts."
+                        ),
+                    },
+                )
+                return
             _log.critical(
                 "%s's entry settlement is abandoned after %d failed attempts; the position "
-                "stays protected and trades with NO COST BASIS, and a close will drop "
-                "unbooked (U13)",
+                "stays protected and trades with NO COST BASIS, and a close will RECORD the "
+                "sale as a pending booking (R-OG) and retry the entry read",
                 position.symbol,
                 position.entry_settlement_attempts,
                 extra={
@@ -612,6 +723,51 @@ class ReconciliationDriver:
                     ),
                 },
             )
+
+    def _book_pending(self, position: Position, *, now: datetime) -> None:
+        """Book the sale a position was owed, now its entry has settled. R-OG. **Never raises.**
+
+        It goes through ``Portfolio.complete_pending_booking``, which books by
+        ``close_position`` -- the ONE writer of the credit, the deletion and the realised
+        accrual -- with the booking's own total and fee. The line it emits is the
+        executor's own ``close_booked`` (the sale was the bot's own close), with the
+        sale's fields from the persisted booking and ``booked_after_pending`` marking
+        that the booking waited for the entry. A failure is ``CRITICAL`` and leaves the
+        position and its booking exactly as they were: the booking is still owed, the
+        next bar tries again, and ``complete_pending_booking`` refuses before it writes.
+        """
+        booking = position.pending_booking
+        if booking is None:
+            return
+        entry_quote_total = position.entry_quote_total
+        try:
+            realised = self._portfolio.complete_pending_booking(position.symbol, now=now)
+        except Exception as exc:
+            _log.critical(
+                "Booking the pending sale of %s failed; it is still owed to the books",
+                position.symbol,
+                extra={
+                    "event": _EVENT_PENDING_BOOK_FAILED,
+                    "symbol": position.symbol,
+                    **quote_total_fields(booking.quote_total, booking.total_source),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            return
+        _log.info(
+            "Closed %s",
+            position.symbol,
+            extra={
+                "event": _EVENT_CLOSE_BOOKED,
+                "symbol": position.symbol,
+                **quote_total_fields(booking.quote_total, booking.total_source),
+                **entry_total_fields(entry_quote_total),
+                "realised": realised,
+                **pending_booking_fields(booking),
+                "booked_after_pending": True,
+            },
+        )
 
     def _persist_state(self) -> None:
         """Write the open positions' records after a settlement state change. Never raises.

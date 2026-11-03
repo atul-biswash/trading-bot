@@ -142,7 +142,12 @@ def test_all_three_booking_lines_consume_the_helper() -> None:
 
 #: The two keys `quote_total_fields` writes. **Extended at 3b-2b (D).**
 _QUOTE_TOTAL_KEYS = ("quote_total", "quote_total_source")
-_BOOKING_EMITTERS = {"_log_booked", "_book_close", "_book_resolved_close"}
+#: **A FOURTH EMITTER FROM M5o P163 (R-OG)**: `_book_pending` books a sale that waited for the
+#: entry's cost basis, through `complete_pending_booking`, so it writes the booked total and
+#: the entry total like the other three. The ruling is the prompt's: a pending booking later
+#: books. The two lines that only DESCRIBE an owed sale (`_record_pending_booking`, the
+#: abandonment CRITICAL in `_retry_one_entry`) are not emitters and say `owed_quote_total`.
+_BOOKING_EMITTERS = {"_log_booked", "_book_close", "_book_resolved_close", "_book_pending"}
 
 
 def _literal_keys_in(module: ModuleType, function: str) -> set[str]:

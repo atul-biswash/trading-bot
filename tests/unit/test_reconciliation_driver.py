@@ -34,7 +34,7 @@ from trading_bot.core.enums import (
     ProtectionState,
 )
 from trading_bot.core.exceptions import ExchangeConnectionError, OrderNotFoundError
-from trading_bot.core.models import Candle, Fee, Order, Position, Trade
+from trading_bot.core.models import Candle, Fee, Order, PendingBooking, Position, Trade
 from trading_bot.core.portfolio import Ledger, Portfolio
 from trading_bot.exchange.ids import OrderListLeg, client_order_id
 from trading_bot.execution import reconciliation_driver as driver_module
@@ -2573,3 +2573,255 @@ async def test_a_cost_basis_cured_on_a_pass_books_an_exit_that_filled_on_the_sam
     assert portfolio.ledger is not None
     assert portfolio.ledger.realised_pnl == BOOK_EXACT
     assert client.settled[0] == ENTRY_ORDER_ID  # the entry was read BEFORE the exit's fills
+
+
+# --------------------------------------------------------------------------
+# M5o H2 (R-OG): a SALE owed to the books is serviced by the entry's settlement
+# --------------------------------------------------------------------------
+#: The sale a position was owed: 0.001 BTC sold for 47.50, the venue's own total, no fee.
+OWED_TOTAL = Decimal("47.50000000")
+
+
+def _owed_position(symbol: str = "BTCUSDT", *, attempts: int = 0) -> Position:
+    """A position that was SOLD while its cost basis was unknown: it carries the sale."""
+    position = _pending_entry(symbol, attempts=attempts)
+    position.entry_debit_estimate = None
+    position.pending_booking = PendingBooking(
+        order_id="777",
+        quantity=QTY,
+        quote_total=OWED_TOTAL,
+        total_source="venue",
+        fee=Fee(amount=Decimal("0.00000000"), asset="USDT"),
+        filled_at=NOW,
+        fill_count=1,
+    )
+    return position
+
+
+async def test_a_pending_booking_books_on_the_pass_its_entry_settles_and_not_before(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F2: the read FAILS on one bar, SUCCEEDS on the next, and the realised figure is exact.
+
+    47.50000000 - 46.99000000 - 0.00000000 = 0.51000000, and it lands on the ledger's 1.0
+    to make 1.51000000. The first bar counts the failure and books NOTHING; the second
+    books through `close_position`, credits the proceeds once, and the position is gone.
+    MUTATION: book on the failed bar; skip `complete_pending_booking` after the entry
+    settles; credit the proceeds twice; compute the realised figure from the requested
+    entry price.
+    """
+    position = _owed_position()
+    portfolio = _ledgered(position)
+    writer = _RecordingWriter()
+
+    failing = _entry_client(trades=ExchangeConnectionError("reset"))
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, failing, persist_ledger=writer)(_candle())
+
+    assert position.entry_settlement_attempts == 1
+    assert position.pending_booking is not None
+    assert "BTCUSDT" in portfolio.positions
+    assert portfolio.free_quote == Decimal("9953.00")
+    assert portfolio.ledger is not None and portfolio.ledger.realised_pnl == Decimal("1.0")
+    assert _entry_events(caplog, "close_booked") == []
+    # A pending booking is NOT reconciled: no enumeration of the open orders at all.
+    assert failing.asked == []
+
+    caplog.clear()
+    working = _entry_client()
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, working, persist_ledger=writer)(_candle())
+
+    assert "BTCUSDT" not in portfolio.positions
+    assert portfolio.free_quote == Decimal("10000.50000000")
+    assert portfolio.ledger.realised_pnl == Decimal("1.51000000")
+    assert portfolio.ledger.trades_count == 2
+    lines = _entry_events(caplog, "close_booked")
+    assert len(lines) == 1, "the sale was not booked exactly once"
+    fields = vars(lines[0])
+    assert fields.get("realised") == Decimal("0.51000000")
+    assert fields.get("quote_total") == OWED_TOTAL
+    assert fields.get("quote_total_source") == "venue"
+    assert fields.get("entry_quote_total") == PENDING_QUOTE
+    assert fields.get("booked_after_pending") is True
+    assert fields.get("order_id") == "777"
+    assert len(writer.calls) == 2  # the counted failure, then the booking
+
+
+async def test_the_attempt_ceiling_holds_a_pending_booking_with_one_critical_and_deletes_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """F3: a persistent failure raises ONE CRITICAL at the ceiling and the record is HELD.
+
+    The count restarts at the sale and the ceiling is `ENTRY_SETTLEMENT_ATTEMPT_LIMIT` (8): at
+    7 this failure makes it 8 (the CRITICAL); the next bar makes NO call and says nothing more,
+    and the position, its booking and its entry are exactly as they were. MUTATION: no ceiling
+    (retried for ever); the CRITICAL on every bar at the ceiling; drop the position or its
+    booking at the ceiling.
+    """
+    position = _owed_position(attempts=7)
+    portfolio = _ledgered(position)
+    failing = _entry_client(trades=ExchangeConnectionError("reset"))
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, failing, persist_ledger=_RecordingWriter())(_candle())
+
+    assert position.entry_settlement_attempts == 8
+    critical = _entry_events(caplog, "close_booking_abandoned")
+    assert len(critical) == 1
+    assert critical[0].levelno == logging.CRITICAL
+    fields = vars(critical[0])
+    assert fields.get("owed_quote_total") == OWED_TOTAL
+    assert fields.get("owed_quote_total_source") == "venue"
+    assert fields.get("limit") == 8
+    resolution = fields.get("resolution")
+    assert isinstance(resolution, str)
+    assert "DO NOT SELL IT BY HAND" in resolution
+    # The old abandonment line is NOT the one a sold position gets.
+    assert _entry_events(caplog, "entry_settlement_abandoned") == []
+
+    caplog.clear()
+    settled_before = list(failing.settled)
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, failing, persist_ledger=_RecordingWriter())(_candle())
+
+    assert failing.settled == settled_before  # no call at the ceiling
+    assert _entry_events(caplog, "close_booking_abandoned") == []
+    # HELD, never deleted: counted, sold, still owing its booking.
+    assert portfolio.positions["BTCUSDT"] is position
+    assert position.pending_booking is not None
+    assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+    assert portfolio.free_quote == Decimal("9953.00")
+
+
+async def test_a_pending_booking_is_read_on_its_own_symbols_bar_and_on_no_other() -> None:
+    """The cadence is the symbol's own timeframe, with no state held in the driver.
+
+    MUTATION: service it on any pair's bar (the other pair's bar would spend two calls on
+    a position that has not had a new bar), or drop the symbol test and never service it.
+    """
+    position = _owed_position()
+    portfolio = _ledgered(position)
+    client = _entry_client()
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("ETHUSDT"))
+
+    assert client.settled == []  # a bar of another pair: nothing was read
+    assert position.pending_booking is not None
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("BTCUSDT"))
+
+    assert client.settled == [ENTRY_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions
+
+
+async def test_two_pending_bookings_on_two_pairs_are_each_booked_on_their_own_bar() -> None:
+    """F8: BTCUSDT and ETHUSDT both owe a sale; each books on its own bar, and not the other's.
+
+    The ledger carries both realised figures, exactly. MUTATION: book both on the first
+    bar; key the retry on the first position found; book the second pair's sale with the
+    first pair's entry total.
+    """
+    btc = _owed_position("BTCUSDT")
+    eth = _owed_position("ETHUSDT")
+    portfolio = _ledgered(btc, eth)
+    eth_working = client_order_id("ETHUSDT", BAR, OrderListLeg.WORKING, generation=0)
+    eth_entry = _entry_order("ETHUSDT").model_copy(
+        update={"order_id": "56", "client_order_id": eth_working}
+    )
+    eth_trade = _entry_trade(quote=Decimal("46.50000000"), asset="ETH").model_copy(
+        update={"order_id": "56", "symbol": "ETHUSDT", "trade_id": "10"}
+    )
+    client = _StubClient(
+        {},
+        {WORKING_ID: _entry_order(), eth_working: eth_entry},
+        trades={ENTRY_ORDER_ID: [_entry_trade()], "56": [eth_trade]},
+    )
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("BTCUSDT"))
+
+    assert client.settled == [ENTRY_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions
+    assert "ETHUSDT" in portfolio.positions  # its own bar has not come
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("ETHUSDT"))
+
+    assert client.settled == [ENTRY_ORDER_ID, "56"]
+    assert "ETHUSDT" not in portfolio.positions
+    assert portfolio.ledger is not None
+    # 1.0 + (47.50 - 46.99) + (47.50 - 46.50), each at the venue's exponent.
+    assert portfolio.ledger.realised_pnl == Decimal("2.51000000")
+    assert portfolio.ledger.trades_count == 3
+
+
+async def test_a_pending_booking_is_never_enumerated_or_stamped_by_the_reconciliation_pass() -> (
+    None
+):
+    """The position is SOLD and its legs are cancelled: reading them would only mislead.
+
+    An unheld neighbour is reconciled on the same bar (one enumeration, its own symbol) and the
+    owed position is not enumerated, not classified and not stamped, so its stamp ages and
+    `POSITION_STALE` can refuse entries while a booking is owed. MUTATION: drop the
+    `pending_booking is None` filter from the due set (the `DIVERGED` verdict then re-stamps it
+    every bar, hiding the owed sale).
+    """
+    owed = _owed_position("BTCUSDT")
+    neighbour = _position("ETHUSDT")
+    portfolio = _ledgered(owed, neighbour)
+    client = _StubClient({"ETHUSDT": [_order("ETHUSDT", OrderListLeg.STOP_LOSS)]})
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("ETHUSDT"))
+
+    assert client.asked == ["ETHUSDT"]
+    assert owed.last_reconciled_at is None
+    assert owed.protection is ProtectionState.UNKNOWN
+    assert owed.pending_booking is not None
+    assert neighbour.last_reconciled_at == NOW
+
+
+async def test_a_pending_booking_is_serviced_on_a_bar_where_a_neighbour_is_also_reconciled() -> (
+    None
+):
+    """The service has TWO entrances, and the second runs after the pass and the entry retries.
+
+    BTCUSDT owes a booking and ETHUSDT is an ordinary due position, so the pass is not empty on
+    BTCUSDT's own bar; the sale is still booked from what the pass left of its calls. MUTATION:
+    drop the service call from the non-empty path (the empty-pass entrance alone then books
+    only when every position is owed, and a neighbour starves a sale forever).
+    """
+    owed = _owed_position("BTCUSDT")
+    neighbour = _position("ETHUSDT")
+    portfolio = _ledgered(owed, neighbour)
+    client = _StubClient(
+        {"ETHUSDT": [_order("ETHUSDT", OrderListLeg.STOP_LOSS)]},
+        {WORKING_ID: _entry_order()},
+        trades={ENTRY_ORDER_ID: [_entry_trade()]},
+    )
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("BTCUSDT"))
+
+    assert client.asked == ["ETHUSDT"]  # the neighbour was reconciled on this bar
+    assert client.settled == [ENTRY_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions  # and the sale was booked beside it
+
+
+async def test_a_pending_booking_spends_only_what_the_pass_left(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The service takes the spare calls and no more: a budget of one call reads nothing.
+
+    A settlement costs two calls (`get_order` and `get_my_trades`). MUTATION: ignore the
+    spare and read anyway; or count one call per settlement.
+    """
+    position = _owed_position()
+    portfolio = _ledgered(position)
+    client = _entry_client()
+    one_call = ReconciliationBudget(
+        dedup_interval=timedelta(minutes=1), max_calls=1, timeout_s=3.0, attempts=1
+    )
+
+    await _driver(portfolio, client, budget=one_call, persist_ledger=_RecordingWriter())(_candle())
+
+    assert client.settled == [] and client.queried == []
+    assert position.entry_settlement_attempts == 0  # not counted: nothing was tried
+    assert position.pending_booking is not None
