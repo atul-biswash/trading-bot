@@ -2798,23 +2798,27 @@ class TestTheCloseExecutes:
         assert portfolio.positions[SYMBOL].protection is ProtectionState.UNKNOWN
         assert portfolio.ledger is None
 
-    async def test_an_unpriced_cost_basis_less_sell_is_dropped_with_zero_calls_after_the_sell(
+    async def test_an_unpriced_cost_basis_less_sell_is_recorded_after_one_settlement_and_no_requery(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """**THE PROJECT OWNER'S PIN-1: drop through `_sold_unbooked`, no requery.**
+        """**R-OG SUPERSEDES THE PROJECT OWNER'S PIN-1 FOR THIS BRANCH: record, not drop.**
 
-        MUTATION: keep the unpriced position instead of dropping it; restore
+        MUTATION: keep the unpriced position instead of recording it; restore
         `A > Q > P > C`; or move the requery back ahead of the classification.
 
-        FABRICATED: no capture holds an absent total (`M5k-093`). The fake
-        would record a requery, and its `"CL"` answer is priced, so a requery
-        spent here would succeed and still fail `venue_calls == FULL_CLOSE`.
-        Until 3b-2a this input was re-read and KEPT by `_sold_unpriced`.
+        **OVERTURNED BY R-OG (M5o P163, the prompt's ruling that a sale is never
+        dropped from the books).** The old assertions, quoted: `client.venue_calls
+        == FULL_CLOSE` (zero calls after the sell), a `close_sold_unbooked` record
+        with `outcome == "filled_and_released"`, `"quote_total" not in fields`,
+        `SYMBOL not in portfolio.positions`. Now the sell is settled ONCE
+        (`get_my_trades`) to supply its own figures, the pending booking is recorded
+        on the position, and the position STAYS. What survives is the subject: no
+        requery is spent (the `"CL"` answer is priced, so one would still succeed and
+        fail the call list), because `P` and `C` are decided before `Q`.
 
-        **THE LINE OMITS `quote_total`, NEVER NULL** -- asserted on the key,
-        through `vars(record)`, beside `executed_qty`, which shows the order
-        reached the line: an absent key on a line that dropped the order too
-        would prove nothing.
+        FABRICATED: no capture holds an absent total (`M5k-093`). The booking's total
+        is the SUM OF THE SALE'S OWN FILLS (`total_source == "fills"`), since the
+        venue gave none.
         """
         portfolio = _held(entry_fill=None)
         client = _selling_client(sell_answer=sell_fill(total=None))
@@ -2828,15 +2832,24 @@ class TestTheCloseExecutes:
         with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        assert client.venue_calls == FULL_CLOSE
-        dropped = _records(caplog, "close_sold_unbooked")
-        assert len(dropped) == 1, "the cost-basis-less sell was not dropped"
-        fields = vars(dropped[0])
-        assert fields.get("executed_qty") == CLOSE_QTY
-        assert "quote_total" not in fields
-        assert fields.get("outcome") == "filled_and_released"
-        # DROPPED, not booked, and the record released.
-        assert SYMBOL not in portfolio.positions
+        # One settlement after the sell, and NO requery by the close id.
+        assert client.venue_calls == [*FULL_CLOSE, "get_my_trades"]
+        recorded = _records(caplog, "close_booking_pending")
+        assert len(recorded) == 1, "the cost-basis-less sell was not recorded"
+        fields = vars(recorded[0])
+        assert fields.get("quantity") == CLOSE_QTY
+        assert fields.get("owed_quote_total") == SELL_TOTAL
+        assert fields.get("owed_quote_total_source") == "fills"
+        assert _records(caplog, "close_sold_unbooked") == []
+        # RECORDED, not booked and not dropped, and the close record released.
+        position = portfolio.positions[SYMBOL]
+        assert position.pending_booking is not None
+        assert position.pending_booking.quote_total == SELL_TOTAL
+        assert position.pending_booking.total_source == "fills"
+        # `_held` builds a SETTLED position with no basis; recording the sale marks it
+        # PENDING_SETTLEMENT, the state the driver's retry keys on. MUTATION: drop that write.
+        assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+        assert position.protection is ProtectionState.UNKNOWN
         assert portfolio.ledger is None
         assert portfolio.free_quote == D("10000")
         assert executor._pending == {}
@@ -3066,8 +3079,16 @@ class TestTheCloseExecutes:
         assert executor._pending == {}
 
 
-class TestAnUnbookableSellIsDropped:
-    """B-i. The bot's OWN sell completed and cannot be priced.
+class TestASellWithNoCostBasisIsRecorded:
+    """B-i. The bot's OWN sell completed against a position with no cost basis.
+
+    **RENAMED AT M5o P163 FROM `TestAnUnbookableSellIsDropped`, BY R-OG.** The class
+    pinned that this sell was DROPPED UNBOOKED through `_sold_unbooked`; the prompt's
+    ruling is that an exit is never blocked by missing bookkeeping and a sale is never
+    dropped from the books, so it is RECORDED as a pending booking and the position
+    stays. The suite keeps its subject -- what a complete sell against a position with
+    no `entry_fill_price` does, and the three falsehoods its line must not make -- and
+    its first two tests are rewritten to say it. The history below is the suite's own.
 
     **THIS SUITE REMOVES A LIVE PERMANENT HALT, NOT A LOG-LINE
     INCONSISTENCY** -- `M5i-045`. MEASURED at `24d0a7c`, before B-i: this exact
@@ -3086,12 +3107,21 @@ class TestAnUnbookableSellIsDropped:
     shape a second time, on the second path.
     """
 
-    async def test_a_sold_position_with_no_cost_basis_is_dropped_unbooked(
+    async def test_a_sold_position_with_no_cost_basis_is_recorded_as_a_pending_booking(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """The branch binds, and the two OLD disjuncts are pinned ABSENT.
 
         MUTATION: delete the branch; invert its condition.
+
+        **OVERTURNED BY R-OG (M5o P163), quoted.** Old: `client.venue_calls ==
+        FULL_CLOSE`; a single `close_sold_unbooked` CRITICAL with `outcome ==
+        "filled_and_released"` and `"NOTHING WAS BOOKED by this bot"` in its
+        resolution; `SYMBOL not in portfolio.positions`; `_records(caplog,
+        "close_book_failed") == []` unchanged. New: one `get_my_trades` after the sell,
+        a single `close_booking_pending` WARNING, the position KEPT carrying the sale.
+        Every exclusion below is kept, and is what makes a pass mean the cost-basis
+        rung bound and not another.
 
         `_sell_and_book`'s guard at `:1789` has two disjuncts and BOTH return
         the same way, into `_go_naked`. So a pass here could mean either fired
@@ -3119,24 +3149,33 @@ class TestAnUnbookableSellIsDropped:
         client = _selling_client()
         executor, _, _ = build(client=client, portfolio=portfolio)
 
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
         # THE TWO OLD DISJUNCTS, PINNED ABSENT.
-        assert client.venue_calls == FULL_CLOSE  # the sell really happened
+        # The sell really happened, and ONE settlement read followed it.
+        assert client.venue_calls == [*FULL_CLOSE, "get_my_trades"]
         assert _records(caplog, "close_position_naked") == []  # neither disjunct
 
-        (record,) = _records(caplog, "close_sold_unbooked")
-        assert record.levelno == logging.CRITICAL
-        assert record.executed_qty == held_quantity  # whole, not partial
-        assert record.quote_total == SELL_TOTAL  # the venue priced it
+        records = _records(caplog, "close_booking_pending")
+        assert len(records) == 1, "the sell was not recorded as a pending booking"
+        record = records[0]
+        assert record.levelno == logging.WARNING
+        assert vars(record).get("quantity") == held_quantity  # whole, not partial
+        assert vars(record).get("owed_quote_total") == SELL_TOTAL  # the venue priced it
+        assert vars(record).get("owed_quote_total_source") == "venue"
 
         # ...so only the absent cost basis can explain the refusal to book.
-        assert record.outcome == "filled_and_released"  # type: ignore[attr-defined]
-        assert "NOTHING WAS BOOKED by this bot" in record.resolution  # type: ignore[attr-defined]
+        resolution = vars(record).get("resolution")
+        assert isinstance(resolution, str)
+        assert "THE SELL FILLED AND IS RECORDED" in resolution
+        assert "DO NOT SELL THIS BASE BY HAND" in resolution
 
-        # DROPPED, not booked and not half-booked.
-        assert SYMBOL not in portfolio.positions
+        # RECORDED, not booked and not half-booked: the position stays, sold.
+        booking = portfolio.positions[SYMBOL].pending_booking
+        assert booking is not None
+        assert booking.quote_total == SELL_TOTAL
+        assert booking.quantity == held_quantity
         assert portfolio.ledger is None
         assert portfolio.free_quote == D("10000")
         assert executor._pending == {}
@@ -3144,15 +3183,25 @@ class TestAnUnbookableSellIsDropped:
         # THE RAISE IS NO LONGER REACHED, where the pre-B-i tree reported it
         # from `_book_close`'s except arm on this same input.
         assert _records(caplog, "close_book_failed") == []
-        # The close SUCCEEDED. `_sold_unbooked` must not call `_refuse`.
+        # The close SUCCEEDED. `_record_pending_booking` must not call `_refuse`.
         assert _records(caplog, "dispatch_refused") == []
 
-    async def test_the_unbookable_sell_critical_makes_none_of_the_three_forbidden_claims(
+    async def test_the_pending_booking_line_makes_none_of_the_three_forbidden_claims(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """`M5i-035`'s three falsehoods, each asserted absent. **BOTH POLARITIES.**
 
         MUTATION: route this state to `_go_naked` instead.
+
+        **THE PRESENT-TENSE HALF IS OVERTURNED BY R-OG (M5o P163), quoted.** Old: the
+        record is `close_sold_unbooked`, its message carries `"FILLED"` and `"DROPPED
+        UNBOOKED"`, its resolution carries `"That trade is NOT in the ledger"`,
+        `"enter it by hand: the executed quantity below"` and `"free quote balance is
+        NOT credited"`. All of those described a drop. The line is now
+        `close_booking_pending` and says the sale is recorded and will be booked. The
+        ABSENCES, which are the load-bearing half and were written for `M5i-035`, are
+        unchanged and still pinned: not "still open", not UNPROTECTED, not a partial
+        reason, no instruction to sell the base.
 
         `_go_naked`'s line says the position is *"UNPROTECTED and still open"*,
         carries `reason=close_partial_fill`, and instructs *"selling the base
@@ -3172,12 +3221,15 @@ class TestAnUnbookableSellIsDropped:
         portfolio = _held(entry_fill=None)
         executor, _, _ = build(client=_selling_client(), portfolio=portfolio)
 
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        (record,) = _records(caplog, "close_sold_unbooked")
+        records = _records(caplog, "close_booking_pending")
+        assert len(records) == 1, "the sale was not recorded as a pending booking"
+        record = records[0]
         message = record.getMessage()
-        resolution = record.resolution  # type: ignore[attr-defined]
+        resolution = vars(record).get("resolution")
+        assert isinstance(resolution, str)
 
         # MUST NOT say the position is still open.
         assert "still open" not in message
@@ -3190,13 +3242,14 @@ class TestAnUnbookableSellIsDropped:
         assert "selling the base" not in resolution
         assert "SELF-REFRESHING" not in resolution
 
-        # ...and MUST say the three things the operator acts on.
+        # ...and MUST say the things the operator acts on.
         assert "FILLED" in message
-        assert "DROPPED UNBOOKED" in message
-        assert "That trade is NOT in the ledger" in resolution
-        assert "enter it by hand: the executed quantity below" in resolution
-        # `M5i-042`: the balance sheet, which no line said before commit 3b.
-        assert "free quote balance is NOT credited" in resolution
+        assert "RECORDED" in message
+        assert "DO NOT SELL THIS BASE BY HAND" in resolution
+        assert "ENTRIES ARE REFUSED PORTFOLIO-WIDE" in resolution
+        # The old drop's wording is GONE: nothing is dropped and nothing is "by hand".
+        assert "DROPPED" not in message
+        assert "enter it by hand" not in resolution
 
     async def test_a_partial_fill_with_no_cost_basis_still_goes_naked(
         self, caplog: pytest.LogCaptureFixture
@@ -3235,9 +3288,12 @@ class TestAnUnbookableSellIsDropped:
         assert "still open" in naked.getMessage()
         assert "selling the base manually" in naked.resolution  # type: ignore[attr-defined]
 
-        # B-i did NOT fire, and the position is KEPT because base remains.
-        assert _records(caplog, "close_sold_unbooked") == []
-        assert SYMBOL in portfolio.positions
+        # B-i did NOT fire, and the position is KEPT because base remains. (The line this
+        # asserted absent was `close_sold_unbooked` until R-OG, M5o P163, replaced B-i's
+        # drop with a recorded pending booking; the subject, that B-i did not fire, is
+        # unchanged, and nothing was recorded either.)
+        assert _records(caplog, "close_booking_pending") == []
+        assert portfolio.positions[SYMBOL].pending_booking is None
         assert portfolio.ledger is None
 
 
@@ -3259,7 +3315,7 @@ class TestBothPathsPresentTheIdenticalSurface:
     from each other, which is the one thing the ruling forbids.
     """
 
-    async def test_outcome_and_resolution_are_byte_equal_across_both_paths(
+    async def test_the_pending_booking_line_is_byte_equal_across_both_paths(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """MUTATION: restate either string at one site instead of sharing it.
@@ -3278,26 +3334,40 @@ class TestBothPathsPresentTheIdenticalSurface:
         portfolio_a = _held(entry_fill=None)
         executor_a, _, _ = build(client=_resolving_client(), portfolio=portfolio_a)
         executor_a._pending[SYMBOL] = _close()
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor_a(candle())
-        (record_a,) = _records(caplog, "close_record_resolved")
+        records_a = _records(caplog, "close_booking_pending")
+        assert len(records_a) == 1, "path A did not record the sale"
+        record_a = records_a[0]
 
         caplog.clear()
 
         # PATH B -- the bot's own sell, this bar.
         portfolio_b = _held(entry_fill=None)
         executor_b, _, _ = build(client=_selling_client(), portfolio=portfolio_b)
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor_b.dispatch(close_signal(), exit_assessment(), candle())
-        (record_b,) = _records(caplog, "close_sold_unbooked")
+        records_b = _records(caplog, "close_booking_pending")
+        assert len(records_b) == 1, "path B did not record the sale"
+        record_b = records_b[0]
 
-        assert record_a.outcome == record_b.outcome  # type: ignore[attr-defined]
-        assert record_a.resolution == record_b.resolution  # type: ignore[attr-defined]
+        # **OVERTURNED BY R-OG (M5o P163), quoted.** Old: `record_a.outcome ==
+        # record_b.outcome` and `record_a.resolution == record_b.resolution` across a
+        # `close_record_resolved` and a `close_sold_unbooked`, and `SYMBOL not in` either
+        # portfolio's positions. Both paths now go through ONE method,
+        # `_record_pending_booking`, so the agreement is the same value; the sites differ
+        # by design and by nothing else.
+        assert vars(record_a).get("resolution") == vars(record_b).get("resolution")
+        assert vars(record_a).get("site") == "resolution"
+        assert vars(record_b).get("site") == "sell"
 
         # The physical reality is identical, so the ledger answer must be too.
         assert portfolio_a.ledger is None and portfolio_b.ledger is None
-        assert SYMBOL not in portfolio_a.positions
-        assert SYMBOL not in portfolio_b.positions
+        for portfolio in (portfolio_a, portfolio_b):
+            booking = portfolio.positions[SYMBOL].pending_booking
+            assert booking is not None
+            assert booking.fee.asset == "USDT"
+            assert booking.fill_count == 1
 
 
 def _sold(executed: str = "0.5", quote: str = "1810.57726950") -> Order:
@@ -3666,11 +3736,17 @@ class TestTheLabelHasExactlyOneSelectionSite:
 
         Both failure directions land on one assertion. A DUPLICATED selection
         makes the set three; a selection LEFT BEHIND puts `_log_close_resolved`
-        back in it. `_sold_unbooked` is the second member and is not a second
-        discriminator -- it reads ONE constant unconditionally, which is what
+        back in it. `_sold_unbooked` was the second member and was not a second
+        discriminator -- it read ONE constant unconditionally, which is what
         ruling 1's identical-surface requirement asked for at commit 3b.
+
+        **OVERTURNED BY R-OG (M5o P163, the prompt's ruling that a sale is never
+        dropped from the books):** the old assertion was
+        `_resolution_text_selectors() == {"_resolve_close", "_sold_unbooked"}`.
+        `_sold_unbooked` is deleted, so the set is `{"_resolve_close"}`. The
+        subject is unchanged: no second selection site may appear.
         """
-        assert _resolution_text_selectors() == {"_resolve_close", "_sold_unbooked"}
+        assert _resolution_text_selectors() == {"_resolve_close"}
 
     def test_the_renderer_no_longer_discriminates(self) -> None:
         """MUTATION: put any conditional expression back in the renderer.
@@ -3775,8 +3851,15 @@ class TestTheBookingVerdictDecidesTheLabel:
         mapped to the same text, which is precisely the mutation. Inequality is
         the subject; the literals are checked in the sibling test above.
         """
-        # V2: booking never runs, because the cost basis is absent.
-        never_ran = _held(entry_fill=None)
+        # V2: booking never runs, because NO POSITION is held for the symbol (fact A).
+        # **OVERTURNED BY R-OG (M5o P163):** this fixture was `_held(entry_fill=None)`,
+        # a position with no cost basis, and `SYMBOL not in never_ran.positions` was
+        # the drop. A position with no cost basis is no longer dropped -- it is
+        # RECORDED as a pending booking and stays -- so the "booking never ran and the
+        # record was released" branch is now reached by an absent position, which is
+        # fact A and still drops nothing because there is nothing to drop. The subject
+        # (V2 and V5 are told apart by their labels) is unchanged.
+        never_ran = Portfolio(free_quote=D("10000"))
         executor_a, _, _ = build(client=_resolving_client(), portfolio=never_ran)
         executor_a._pending[SYMBOL] = _close()
         with caplog.at_level(logging.CRITICAL):
@@ -4425,7 +4508,7 @@ class TestAResolvedFillIsBooked:
         # SINGLE-SHOT: one bar, then gone, even though this one booked.
         assert executor._pending == {}
 
-    async def test_a_position_with_no_cost_basis_is_released_not_booked(
+    async def test_a_position_with_no_cost_basis_is_recorded_not_booked_and_not_dropped(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """**THE FOURTH EXCLUSION. `M5i-001`, and it is the first test in the
@@ -4433,6 +4516,17 @@ class TestAResolvedFillIsBooked:
 
         MUTATION: delete the `entry_fill_price is None` check that
         `_bookability` asks; or invert it.
+
+        **OVERTURNED BY R-OG (M5o P163), quoted.** Old assertions: a single
+        `close_record_resolved` with `outcome == "filled_and_released"` and
+        `"NOTHING WAS BOOKED by this bot"` and `"by hand"` in its resolution;
+        `SYMBOL not in portfolio.positions`. The prompt's ruling is that a sale is never
+        dropped from the books, so this input is now FETCHED (one settlement) and
+        RECORDED as a pending booking on the position, which STAYS, and the close
+        record is released with no `close_record_resolved` line (it would claim a
+        resolution that dropped something). The three old exclusions are still pinned
+        absent and are what make a pass mean the cost-basis rung bound; `close_position`
+        is still never reached, so the ledger and `free_quote` are untouched.
 
         **THE THREE OLD EXCLUSIONS ARE ASSERTED ABSENT, and that is what makes
         a pass mean anything.** `_bookability`'s total is `None` on four
@@ -4467,35 +4561,36 @@ class TestAResolvedFillIsBooked:
         `M5i-035`'s reason for it -- the guard at `:1789` is STILL untouched and
         B-i sits AFTER it (`M5i-043`), because folding the condition into that
         guard routes a completed sell to `_go_naked`, whose CRITICAL instructs a
-        second sale. Path B's own coverage is `TestAnUnbookableSellIsDropped`.
+        second sale. Path B's own coverage is `TestASellWithNoCostBasisIsRecorded` (renamed at M5o P163 from `TestAnUnbookableSellIsDropped`).
         """
         portfolio = _held(entry_fill=None)
         held_quantity = portfolio.positions[SYMBOL].quantity
         executor, _, _ = build(client=_resolving_client(), portfolio=portfolio)
         executor._pending[SYMBOL] = _close()
 
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor(candle())
 
-        (record,) = _records(caplog, "close_record_resolved")
+        records = _records(caplog, "close_booking_pending")
+        assert len(records) == 1, "the confirmed fill was not recorded as a pending booking"
+        record = records[0]
 
         # THE THREE OLD EXCLUSIONS, EACH PINNED ABSENT.
-        assert record.status == "FILLED"  # an order came back
-        assert record.quote_total == D("1810.57726950")  # the venue priced it
-        assert record.executed_qty == held_quantity  # present, and whole
+        assert vars(record).get("quantity") == held_quantity  # present, and whole
+        assert vars(record).get("owed_quote_total") == D("1810.57726950")  # the venue priced it
+        assert vars(record).get("owed_quote_total_source") == "venue"
+        assert vars(record).get("site") == "resolution"  # path A, an order came back
 
-        # ...so only the cost basis can explain the refusal.
-        assert record.outcome == "filled_and_released"  # type: ignore[attr-defined]
-        assert "NOTHING WAS BOOKED by this bot" in record.resolution  # type: ignore[attr-defined]
-        assert "by hand" in record.resolution  # type: ignore[attr-defined]
-
+        # ...so only the cost basis can explain the refusal to book.
         # NOT booked, and NOT half-booked: `close_position` is never reached,
         # so `free_quote` cannot carry the C12 residual either.
         assert portfolio.ledger is None
         assert portfolio.free_quote == D("10000")
-        # Dropped, not retained -- the fill is confirmed, so the base is gone.
-        assert SYMBOL not in portfolio.positions
+        # Recorded, not dropped -- the fill is confirmed, so the base is gone and the
+        # booking is owed; the position stays for the booking to complete against.
+        assert portfolio.positions[SYMBOL].pending_booking is not None
         assert executor._pending == {}
+        assert _records(caplog, "close_record_resolved") == []
 
         # THE RAISE IS NO LONGER REACHED. Before the check this input emitted
         # `close_book_failed` from `_book_resolved_close`'s except arm; a
@@ -5742,6 +5837,286 @@ class TestTheCloseGuard:
 
         assert [r.reason for r in _records(caplog, "dispatch_refused")] == ["close_pending"]
         assert len(client.sold) == 1
+
+
+# --------------------------------------------------------------------------
+# M5o H2 (R-OG): a sale is never dropped from the books
+# --------------------------------------------------------------------------
+class _RecordRefusingPortfolio(Portfolio):
+    """A real `Portfolio` whose `record_pending_booking` RAISES, to reach the HOLD arm.
+
+    The `_RefusingPortfolio` pattern, for the one write R-OG adds: a subclass of the real
+    type with ONE method overridden, `ValueError` as the real refusals raise.
+    """
+
+    def record_pending_booking(self, *args: Any, **kwargs: Any) -> None:
+        raise ValueError("the record was refused")
+
+
+def _entry_leg_order() -> Order:
+    """The entry's working leg as the venue reports it: whole, at the fake's entry price."""
+    return Order(
+        order_id="1",
+        symbol=SYMBOL,
+        side=OrderSide.BUY,
+        type=OrderType.LIMIT,
+        status=OrderStatus.FILLED,
+        quantity=CLOSE_QTY,
+        filled_quantity=CLOSE_QTY,
+        average_price=D("98.00000000"),
+        filled_quote_quantity=D("49.00000000"),
+    )
+
+
+def _pending_entry_held(**kwargs: Any) -> Portfolio:
+    """`_held(entry_fill=None)` whose entry settlement is `PENDING_SETTLEMENT` (H1's state)."""
+    portfolio = _held(entry_fill=None, **kwargs)
+    position = portfolio.positions[SYMBOL]
+    position.entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
+    position.entry_settlement_attempts = 3
+    return portfolio
+
+
+class TestARecordedSale:
+    async def test_f1_a_pending_entry_is_settled_before_the_sale_and_the_sale_books_normally(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """F1: the pre-sale read cures the basis, so the close books exactly as any other.
+
+        49.000000000 (the entry's own quote total) against the sale's 51.25000000: the
+        realised figure is 2.250000000, the proceeds are credited once, and NO pending
+        booking is recorded. The read is ONE `get_order` and ONE `get_my_trades`, before the
+        cancel. MUTATION: skip the pre-sale read (the sale is recorded instead of booked);
+        read it after the cancel; book without the entry's total.
+        """
+        portfolio = _pending_entry_held()
+        client = _selling_client(
+            leg_answers={"SL": _leg("0"), "TP": _leg("0"), "W": _entry_leg_order()}
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        # The plan's two reads, THEN the pre-sale entry read (one `get_order`, one
+        # `get_my_trades`) and only then the cancel -- the position is still protected.
+        assert client.venue_calls == [
+            *FULL_CLOSE[:2],
+            "get_order",
+            "get_my_trades",
+            *FULL_CLOSE[2:],
+            "get_my_trades",
+        ]
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("2.250000000")
+        assert portfolio.free_quote == D("10051.25000000")
+        assert len(_records(caplog, "entry_settled_at_close")) == 1
+        (booked,) = _records(caplog, "close_booked")
+        assert vars(booked).get("entry_quote_total") == D("49.000000000")
+        assert _records(caplog, "close_booking_pending") == []
+
+    async def test_a_pre_sale_read_that_fails_never_blocks_the_exit_and_the_sale_is_recorded(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The exit goes: the read fails, the sale fills, and it is RECORDED with its own figures.
+
+        The attempt count restarts at the sale (it read 3 before), the settlement state stays
+        PENDING, nothing is credited, and the close record is released. MUTATION: refuse the
+        close when the read fails; leave the pre-sale attempt count standing; credit the proceeds.
+        """
+        portfolio = _pending_entry_held()
+        client = _selling_client(
+            leg_answers={
+                "SL": _leg("0"),
+                "TP": _leg("0"),
+                "W": ExchangeConnectionError("reset"),
+            }
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert (
+            client.venue_calls
+            == [
+                *FULL_CLOSE[:2],
+                "get_order",  # the pre-sale entry read, which failed
+                *FULL_CLOSE[2:],
+                "get_my_trades",
+            ]
+        )
+        assert len(client.sold) == 1  # the exit was NEVER blocked
+        position = portfolio.positions[SYMBOL]
+        booking = position.pending_booking
+        assert booking is not None
+        assert booking.quote_total == SELL_TOTAL
+        assert booking.total_source == "venue"
+        assert booking.fee == USDT_ZERO_FEE
+        assert booking.order_id == "777"
+        assert booking.fill_count == 1
+        assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+        assert position.entry_settlement_attempts == 0  # restarted at the sale
+        assert position.protection is ProtectionState.UNKNOWN
+        assert portfolio.ledger is None and portfolio.free_quote == D("10000")
+        assert executor._pending == {}
+        assert _records(caplog, "entry_settled_at_close") == []
+
+    async def test_a_close_for_a_position_that_owes_a_booking_is_refused_before_any_read(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The sale already happened: a second CLOSE would sell base that is gone.
+
+        Refused as `close_booking_owed`, with ZERO venue calls. MUTATION: delete the guard
+        (the legs are cancelled, so `_plan_close` plans SELL and a second sell is sent).
+        """
+        client = _selling_client(
+            leg_answers={
+                "SL": _leg("0"),
+                "TP": _leg("0"),
+                "W": ExchangeConnectionError("reset"),
+            }
+        )
+        executor, _, portfolio = build(client=client, portfolio=_pending_entry_held())
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+        assert len(client.sold) == 1
+        calls_before = list(client.venue_calls)
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), _bar(1))
+
+        assert client.venue_calls == calls_before
+        assert len(client.sold) == 1
+        assert [r.reason for r in _records(caplog, "dispatch_refused")] == ["close_booking_owed"]
+        assert portfolio.positions[SYMBOL].pending_booking is not None
+
+    async def test_a_stale_close_record_beside_a_recorded_sale_is_released_unread(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A close record whose release did not persist must not make a waiting position HELD.
+
+        Resolving it would read the same sell and try to record it twice. It is released with
+        no venue call and the booking is untouched. MUTATION: delete the early release (the
+        resolution reads the sell and `record_pending_booking` refuses a second booking).
+        """
+        portfolio = _pending_entry_held()
+        sell_client = _selling_client(
+            leg_answers={
+                "SL": _leg("0"),
+                "TP": _leg("0"),
+                "W": ExchangeConnectionError("reset"),
+            }
+        )
+        sold_executor, _, _ = build(client=sell_client, portfolio=portfolio)
+        await sold_executor.dispatch(close_signal(), exit_assessment(), candle())
+        booking = portfolio.positions[SYMBOL].pending_booking
+        assert booking is not None
+
+        resolving = _resolving_client()
+        executor, _, _ = build(client=resolving, portfolio=portfolio)
+        executor._pending[SYMBOL] = _close()
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor(candle())
+
+        assert resolving.venue_calls == []
+        assert executor._pending == {}
+        assert len(_records(caplog, "close_record_booking_owed")) == 1
+        assert portfolio.positions[SYMBOL].pending_booking == booking
+        assert _records(caplog, "close_unbookable_held") == []
+
+    async def test_a_sale_whose_own_fills_are_short_is_deferred_and_nothing_is_recorded(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A sale whose fills do not sum to its executed quantity cannot be recorded.
+
+        0.2 of the 0.5 sold reads back: the settlement is incomplete, so the existing
+        deferral keeps the close record for the next bar and NO pending booking is written
+        from figures that do not account for the sale. MUTATION: record from the short fills.
+        """
+        client = _settling_client([sell_trade(quantity=D("0.2"), quote=D("20.50000000"))])
+        executor, _, portfolio = build(client=client, portfolio=_held(entry_fill=None))
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert len(_records(caplog, "close_settlement_deferred")) == 1
+        assert _records(caplog, "close_booking_pending") == []
+        assert portfolio.positions[SYMBOL].pending_booking is None
+        assert SYMBOL in executor._pending  # the handle on a sell that filled is KEPT
+
+    async def test_a_sale_whose_fee_is_in_another_asset_is_held_and_not_recorded(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """R2 still wins: a fee the ledger cannot subtract is HELD, never a pending booking.
+
+        The booking carries a `Fee` and `close_position` refuses a foreign asset, so
+        recording it would only move the refusal to the day the entry settles. MUTATION:
+        record the booking with the BNB fee.
+        """
+        bnb = Fee(amount=D("0.00100000"), asset="BNB")
+        client = _settling_client([sell_trade(fee=bnb)])
+        executor, _, portfolio = build(client=client, portfolio=_held(entry_fill=None))
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        position = portfolio.positions[SYMBOL]
+        assert position.settlement_hold is True
+        assert position.pending_booking is None
+        assert _records(caplog, "close_booking_pending") == []
+        assert len(_records(caplog, "exit_settlement_held")) == 1
+
+    async def test_a_record_the_portfolio_refuses_is_held_and_says_so(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A sale that can be neither recorded nor held would be the drop this ends.
+
+        `record_pending_booking` raising holds the position through the booking guard's own
+        hold: the close record is KEPT, the hold is CRITICAL, nothing is silent. MUTATION:
+        release the record on a refused record.
+        """
+        base = _held(entry_fill=None)
+        portfolio = _RecordRefusingPortfolio(
+            free_quote=base.free_quote, positions=dict(base.positions)
+        )
+        executor, _, _ = build(client=_settling_client([sell_trade()]), portfolio=portfolio)
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        position = portfolio.positions[SYMBOL]
+        assert position.settlement_hold is True
+        assert position.pending_booking is None
+        assert SYMBOL in executor._pending  # KEPT: a second sell is still refused
+        (line,) = _records(caplog, "close_unbookable_held")
+        assert line.levelno == logging.CRITICAL
+
+    async def test_site_b_records_a_confirmed_fill_with_no_cost_basis_after_a_deferral(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The resolution path: the settlement fails on one bar and the SALE is recorded on the next.
+
+        The position had no basis and the first read failed (deferred, record kept); the
+        next bar settles, records the pending booking, and releases the record. MUTATION:
+        drop the fetch for a cost-basis-less fill (the pre-R-OG drop); record before the
+        settlement succeeds.
+        """
+        client = _settling_client(ExchangeConnectionError("reset"), [sell_trade()])
+        executor, _, portfolio = build(client=client, portfolio=_held(entry_fill=None))
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+        assert SYMBOL in executor._pending  # deferred
+        assert portfolio.positions[SYMBOL].pending_booking is None
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor(_bar(1))
+
+        position = portfolio.positions[SYMBOL]
+        assert position.pending_booking is not None
+        assert position.pending_booking.quote_total == SELL_TOTAL
+        assert executor._pending == {}
+        assert len(_records(caplog, "close_booking_pending")) == 1
+        assert _records(caplog, "close_record_resolved") == []
 
 
 # --------------------------------------------------------------------------

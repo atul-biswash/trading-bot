@@ -54,10 +54,16 @@ from trading_bot.core.models import (
     OrderRequest,
     OtocoOrderListRequest,
     OtoOrderListRequest,
+    PendingBooking,
     Position,
 )
 from trading_bot.core.portfolio import held_exit, settle_exit
-from trading_bot.exchange.ids import OrderListLeg, client_order_id, close_client_order_id
+from trading_bot.exchange.ids import (
+    OrderListLeg,
+    client_order_id,
+    close_client_order_id,
+    parse_list_client_order_id,
+)
 from trading_bot.execution.bookability import (
     SETTLEMENT_RETRY_LIMIT,
     BookabilityOutcome,
@@ -73,6 +79,7 @@ from trading_bot.execution.booking_line import (
     disagreement_fields,
     entry_total_fields,
     hold_fields,
+    pending_booking_fields,
     quote_total_fields,
     settlement_fields,
 )
@@ -89,6 +96,7 @@ from trading_bot.execution.resolution import (
 )
 from trading_bot.execution.settlement import (
     DEFAULT_RETRY,
+    SINGLE_ATTEMPT,
     RetryPolicy,
     SettlementOutcome,
     SettlementStatus,
@@ -290,20 +298,29 @@ _EVENT_CLOSE_RESOLVED = "close_record_resolved"
 #: would sell twice. An operator filtering for one and finding the other would
 #: take the one action this state cannot survive.
 _EVENT_CLOSE_SELL_UNCONFIRMED = "close_sell_unconfirmed"
-#: The bot's OWN close sell completed and cannot be priced, so the position is
-#: dropped without booking. **B-i.** Its own event rather than reusing
-#: `close_record_resolved`, on the grounds `_go_naked_retaining` already states
-#: for its own name: that one describes a record RESTORED and resolved a bar
-#: later, this one a sell this process just sent, and an operator filtering for
-#: one must not find the other. What it must NOT reuse is
-#: `close_position_naked` -- that line says the position is still open and
-#: instructs a manual sale, and both are false here because the base is gone.
-_EVENT_CLOSE_SOLD_UNBOOKED = "close_sold_unbooked"
+#: The bot's OWN close sell completed against a position with NO COST BASIS, and the
+#: entry's fills could not be read, so the sale is recorded on the position as a
+#: PENDING BOOKING (R-OG) and the position is KEPT until the basis exists. **B-i.**
+#: This is the event that replaced `close_sold_unbooked` at M5o P163: that one DROPPED
+#: the position and booked nothing, and a sale never leaves the books now. Its own
+#: event rather than reusing `close_record_resolved`, on the grounds
+#: `_go_naked_retaining` already states for its own name: that one describes a record
+#: RESTORED and resolved a bar later, this one a sell this process just sent, and an
+#: operator filtering for one must not find the other. What it must NOT reuse is
+#: `close_position_naked` -- that line says the position is still open and instructs
+#: a manual sale, and both are false here because the base is gone.
+_EVENT_CLOSE_BOOKING_PENDING = "close_booking_pending"
+#: The entry's fills were read at the moment of a close, BEFORE the cancel and the sell
+#: (R-OG's first step), so the sale books as an ordinary one. INFO.
+_EVENT_ENTRY_SETTLED_AT_CLOSE = "entry_settled_at_close"
+#: A close record was released unread because its sale is already recorded on the
+#: position (R-OG). INFO, once.
+_EVENT_CLOSE_RECORD_BOOKING_OWED = "close_record_booking_owed"
 #: The bot's close sell FILLED and its fee -- and, when the venue gave no quote
 #: total, that total too -- could not be settled yet. WARNING, and its own
 #: event: the record is KEPT and settlement is retried on the symbol's next
 #: candles, so this is neither `close_record_resolved` (nothing resolved) nor
-#: `close_sold_unbooked` (nothing dropped).
+#: `close_booking_pending` (the sale's figures are not known yet).
 _EVENT_CLOSE_SETTLEMENT_DEFERRED = "close_settlement_deferred"
 
 #: The working leg expired: the venue ANSWERED and said nothing filled, so no
@@ -384,6 +401,12 @@ _REASON_CLOSE_PENDING = "close_pending"
 #: already FILLED at the venue and could not be booked. ITS OWN REASON, never
 #: `_REASON_CLOSE_PENDING`'s: a reconciler-held position has no close record.
 _REASON_CLOSE_HELD = "close_settlement_held"
+#: A CLOSE for a symbol whose position carries a PENDING BOOKING (R-OG): its sale already
+#: FILLED and is owed to the books. ITS OWN REASON, because the position is neither
+#: held (`_REASON_CLOSE_HELD`: unbookable for good) nor mid-close
+#: (`_REASON_CLOSE_PENDING`: the record is released once the sale is recorded). A second
+#: sell would sell base already gone.
+_REASON_CLOSE_BOOKING_OWED = "close_booking_owed"
 _REASON_CLIENT_REFUSAL = "client_refusal"
 #: ITS OWN REASON, never the budget's and never the pending guard's. An
 #: operator reading this must be sent to the DISK; reusing another string here
@@ -445,13 +468,15 @@ _UNBOOKED_BALANCE_SHEET_NOTE: Final = (
 
 #: The sell filled and could not be priced, so it is dropped without booking.
 #:
-#: **READ FROM TWO SITES, AND THAT IS WHY THE BALANCE-SHEET SENTENCE LIVES
-#: HERE.** `_log_close_resolved` renders it for a record resolved a bar later,
-#: and `_sold_unbooked` reads `outcome` and `resolution` off it for the bot's
-#: own completed sell -- ruling 1 requires the two to present the IDENTICAL
-#: operational surface, and sharing the value is what makes that true by
-#: construction rather than by two strings kept in step by hand. So the
-#: sentence is added ONCE. Do not copy it to a second site.
+#: **READ FROM TWO SITES UNTIL M5o P163, AND THAT IS WHY THE BALANCE-SHEET SENTENCE
+#: LIVES HERE.** `_log_close_resolved` renders it for a record resolved a bar later,
+#: and `_sold_unbooked` read `outcome` and `resolution` off it for the bot's own
+#: completed sell -- ruling 1 required the two to present the IDENTICAL operational
+#: surface, and sharing the value is what makes that true by construction rather
+#: than by two strings kept in step by hand. `_sold_unbooked` is gone (R-OG records
+#: that sale as a pending booking instead), so the value has ONE reader now and the
+#: argument for sharing it is spent; the sentence is still added ONCE. Do not copy it
+#: to a second site.
 #:
 #: **THE BALANCE-SHEET SENTENCE IS `M5i-042`, MEASURED at `52.250000000`** on
 #: the close suite's own figures: `51.25000000` of proceeds never credited plus
@@ -1181,6 +1206,15 @@ class OrderExecutor:
             # the reconciler-held case, which has no record.
             if self._held(signal.symbol):
                 self._refuse(signal, _REASON_CLOSE_HELD, candle)
+                return
+            # R-OG: A POSITION THAT CARRIES A PENDING BOOKING HAS ALREADY BEEN SOLD. Its
+            # protection is cancelled and its sale filled; only the bookkeeping is owed.
+            # `_plan_close` would read the cancelled legs as "nothing executed" and plan a
+            # SECOND sell of base this bot no longer holds. This refuses a double-sell,
+            # not an exit, for the reason the two guards above give; it lifts when the
+            # booking completes and the position leaves the portfolio.
+            if self._booking_owed(signal.symbol):
+                self._refuse(signal, _REASON_CLOSE_BOOKING_OWED, candle)
                 return
             await self._plan_close(signal, candle)
             return
@@ -1942,6 +1976,12 @@ class OrderExecutor:
             self._refuse(signal, _REASON_CLOSE_NO_VENUE_ID, candle)
             return
 
+        # R-OG, FIRST STEP: AN UNKNOWN COST BASIS IS READ ONCE, BEFORE ANYTHING IRREVERSIBLE.
+        # The position is still protected here, so the read costs the unprotected window
+        # nothing, and a basis cured now lets the sale below book as any other. It never
+        # blocks the exit: whatever it returns, the sequence goes on.
+        await self._settle_entry_before_sale(position)
+
         record = PendingClose(
             symbol=signal.symbol,
             entry_bar_time=position.entry_bar_time,
@@ -2018,6 +2058,73 @@ class OrderExecutor:
             return
 
         await self._sell_and_book(signal, position, candle, started_at=started_at)
+
+    async def _settle_entry_before_sale(self, position: Position) -> None:
+        """R-OG step one: read a pending entry's fills ONCE, before the cancel. Never raises.
+
+        **ONLY A POSITION WHOSE ENTRY IS** ``PENDING_SETTLEMENT`` **IS READ**, which is
+        the state H1 gave to "the entry filled and its fills were never read". It keys on
+        that state and not on ``entry_fill_price``, because the tree keeps ONE cost-basis
+        predicate (``classify_bookability``) and a second copy of it is what
+        ``test_bookability_criterion_census`` exists to refuse. A position that already
+        has its basis is not read.
+
+        **ONE ATTEMPT, NO WAIT** -- ``SINGLE_ATTEMPT``, bounded by what remains of a
+        dispatch budget that starts here -- and **A FAILURE IS NOT AN OBSTACLE**: the
+        exit is never blocked by missing bookkeeping (R-OG), so any outcome but a settled
+        one returns and the sequence goes on to the cancel and the sell. If the basis is
+        still unknown when the sale fills, it is recorded as a pending booking instead.
+
+        **THE COST IS UNMEASURED AND IS NOT A TERM OF THE COHERENCE VALIDATOR**: at most
+        the two reads of one settlement, once per close of a position still pending, on a
+        path where the position is protected. It is charged to the candle pipeline like
+        every other dispatch call.
+        """
+        if position.entry_settlement is not EntrySettlementState.PENDING_SETTLEMENT:
+            return
+        symbol = position.symbol
+        quote_asset = self._portfolio.quote_asset
+        started_at = utc_now()
+        try:
+            parts = (
+                None
+                if position.order_list_id is None
+                else parse_list_client_order_id(position.order_list_id)
+            )
+            outcome = await settle_entry(
+                self._client,
+                symbol,
+                client_order_id=client_order_id(
+                    symbol,
+                    position.entry_bar_time,
+                    OrderListLeg.WORKING,
+                    generation=0 if parts is None else parts.generation,
+                ),
+                base_asset=base_asset_of(symbol, quote_asset),
+                quote_asset=quote_asset,
+                bounds=lambda: self._budget.bounds_for_next_call(
+                    started_at=started_at, now=utc_now()
+                ),
+                policy=SINGLE_ATTEMPT,
+            )
+            if outcome.status is SettlementStatus.SETTLED and outcome.settlement is not None:
+                settlement = outcome.settlement
+                self._portfolio.complete_entry_settlement(symbol, settlement)
+                _log.info(
+                    "Entry settled at the moment of its close",
+                    extra={
+                        "event": _EVENT_ENTRY_SETTLED_AT_CLOSE,
+                        "symbol": symbol,
+                        "order_id": settlement.order_id,
+                        "quantity": settlement.quantity,
+                        "quote_total": settlement.quote_quantity,
+                        "price": settlement.price,
+                        "fill_count": settlement.fill_count,
+                        "fees": ",".join(f"{fee.asset}={fee.amount}" for fee in settlement.fees),
+                    },
+                )
+        except Exception as exc:  # the exit is never blocked by missing bookkeeping
+            self._log_failure("close-entry-settlement", symbol, exc)
 
     async def _cancel_protection(
         self,
@@ -2115,11 +2222,14 @@ class OrderExecutor:
 
         **THE TAIL'S ORDER IS THE LADDER'S -- `A > P > C > Q`, the project
         owner's Decision 1.** The sell is classified FIRST, on its own
-        response's total. A PARTIAL fill fails closed into `_go_naked`; a
-        COMPLETE fill against a position carrying no `entry_fill_price` is
-        dropped UNBOOKED by `_sold_unbooked`, priced or not -- the owner's
-        PIN-1. **Those two make ZERO calls after the sell**: the requery waits
-        until P and C are decided (PIN-2). A COMPLETE fill the response did not
+        response's total. A PARTIAL fill fails closed into `_go_naked` with
+        ZERO calls after the sell. A COMPLETE fill against a position carrying
+        no `entry_fill_price` was dropped UNBOOKED by `_sold_unbooked`, priced
+        or not -- the owner's PIN-1 -- until M5o P163, and is RECORDED now: it is
+        SETTLED once like any other, and `_record_pending_booking` carries its
+        figures on the position as a persisted pending booking (R-OG, which
+        supersedes PIN-1 for this branch). The requery still waits until P and
+        C are decided (PIN-2). A COMPLETE fill the response did not
         price is re-read by its close id; then every remaining fill is SETTLED
         once, and a fill still unpriced takes its total from the settlement's
         summed fills (the 3b ruling). A settlement waiting may cure is DEFERRED
@@ -2275,25 +2385,23 @@ class OrderExecutor:
             self._go_naked(signal, position, candle, _REASON_CLOSE_PARTIAL_FILL)
             return
 
-        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
-            # B-i. COMPLETE and UNPRICEABLE are separate facts and only the
-            # second is decided here. **THE LADDER PUTS `NO_COST_BASIS` AFTER
-            # `PARTIAL_FILL`** -- `M5i-043` -- so a partial fill with no cost
-            # basis answers `PARTIAL_FILL` and left above, where `_go_naked`'s
-            # "still open" and "sell the base by hand" are TRUE because base
-            # remains at the venue. Reaching here means the sell was COMPLETE,
-            # so telling the operator to sell again would instruct a SECOND sale
-            # of an asset already gone -- `M5i-035` measured exactly that when
-            # the two were collapsed.
-            #
-            # **PRICED OR NOT, AND WITH NO REQUERY -- the project owner's
-            # PIN-1**, verbatim: *"Adopt Option (a) -- Route directly to
-            # `_sold_unbooked` (drop position, zero venue calls)."* Until 3b-2a
-            # an unpriced sell here was re-read and KEPT by `_sold_unpriced`.
-            # `total` is `None` on that input and the line omits it.
-            self._sold_unbooked(signal, position, candle, total=total, order=order)
-            self._release_close(signal.symbol)
-            return
+        # B-i. A COMPLETE sell against a position with NO COST BASIS (`NO_COST_BASIS`)
+        # is NOT decided here any more: it falls through to the settlement fetch below
+        # and is RECORDED, not dropped (R-OG). **THE LADDER STILL PUTS `NO_COST_BASIS`
+        # AFTER `PARTIAL_FILL`** -- `M5i-043` -- so a partial fill with no cost basis
+        # answered `PARTIAL_FILL` and left above, where `_go_naked`'s "still open" and
+        # "sell the base by hand" are TRUE because base remains at the venue. Reaching
+        # here means the sell was COMPLETE, so telling the operator to sell again would
+        # instruct a SECOND sale of an asset already gone -- `M5i-035` measured exactly
+        # that when the two were collapsed.
+        #
+        # **IT NO LONGER SPENDS ZERO CALLS.** The project owner's PIN-1 (*"Route
+        # directly to `_sold_unbooked` (drop position, zero venue calls)"*) is
+        # SUPERSEDED for this branch by R-OG: a sale is never dropped from the books, and
+        # the figures that will book it are the sale's own fills, which one settlement
+        # fetch reads. R6 forbids a query made to search for an explanation; settling a
+        # fill the venue has CONFIRMED is not one. A requery by close id is still not
+        # made (PIN-2): the settlement supplies the total when the venue gave none.
 
         if verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL:
             # Q, and only now: P and C are decided. P-c's fallback, kept (G):
@@ -2351,6 +2459,19 @@ class OrderExecutor:
             self._defer_settlement(
                 signal, position, candle, order=order, total=total, failure=settled
             )
+            return
+        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
+            # R-OG: THE SALE FILLED, ITS FIGURES ARE SETTLED, AND THE ENTRY'S COST BASIS IS
+            # STILL UNKNOWN (the pre-sale read in `_execute_close` did not cure it). The
+            # exit was never blocked; the BOOKING waits, recorded on the position and
+            # persisted, until reconciliation reads the entry. The close record is
+            # released only past a successful record: a refused one is HELD instead,
+            # which keeps the record and says so at CRITICAL -- the sale is never silent.
+            self._warn_if_totals_disagree(position.symbol, total, settled, candle, site="sell")
+            if self._record_pending_booking(
+                position, candle, order=order, total=total, settlement=settled, site="sell"
+            ):
+                self._release_close(signal.symbol)
             return
         if verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL:
             # THE 3b RULING: *"sum an order's fills' quote_quantity to supply a
@@ -2435,6 +2556,11 @@ class OrderExecutor:
         """Whether this symbol's position is HELD (R2): its exit filled and cannot be booked."""
         position = self._portfolio.positions.get(symbol)
         return position is not None and position.settlement_hold
+
+    def _booking_owed(self, symbol: str) -> bool:
+        """Whether this symbol's position carries a PENDING BOOKING (R-OG): sold, not yet booked."""
+        position = self._portfolio.positions.get(symbol)
+        return position is not None and position.pending_booking is not None
 
     def _hold_close(
         self,
@@ -2553,8 +2679,8 @@ class OrderExecutor:
         Protection is marked ``UNKNOWN`` for ``_go_naked_retaining``'s reason: it
         was cancelled before the sell, and that refuses entries meanwhile.
 
-        **No ``_refuse``**, for ``_sold_unbooked``'s reason: the close
-        SUCCEEDED. And the CLOSE guard in ``dispatch`` refuses a second close on
+        **No ``_refuse``**, for ``_record_pending_booking``'s reason (and, before M5o
+        P163, ``_sold_unbooked``'s): the close SUCCEEDED. And the CLOSE guard in ``dispatch`` refuses a second close on
         this symbol while the record is held.
 
         **FROM 3b-2b IT ALSO TAKES A SELL THE VENUE DID NOT PRICE**, by the
@@ -2696,12 +2822,14 @@ class OrderExecutor:
         of-truth shape `CLAUDE.md` warns about, and a reader who opens only one
         of them would not know the other was there.
 
-        **THAT OTHER ONE NOW HAS TWO CALLERS, AND THE SECOND IS ON THIS PATH.**
-        `_sold_unbooked` sits between this method and `_go_naked` in
+        **THAT OTHER ONE HAD TWO CALLERS UNTIL M5o P163, AND THE SECOND WAS ON THIS
+        PATH.** `_sold_unbooked` sat between this method and `_go_naked` in
         `_sell_and_book`'s tail: a complete sell whose position carries no
-        `entry_fill_price` is dropped there instead of reaching here. So the
-        deletion inventory is unchanged at TWO paths and the caller count is
-        three -- `_book_close`, `_book_resolved_close` and `_sold_unbooked`.
+        `entry_fill_price` was dropped there instead of reaching here. It is gone
+        (R-OG): that sale is now RECORDED on the position by
+        `_record_pending_booking` and booked later through `close_position`. The
+        deletion inventory is TWO paths still, and `_drop_position_unbooked`'s only
+        callers are `_resolve_close`'s own branches.
         """
         try:
             realised = self._portfolio.close_position(
@@ -2746,100 +2874,102 @@ class OrderExecutor:
         )
         return True
 
-    def _sold_unbooked(
+    def _record_pending_booking(
         self,
-        signal: Signal,
         position: Position,
         candle: Candle,
         *,
-        total: Money | None,
         order: Order,
-    ) -> None:
-        """The sell COMPLETED and cannot be priced. Drop it, say so. **B-i.**
+        total: Money | None,
+        settlement: ExitSettlement,
+        site: str,
+    ) -> bool:
+        """The sell COMPLETED against a position with no cost basis: record it as OWED. **R-OG.**
 
-        **FROM 3b-2a IT ALSO TAKES A SELL THE VENUE DID NOT PRICE**, by the
-        project owner's PIN-1, verbatim: *"Adopt Option (a) -- Route directly
-        to `_sold_unbooked` (drop position, zero venue calls)."* Accepted, in
-        the owner's words: *"Dropping the position marks it unbooked, halts
-        active protective logic, and removes the symbol from active risk
-        exposure to match physical venue balance."* A position with no cost
-        basis cannot be booked whatever the venue says, so no requery is spent
-        on it. ``total`` is then ``None`` and ``quote_total`` is OMITTED from
-        the line, never written null; the resolution text sends the operator to
-        the order's own trades at the venue for the figure.
+        **IT REPLACES** ``_sold_unbooked``, which dropped the position and booked
+        nothing. The project owner's ruling R-OG, verbatim: *"an exit is never blocked
+        by missing bookkeeping, and a sale is never dropped from the books"*. The sale's
+        own figures -- order id, quantity, quote total, fee beside its asset, fill count
+        and time -- are carried on the position as a :class:`PendingBooking`, which the
+        store persists, and the position STAYS in the portfolio, counted, with
+        ``UNKNOWN`` protection so entries are refused while a booking is owed. The
+        reconciliation driver reads the entry's fills each bar of the symbol and books
+        the sale through ``Portfolio.close_position`` when they read.
 
-        **RULING 1 REQUIRES THE IDENTICAL OPERATIONAL SURFACE TO PATH A**, and
-        this reads `_RESOLVED_RELEASED` rather than restating it -- the same
-        value `_log_close_resolved` renders for a record resolved a bar later.
-        Sharing the constant is what makes "identical" a property instead of a
-        promise: there is one string, so the two cannot drift, and the
-        `M5i-042` balance-sheet sentence reached both paths in one edit.
+        **THE TOTAL IS THE VENUE'S WHEN IT GAVE ONE, AND THE SUM OF THE ORDER'S OWN
+        FILLS WHEN IT DID NOT** -- the 3b ruling -- and ``total_source`` says which, as
+        every booking line does. Nothing is divided.
 
-        **IT DOES NOT CALL `_log_close_resolved`, DELIBERATELY.** That method is
-        `M5h-371`'s and option 3's territory, and giving it a second caller
-        would widen a scope option 3 has not been written against. Reading a
-        constant is not routing through the method; only `message` is this
-        method's own, and it must be, because path A's headline says *"a pending
-        close record was resolved"* and nothing was restored here.
+        **IT RETURNS WHETHER IT RECORDED.** ``False`` means ``Portfolio`` refused the
+        record (a quantity that is not the position's, a second booking) and the
+        position has been HELD instead through :meth:`_hold_unbookable_close`, which
+        keeps the close record, so the caller must NOT release it. Nothing is
+        ever silent: a sale that could be neither recorded nor held would be the drop
+        this method exists to end.
 
-        **IT DOES NOT CALL `_refuse`.** The close SUCCEEDED -- the position is
-        flat at the venue and the signal got what it asked for. `_go_naked`
-        refuses because the position is still open; emitting `dispatch_refused`
-        here would log a refusal against a `CLOSE` that did exactly its job.
+        **THE ATTEMPT COUNT RESTARTS AT THE SALE.** ``entry_settlement_attempts`` counted
+        the failures before the sale, and a position already at the ceiling would
+        otherwise be abandoned the moment it was sold. The ceiling now bounds the
+        attempts made SINCE the sale. And a position whose settlement state read
+        ``SETTLED`` with no basis is set ``PENDING_SETTLEMENT``, because that state is
+        what the driver's retry keys on and ``complete_entry_settlement`` requires.
 
-        **AND IT DELETES THROUGH `_drop_position_unbooked`, NEVER A DIRECT
-        `pop`.** `_book_close` above asserts the tree has exactly two ways a
-        position leaves `positions`; a third would be the second-source-of-truth
-        shape `CLAUDE.md` warns about, and this is that method's second call
-        site rather than a new path.
-
-        **THE COST-BASIS CRITERION IS UPSTREAM OF HERE AND IT EXISTS ONCE.**
-        Ruling 2 authorised a third copy of it only because option 3 was
-        mandated to retire all three into one shared predicate; option 3 half
-        (ii)b did that, and `execution/bookability.py::classify_bookability` is
-        what `_bookability`, `_sell_and_book` and `reconciliation_driver`'s
-        row ladder each now ask. The debt is paid.
-        `test_bookability_criterion_census.py` holds `EXPECTED_PREDICATES` at
-        ONE site.
-
-        **A COUNT OF ONE DOES NOT PROVE THE REWIRING, WHICH IS WHY THERE ARE
-        TWO TESTS.** That census matches `entry_fill_price is None`
-        comparisons, and a call site that DELETED its check and routed nowhere
-        has none either -- so the census scores "rewired" and "deleted" alike.
-        `test_all_three_call_sites_consume_the_shared_predicate` is what
-        separates them, by collecting the functions that actually call the
-        predicate.
+        **IT DOES NOT CALL** ``_refuse``, for ``_go_naked``'s opposite reason: the close
+        SUCCEEDED, the position is flat at the venue and the signal got what it asked for.
+        The tree still has exactly two ways a position leaves ``positions``; this adds a
+        third STATE and no third deletion.
         """
-        extra: dict[str, object] = {
-            "event": _EVENT_CLOSE_SOLD_UNBOOKED,
-            "symbol": signal.symbol,
-            "quantity": position.quantity,
-            "entry_bar_time": position.entry_bar_time.isoformat(),
-            "generation": _CLOSE_GENERATION,
-            "close_client_order_id": close_client_order_id(
-                position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
-            ),
-            "candle_time": candle.close_time.isoformat(),
-            # THE TWO FIELDS RULING 1 BINDS. Read, never restated.
-            "outcome": _RESOLVED_RELEASED.outcome,
-            "resolution": _RESOLVED_RELEASED.resolution,
-            "status": order.status.value,
-            "executed_qty": order.filled_quantity,
-            # THE ONE FIELD PATH A CANNOT SUPPLY. `_log_close_resolved` emits no
-            # `order_id` even when it holds an `Order`; here the sell is ours and
-            # its venue id is the handle an operator reconciles by.
-            "order_id": order.order_id,
-        }
-        if total is not None:
-            # OMITTED WHEN ABSENT, never null -- PIN-1's unpriced input.
-            extra["quote_total"] = total
-        _log.critical(
-            "%s: the close sell FILLED and was DROPPED UNBOOKED -- this bot has no cost "
-            "basis for the position, so the venue's figures below are the only record",
-            signal.symbol,
-            extra=extra,
+        booked_total = total if total is not None else settlement.quote_quantity
+        source: TotalSource = "venue" if total is not None else "fills"
+        booking = PendingBooking(
+            order_id=order.order_id,
+            quantity=settlement.quantity,
+            quote_total=booked_total,
+            total_source=source,
+            fee=settlement.fee,
+            filled_at=settlement.filled_at,
+            fill_count=settlement.fill_count,
+            order_created_at=order.created_at,
         )
-        self._drop_position_unbooked(signal.symbol)
+        try:
+            self._portfolio.record_pending_booking(position.symbol, booking)
+        except ValueError as exc:
+            self._hold_unbookable_close(
+                position, candle, order=order, total=total, failure=exc, site=site
+            )
+            return False
+        if position.entry_settlement is not EntrySettlementState.PENDING_SETTLEMENT:
+            position.entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
+        position.entry_settlement_attempts = 0
+        _log.warning(
+            "%s: the close sell FILLED and its cost basis is unknown -- the sale is RECORDED "
+            "and will be booked when the entry's fills read",
+            position.symbol,
+            extra={
+                "event": _EVENT_CLOSE_BOOKING_PENDING,
+                "symbol": position.symbol,
+                "site": site,
+                "close_client_order_id": close_client_order_id(
+                    position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
+                ),
+                # `owed_*`, NOT `quote_total`: nothing is booked yet, and `quote_total`
+                # with its source means the figure `close_position` was handed (the
+                # booking-line census holds that key to the booking emitters).
+                "owed_quote_total": booked_total,
+                "owed_quote_total_source": source,
+                **pending_booking_fields(booking),
+                "candle_time": candle.close_time.isoformat(),
+                "resolution": (
+                    "THE SELL FILLED AND IS RECORDED. DO NOT SELL THIS BASE BY HAND. The "
+                    "position stays in the portfolio with untrusted protection, so ENTRIES ARE "
+                    "REFUSED PORTFOLIO-WIDE until it is booked. The entry's fills are read "
+                    "on each bar of this symbol and the sale is booked when they read; after "
+                    "a bounded number of attempts one CRITICAL is raised and the record is "
+                    "kept for an operator, never deleted. A restart keeps the record."
+                ),
+            },
+        )
+        return True
 
     def _go_naked(self, signal: Signal, position: Position, candle: Candle, reason: str) -> None:
         """Protection is cancelled and the position is not closed. RULING 6.
@@ -3094,6 +3224,24 @@ class OrderExecutor:
         survives: a close with no record beside it still drops unbooked here.)
         """
         symbol = record.symbol
+        if self._booking_owed(symbol):
+            # R-OG: THE SALE THIS RECORD WOULD RESOLVE IS ALREADY ON THE POSITION as a
+            # pending booking -- a close record whose release failed to persist, restored
+            # beside a record that carries the booking. Resolving it would read the same
+            # sell and try to record it a second time, which `Portfolio` refuses and which
+            # would HOLD a position that is merely waiting. It is released, and said.
+            self._release_close(symbol)
+            _log.info(
+                "%s: a pending close record was released; its sale is already recorded as a "
+                "pending booking",
+                symbol,
+                extra={
+                    "event": _EVENT_CLOSE_RECORD_BOOKING_OWED,
+                    "symbol": symbol,
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+            return
         # THE CONSERVATIVE DEFAULT, and it is load-bearing rather than tidy.
         # The `finally` below reads this, so it must be bound before anything
         # that could fail to bind it -- and the value it defaults to is RETAIN,
@@ -3137,6 +3285,11 @@ class OrderExecutor:
         # fetched` branch, which would count it toward the five-bar bound, retain
         # it and then release it as `settlement_timeout`.
         refused: ValueError | None = None
+        # R-OG, bound here for the same reason: the settled sale of a position with no
+        # cost basis, carried to the `finally` to be RECORDED as a pending booking.
+        # `None` is every path that settled nothing for that case, which records nothing.
+        owed: ExitSettlement | None = None
+        recorded = False
         try:
             order, failure = await self._read_close_outcome(record, bounds=bounds)
             # A FILL IS `executedQty`, NOT THE MERE PRESENCE OF AN ANSWER.
@@ -3156,38 +3309,61 @@ class OrderExecutor:
                 # may spend (Decision 1). A, P and C are decided without a
                 # venue call and reach the drop below; after a restart A still
                 # decides, with zero fetches. `total` is the venue's, or None.
+                #
+                # **R-OG (M5o P163) ADDS `NO_COST_BASIS` TO THE FETCH.** It used to be
+                # decided with zero fetches and dropped unbooked; the sale is now
+                # RECORDED on the position with the figures its own fills settle, so
+                # the settlement is read for it too. A, P stay unfetched. R6 forbids a
+                # query made to search for an explanation, and settling a fill the
+                # venue has CONFIRMED is not one.
                 if verdict.outcome in (
                     BookabilityOutcome.BOOKABLE,
                     BookabilityOutcome.NO_QUOTE_TOTAL,
+                    BookabilityOutcome.NO_COST_BASIS,
                 ):
                     fetched = True
-                    total = verdict.total
+                    # A `NO_COST_BASIS` verdict carries no total of its own (the ladder
+                    # returns it before the total is read), so the venue's own is taken
+                    # off the order; `None` when the venue gave none.
+                    total = (
+                        order.filled_quote_quantity
+                        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS
+                        else verdict.total
+                    )
                     settled = await self._settle(
                         symbol, order_id=order.order_id, executed_quantity=order.filled_quantity
                     )
                     if isinstance(settled, ExitSettlement):
-                        if verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL:
-                            # THE 3b RULING: *"sum an order's fills'
-                            # quote_quantity to supply a missing total, and
-                            # re-classify."*
-                            verdict = classify_bookability(
-                                position=self._portfolio.positions.get(symbol),
-                                filled_quantity=order.filled_quantity,
-                                filled_quote_quantity=order.filled_quote_quantity,
-                                fills_total=settled.quote_quantity,
-                            )
-                        else:
+                        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
+                            # R-OG: nothing to guard and nothing to book yet. The
+                            # settled sale is carried to the `finally`, which records it.
                             self._warn_if_totals_disagree(
-                                symbol, verdict.total, settled, candle, site="resolution"
+                                symbol, total, settled, candle, site="resolution"
                             )
-                        # THE ONE GUARD between the re-classification and the
-                        # ledger write; `settlement` is bound only past it.
-                        try:
-                            total, source = require_bookable(verdict)
-                        except ValueError as exc:
-                            refused = exc
+                            owed = settled
                         else:
-                            settlement = settled
+                            if verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL:
+                                # THE 3b RULING: *"sum an order's fills'
+                                # quote_quantity to supply a missing total, and
+                                # re-classify."*
+                                verdict = classify_bookability(
+                                    position=self._portfolio.positions.get(symbol),
+                                    filled_quantity=order.filled_quantity,
+                                    filled_quote_quantity=order.filled_quote_quantity,
+                                    fills_total=settled.quote_quantity,
+                                )
+                            else:
+                                self._warn_if_totals_disagree(
+                                    symbol, verdict.total, settled, candle, site="resolution"
+                                )
+                            # THE ONE GUARD between the re-classification and the
+                            # ledger write; `settlement` is bound only past it.
+                            try:
+                                total, source = require_bookable(verdict)
+                            except ValueError as exc:
+                                refused = exc
+                            else:
+                                settlement = settled
                     elif isinstance(settled, HeldExit):
                         held = settled
                     else:
@@ -3222,6 +3398,28 @@ class OrderExecutor:
                     )
                     else _RESOLVED_BOOK_FAILED
                 )
+            elif owed is not None and order is not None:
+                # R-OG: the sell FILLED, its figures settled, and the position's cost basis
+                # is unknown. RECORDED, never dropped: the position stays with a pending
+                # booking and the close record is released only past a successful record.
+                # A refused record is HELD instead (and says so), which keeps the record.
+                owed_position = self._portfolio.positions.get(symbol)
+                if owed_position is None:
+                    # Unreachable -- a `NO_COST_BASIS` verdict needs a position -- and
+                    # released like every other fact A decides, still at CRITICAL.
+                    self._drop_position_unbooked(symbol)
+                    texts = _RESOLVED_RELEASED
+                elif self._record_pending_booking(
+                    owed_position,
+                    candle,
+                    order=order,
+                    total=total,
+                    settlement=owed,
+                    site="resolution",
+                ):
+                    recorded = True
+                else:
+                    kept_held = True
             elif refused is not None:
                 # P-3c AT SITE B (`M5l-240`): the guard refused a FILLED sell. Not a
                 # read failure and never counted: `_settlement_deferrals` is not
@@ -3277,9 +3475,10 @@ class OrderExecutor:
                     deferred = True
             elif filled:
                 # Confirmed flat but not bookable -- no position to price it
-                # against (A), a partial (P), or no cost basis (C), each decided
-                # with zero fetches. A fill with no quote total is FETCHED above
-                # and never reaches here.
+                # against (A) or a partial (P), each decided with zero fetches. A
+                # fill with no quote total is FETCHED above and never reaches
+                # here, and from M5o P163 (R-OG) neither does one with no cost
+                # basis (C): it is fetched and RECORDED as a pending booking.
                 self._drop_position_unbooked(symbol)
                 texts = _RESOLVED_RELEASED
             else:
@@ -3294,6 +3493,12 @@ class OrderExecutor:
                 # that filled and is not yet booked. WARNING, not the CRITICAL
                 # below, because nothing has been resolved and nothing dropped.
                 self._log_settlement_deferred(record, candle, settle_failure)
+            elif recorded:
+                # R-OG: the sale is on the position as a pending booking, whose own line
+                # (`close_booking_pending`) was this bar's record. The close record has done
+                # its job and is released; `close_record_resolved` would claim a resolution
+                # that dropped something, and nothing was dropped.
+                self._release_close(symbol)
             else:
                 self._release_close(symbol)
                 # **LAST, AND AFTER THE RELEASE** -- `M5i-056`. Moving the log
@@ -3611,6 +3816,11 @@ class OrderExecutor:
         * here -- deletes and credits NOTHING. TWO callers from M5i commit 3b:
           `_resolve_close`'s `finally`, and `_sold_unbooked` on the live close
           path. Still ONE deletion path; only the caller count moved.
+          (ANNOTATED AT M5o P163, R-OG: `_sold_unbooked` is gone, so the only
+          callers are `_resolve_close`'s own branches, and a sale whose cost
+          basis is unknown no longer reaches this method from either path: it
+          is recorded as a pending booking and the position stays. What survives:
+          this method credits nothing and is not a booking.)
 
         A second way to remove from a collection is the "second source of truth"
         shape `CLAUDE.md` warns about, so it is named at both sites rather than
@@ -3644,9 +3854,11 @@ class OrderExecutor:
         * a PARTIAL fill -- `close_position` deletes the whole entry and credits
           one total, so booking it would credit proceeds for base still held;
         * the position is present and carries NO `entry_fill_price`, so it is in
-          memory and still unpriceable -- two facts, `M5i-001`;
+          memory and still unpriceable -- two facts, `M5i-001` (UNTIL M5o P163:
+          R-OG records that sale as a pending booking and keeps the position);
         * from `_sold_unbooked`, that same absent cost basis on a sell this
-          process just sent and watched complete;
+          process just sent and watched complete (UNTIL M5o P163, as above;
+          the method is deleted);
         * and a confirmed fill whose settlement stayed unreadable for
           `_SETTLEMENT_RETRY_BARS` of the symbol's own candles -- priced by the
           venue or not.
@@ -3665,10 +3877,11 @@ class OrderExecutor:
         **ABSENT IS ORDINARY FROM ONE CALLER AND IMPOSSIBLE FROM THE OTHER**, so
         the tolerance is kept and its scope is now stated. After a restart there
         is no `Position` to drop and `_resolve_close` reaches here anyway -- see
-        that method. `_sold_unbooked` holds the `Position` it just sold, so a
-        miss there would mean something removed it mid-sequence; the `pop` still
-        tolerates it, because a deletion helper that raises inside a dispatch
-        path buys nothing the enclosing handler would not swallow.
+        that method. (`_sold_unbooked` held the `Position` it just sold, so a
+        miss there would have meant something removed it mid-sequence; it is gone
+        as of M5o P163.) The `pop` still tolerates a miss, because a deletion
+        helper that raises inside a dispatch path buys nothing the enclosing
+        handler would not swallow.
         """
         self._portfolio.positions.pop(symbol, None)
 
