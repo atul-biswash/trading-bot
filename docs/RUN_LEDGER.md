@@ -8972,3 +8972,45 @@ The provider's per-pair handler (`data/market_data.py`, the closure in `_make_ha
 - `M5o-087`: the CRITICAL the entry-settlement ceiling emits says *"a close will drop unbooked (U13)"*; no test in `tests/` pins that sentence. After H2 it is false and is changed with H2. MEASURED (`grep` of `tests/` for the phrase, no hit).
 - `M5o-088`: a close of a position whose entry is still pending makes two settlement fetches where the coherence validator's settlement term budgets one. The extra read is bounded by `reconcile_deadline_s` at one attempt and happens only for a pending entry, but the term is not widened. REASONED.
 - `M5o-089`: the boot classifier would read a persisted position whose legs were cancelled and whose base was sold as `Gone` or as `RestoreAndClose`, the latter a second sale, so a record carrying a pending booking must leave the classifier's input before it runs. REASONED from `restoration.py:372-414` and `:607-677`; held by fixture F4.
+
+## 96. M5o P163 reading B: the re-survey's predicted kills, committed before the survey runs (P163 C5, R-T, R-DQ)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, UNMEASURED. **The survey that scores these predictions has not been run when this section is committed.** The spec is the 30-mutation spec of section 93, edited by `make_h6b_spec.py` (session scratchpad) for the changes below, plus four new mutations; the six test files, the worktree discipline and the miss rule are section 93's.
+
+### 1. Section 95's re-survey figures are superseded, and why
+
+Section 95 part 4b predicted, before the tests existed, that q01 stays at 31, q10 at 7, and that the four new mutations kill 8, 3, 1 and 2. **That was made before the five new tests and before the changed assertions were written, and `M5e-051` makes a prediction made before the tests exist expire when they are written.** It is re-derived here at the green baseline (HEAD `322218d` plus one test-only hardening, 5651 passed at the commit before it), and the re-derivation is the binding one. The gap between the two is recorded as `M5o-090`.
+
+### 2. The nine fixtures reading B added or changed, and what each reads
+
+`N1` the withheld bar is buffered and logged once; `N2` a partial repair withholds it; `N3` a failed repair dispatches it and logs no withheld line; `N4` a reseed withholds it; `N5` a second hole withholds only its own revealing bar. The eight changed tests are section 95 part 4a's. **One more is hardened:** `test_a_hole_after_a_real_reconnect_is_repaired_by_the_first_bar_back` waits on a chain observer for bar 9, and a mutation that silences the observers would have made it fail by `TimeoutError` escaping the test body, a crash and not a kill (`M5o-063`'s shape). It now calls `pytest.fail`. The commit before this section carries the change under the full gate.
+
+### 3. Rows that change against section 93, each re-derived
+
+| # | Mutation | Section 93 | Now | Why |
+|---|---|---|---|---|
+| q01 | the handler never repairs | 31 | **35** | `N1`, `N2`, `N4` and `N5` each need a repair to happen; `N3` abstains, since with no repair the revealing bar is dispatched and no line is logged, which is what it asserts |
+| q09 | repaired bars inserted newest first | 6 | **5** | `test_the_next_live_bar_after_a_repair_is_evaluated_normally` no longer dies: with bar 8 withheld the first bar dispatched is bar 9, whose gap count from the reversed insert already equals the window, so it is not refused. The other five (2-bar, gap-free, neither-nor, reconnect, one-short) die on the buffer's order |
+| q10 | repaired bars notified | 7 | **10** | `N1`, `N2` and `N5` assert the notified list and now see the repaired bars in it; `N4` abstains (a reseed does not use the insert loop) |
+| q31 | the revealing bar is always notified (`if repaired:` becomes `if False:`) | new | **12** | the eight changed tests plus `N1`, `N2`, `N4`, `N5`; `N3` abstains |
+| q32 | a FAILED fetch withholds too (the fetch-failed branch returns `True`) | new | **5** | `test_a_failed_read_leaves_the_gap_guard_unchanged`, the two-pair test (ETH's repair fails), the two control arms (`errors=`), and `N3` |
+| q33 | the withheld bar skips the chain observers | new | **7** | the 1-bar and 2-bar tests, the neither-nor test and the reconnect test (all assert `observed`), and `N2`, `N4`, `N5` |
+| q34 | a reseed is reported as not repaired | new | **2** | the buffer-length reseed test and `N4`, the two that assert `notified` on a reseed |
+
+**Every other row is unchanged**, and the reason for each is checked and not assumed: q02 stays 28 (a contiguous bar's read is empty, so it is a failure that withholds nothing, and the new tests assert neither reads nor failure lines); q03 to q08, q11 to q24 and q26 to q30 touch code the new tests do not assert through; q25 stays 12 (the defect variants and the two pre-existing gap tests die as before).
+
+**Totals: 34 mutations, 146 predicted kills** (114 + 4 - 1 + 3 + 12 + 5 + 7 + 2). q08 remains the declared equivalent mutant at zero. **No mutation is predicted to be a crash.**
+
+### 4. Abstentions, in advance
+
+- **q01** abstains from `N3`, as above.
+- **q09** abstains from the next-live-bar test, which was a kill in section 93 and is not one now.
+- **q10** abstains from `N4`.
+- **q32** abstains from the refused-answer and deadline fixtures, which take the other two failure branches and assert the buffer and the failure line, not the notified list; the survey mutates the fetch-failed branch only, so the other two returning `False` is not exercised, and that is the mutation's limit and not a coverage claim.
+- **q33** abstains from the engine fixtures and the failed-repair fixtures: their path never reaches the observers' assertions.
+- **q34** abstains from the page-length and reseed-clears fixtures.
+
+### 5. Findings recorded by this section
+
+- `M5o-090`: section 95 part 4b's re-survey figures (q01 31, q10 7, the new rows 8, 3, 1 and 2) were predicted before the new tests existed and are wrong against the tests that now exist (q01 35, q10 10, the new rows 12, 5, 7 and 2); `M5e-051`'s expiry applied, and the re-derivation here is binding. The tests that made the earlier figures wrong are the five new ones, and the earlier text counted none of them as killers. MEASURED (the tests exist), REASONED (the kill sets).
+- `M5o-091`: q09's loss of a kill is a property of reading B: with the revealing bar withheld, a gap left on record by a reversed insert no longer refuses the first dispatched bar, so the engine-level "next live bar" fixture stops distinguishing a correct repair from a reversed one, and the buffer-order tests alone hold that rule. REASONED.
