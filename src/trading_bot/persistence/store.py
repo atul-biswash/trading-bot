@@ -173,6 +173,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "DayRecord",
     "LedgerRecord",
+    "PendingBookingRecord",
     "PendingCloseRecord",
     "PendingRecord",
     "PersistedState",
@@ -207,14 +208,21 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: reads 1, 2 and 3, refuses everything else, and refuses a version-1 or -2 file
 #: whose position records already carry the new keys, since no build writes that
 #: shape.
-SCHEMA_VERSION = 3
+#:
+#: **BUMPED TO 4 AT M5o P163 (H2), by the same rule and for the same reason.** A
+#: position record gains ``pending_booking`` (R-OG: a sale that happened and cannot
+#: be booked yet); a version-3 build would load a file carrying it, ignore it, and
+#: erase it at its next whole-file save -- losing a sale from the books. :func:`load`
+#: reads 1, 2, 3 and 4, refuses everything else, and refuses a version-1, -2 or -3 file
+#: whose position records already carry the new key.
+SCHEMA_VERSION = 4
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -293,6 +301,33 @@ class PendingCloseRecord(_Frozen):
     quantity: Money
 
 
+class PendingBookingRecord(_Frozen):
+    """One SALE that happened and has not been booked, as it survives a restart. R-OG.
+
+    **THE SALE'S OWN FIGURES, which are venue-reported, and the inclusion test above
+    admits them for the reason it was widened for the settlement state.** The test
+    excludes what the venue reported because a restart can re-fetch it. This cannot be
+    re-fetched cheaply and must not be forgotten: it is the only record of what the
+    account received for a position whose cost basis is not yet known, and a restart
+    that lost it would drop a sale from the books. Every amount is exact (a ``Money``
+    string, never a number) and the fee keeps its asset beside it.
+
+    Flat, not a nested :class:`~trading_bot.core.models.Fee`, because ``persistence/``
+    holds its own shapes and the root maps between them. ``order_created_at`` is
+    ``None`` when the sell order's read did not carry one.
+    """
+
+    order_id: str
+    quantity: Money
+    quote_total: Money
+    total_source: Literal["venue", "fills"]
+    fee_amount: Money
+    fee_asset: str
+    filled_at: datetime
+    fill_count: int = Field(ge=1)
+    order_created_at: datetime | None
+
+
 class PositionRecord(_Frozen):
     """One open position, as what WE REQUESTED for it. The project owner's R1 and R2.
 
@@ -348,6 +383,12 @@ class PositionRecord(_Frozen):
     #: them.
     settlement: Literal["settled", "pending_settlement"]
     settlement_attempts: int = Field(ge=0)
+    #: **ANNOTATED AT M5o P163 (H2, R-OG): THE INCLUSION TEST ADMITS THIS TOO.** A sale
+    #: that happened and whose position could not be priced. Present exactly while a
+    #: booking is owed. **A required key with a nullable value**, like ``stop_loss``: a
+    #: truncated record raises rather than reading as "no sale owed". Version-1 to -3
+    #: files carry no such key, and :func:`_load_positions` supplies ``None`` for them.
+    pending_booking: PendingBookingRecord | None
 
 
 class LedgerRecord(_Frozen):
@@ -656,11 +697,33 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "take_profit": _dump_optional_money(record.take_profit),
         "settlement": record.settlement,
         "settlement_attempts": record.settlement_attempts,
+        "pending_booking": _dump_pending_booking(record.pending_booking),
+    }
+
+
+def _dump_pending_booking(booking: PendingBookingRecord | None) -> dict[str, Any] | None:
+    """One pending booking, field by named field, money as exact strings."""
+    if booking is None:
+        return None
+    return {
+        "order_id": booking.order_id,
+        "quantity": _dump_money(booking.quantity),
+        "quote_total": _dump_money(booking.quote_total),
+        "total_source": booking.total_source,
+        "fee_amount": _dump_money(booking.fee_amount),
+        "fee_asset": booking.fee_asset,
+        "filled_at": booking.filled_at.isoformat(),
+        "fill_count": booking.fill_count,
+        "order_created_at": (
+            None if booking.order_created_at is None else booking.order_created_at.isoformat()
+        ),
     }
 
 
 #: The two keys schema 3 added to a position record.
 _SCHEMA_3_POSITION_KEYS = ("settlement", "settlement_attempts")
+#: The key schema 4 added to a position record.
+_SCHEMA_4_POSITION_KEYS = ("pending_booking",)
 
 
 def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord, ...]:
@@ -694,6 +757,20 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             upgraded.append({**entry, "settlement": "settled", "settlement_attempts": 0})
         entries = upgraded
+    if version in (1, 2, 3):
+        # M5o H2 (R-OD's rule again): the key arrived at schema 4. An older file that
+        # carries it is a shape no build writes, and reading it as the older version
+        # would be reading past a key -- here, a SALE owed to the books.
+        carried_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_4_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 4, so no build writes that shape"
+                )
+            carried_entries.append({**entry, "pending_booking": None})
+        entries = carried_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 

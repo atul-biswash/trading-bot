@@ -20,6 +20,7 @@ from trading_bot.core.models import (
     Fee,
     OtocoOrderListRequest,
     OtoOrderListRequest,
+    PendingBooking,
     Position,
     ProtectiveLevels,
     Signal,
@@ -858,3 +859,68 @@ def test_a_trade_cannot_be_constructed_without_a_fill_time() -> None:
     without_time = {k: v for k, v in _trade().items() if k != "filled_at"}
     with pytest.raises(ValidationError):
         Trade(**without_time)  # type: ignore[arg-type]
+
+
+# --------------------------------------------------------------------------
+# M5o H2 (R-OG): a sale that happened and has not been booked
+# --------------------------------------------------------------------------
+def _pending_booking(**overrides: object) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "order_id": "2002",
+        "quantity": Decimal("0.02000000"),
+        "quote_total": Decimal("1700.00000000"),
+        "total_source": "venue",
+        "fee": Fee(amount=Decimal("1.70000000"), asset="USDT"),
+        "filled_at": BAR_TIME,
+        "fill_count": 1,
+    }
+    fields.update(overrides)
+    return fields
+
+
+def test_a_position_carries_no_pending_booking_by_default() -> None:
+    """Every position that has not been sold owes nothing to the books.
+
+    MUTATION: default the field to a booking, or require it (every construction site
+    in the tree would then fail to build).
+    """
+    position = Position(
+        symbol="BTCUSDT",
+        side=PositionSide.LONG,
+        quantity=Decimal("0.02"),
+        entry_price=Decimal("80000"),
+        entry_bar_time=BAR_TIME,
+        protection=ProtectionState.UNKNOWN,
+    )
+
+    assert position.pending_booking is None
+
+
+def test_a_pending_booking_keeps_its_amount_and_asset_together() -> None:
+    """The fee is a ``Fee``, amount with asset, and the booking is exact and frozen.
+
+    MUTATION: make the fee a bare ``Decimal`` (the denomination invariant), or unfreeze.
+    """
+    booking = PendingBooking(**_pending_booking())  # type: ignore[arg-type]
+
+    assert booking.fee == Fee(amount=Decimal("1.70000000"), asset="USDT")
+    assert booking.quote_total == Decimal("1700.00000000")
+    with pytest.raises(ValidationError):
+        booking.quote_total = Decimal("1")  # type: ignore[misc]
+
+
+def test_a_pending_booking_refuses_a_float_total() -> None:
+    """The money rule at the new boundary: a ``float`` never becomes a quote total."""
+    with pytest.raises(ValidationError):
+        PendingBooking(**_pending_booking(quote_total=1700.0))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"total_source": "estimate"}, {"fill_count": 0}, {"fee": Decimal("1.7")}],
+    ids=["unknown-source", "no-fills", "bare-decimal-fee"],
+)
+def test_a_pending_booking_refuses_what_no_writer_produces(bad: dict[str, object]) -> None:
+    """A source outside the two, a booking of no fills, and a fee with no asset."""
+    with pytest.raises(ValidationError):
+        PendingBooking(**_pending_booking(**bad))  # type: ignore[arg-type]

@@ -41,7 +41,7 @@ from trading_bot.core.exceptions import (
     PositionNotHeldError,
     TradingBotError,
 )
-from trading_bot.core.models import EntrySettlement, Fee, Position, Trade
+from trading_bot.core.models import EntrySettlement, Fee, PendingBooking, Position, Trade
 from trading_bot.core.portfolio import Ledger, Portfolio, held_exit, settle_exit
 
 D = Decimal
@@ -1031,3 +1031,141 @@ class TestCompleteEntrySettlement:
         assert position.entry_fill_price is None
         assert position.entry_debit_estimate == D("1602.0000000000")
         assert portfolio.free_quote == D("0.5")
+
+
+# --------------------------------------------------------------------------
+# M5o H2 (R-OG): a sale that happened and cannot be booked until the basis exists.
+# --------------------------------------------------------------------------
+_SALE_TOTAL = D("1700.00000000")
+_SALE_FEE = Fee(amount=D("1.70000000"), asset="USDT")
+
+
+def _booking(
+    *, quantity: Decimal = _PENDING_QTY, fee: Fee = _SALE_FEE, total: Decimal = _SALE_TOTAL
+) -> PendingBooking:
+    """The sale of ``_pending_position``'s 0.02 BTC, as the venue reported it."""
+    return PendingBooking(
+        order_id="2002",
+        quantity=quantity,
+        quote_total=total,
+        total_source="venue",
+        fee=fee,
+        filled_at=NOW,
+        fill_count=1,
+    )
+
+
+class TestPendingBooking:
+    """`Portfolio.record_pending_booking` and `complete_pending_booking`."""
+
+    def test_a_recorded_sale_stays_counted_and_goes_untrusted(self) -> None:
+        """The position stays, the balance does not move, protection reads UNKNOWN.
+
+        MUTATION: delete the position on record (equity then understates by its value),
+        credit the proceeds on record, or leave protection as it was (a trusted position
+        whose legs are cancelled).
+        """
+        position = _pending_position()
+        position.protection = ProtectionState.ACTIVE
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+
+        portfolio.record_pending_booking(SYMBOL, _booking())
+
+        assert portfolio.positions[SYMBOL] is position
+        assert position.pending_booking == _booking()
+        assert position.protection is ProtectionState.UNKNOWN
+        assert portfolio.free_quote == D("8398.00")
+
+    def test_a_symbol_not_held_is_refused(self) -> None:
+        portfolio = Portfolio(free_quote=D("100"), positions={"ETHUSDT": _pending_position()})
+
+        with pytest.raises(PositionNotHeldError, match="BTCUSDT"):
+            portfolio.record_pending_booking(SYMBOL, _booking())
+
+    def test_a_second_booking_is_refused_and_the_first_stands(self) -> None:
+        """MUTATION: drop the already-pending check -- the second sale overwrites the first."""
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("100"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _booking())
+
+        with pytest.raises(ValueError, match="already carries a pending booking"):
+            portfolio.record_pending_booking(SYMBOL, _booking(total=D("1.00000000")))
+
+        assert position.pending_booking == _booking()
+
+    def test_a_sale_of_another_quantity_is_refused_before_any_write(self) -> None:
+        """A partial sale cannot be expressed: nothing is recorded and protection is untouched.
+
+        MUTATION: drop the quantity check. Protection is asserted unchanged, which is what
+        separates refusing from half-writing.
+        """
+        position = _pending_position()
+        position.protection = ProtectionState.ACTIVE
+        portfolio = Portfolio(free_quote=D("100"), positions={SYMBOL: position})
+
+        with pytest.raises(ValueError, match="a partial sale cannot be recorded"):
+            portfolio.record_pending_booking(SYMBOL, _booking(quantity=D("0.01500000")))
+
+        assert position.pending_booking is None
+        assert position.protection is ProtectionState.ACTIVE
+
+    def test_the_booking_books_what_a_booking_at_the_time_of_the_sale_would_have(self) -> None:
+        """Same venue figures, same arithmetic, later: the realised figure and the credit are
+        exactly what ``close_position`` returns for an identical position that was never
+        pending.
+
+        EXACT: 1700 - 1600 - 1.70 = 98.30, and 8400.00 + (1700 - 1.70) = 10098.30.
+        MUTATION: book through a path of its own that omits the fee, or credits the total.
+        """
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _booking())
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        realised = portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        # The reference never carried a booking and had no debit estimate to true up, so
+        # it starts from the 8400.00 the first portfolio reaches after its own true-up.
+        reference = Portfolio(
+            free_quote=D("8400.00"), positions={SYMBOL: _pending_position(estimate=None)}
+        )
+        reference.complete_entry_settlement(SYMBOL, _entry_settlement())
+        expected = reference.close_position(
+            SYMBOL, exit_quote_total=_SALE_TOTAL, now=NOW, fee=_SALE_FEE
+        )
+        assert realised == expected == D("98.30")
+        assert portfolio.free_quote == D("10098.30")
+        assert SYMBOL not in portfolio.positions
+
+    def test_booking_while_the_basis_is_unknown_is_refused_and_writes_nothing(self) -> None:
+        """The refusal is ``close_position``'s own enforcer, which runs before its first write.
+
+        MUTATION: move the realised-figure computation in ``close_position`` after the
+        credit -- the balance moves before the refusal. The position, its booking and
+        the balance are asserted unchanged.
+        """
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _booking())
+
+        with pytest.raises(ValueError, match="cost basis is unknown"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert portfolio.positions[SYMBOL] is position
+        assert position.pending_booking == _booking()
+        assert portfolio.free_quote == D("8398.00")
+
+    def test_a_position_with_no_booking_is_refused(self) -> None:
+        """MUTATION: drop the booking check -- a position never sold is closed at ``None``."""
+        portfolio = Portfolio(free_quote=D("100"), positions={SYMBOL: _position()})
+
+        with pytest.raises(ValueError, match="carries no pending booking"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert SYMBOL in portfolio.positions
+
+    def test_a_symbol_not_held_cannot_be_completed(self) -> None:
+        portfolio = Portfolio(free_quote=D("100"), positions={"ETHUSDT": _pending_position()})
+
+        with pytest.raises(PositionNotHeldError, match="BTCUSDT"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)

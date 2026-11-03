@@ -736,6 +736,39 @@ class HeldExit(_Frozen):
     fees: tuple[Fee, ...] = Field(min_length=1)
 
 
+class PendingBooking(_Frozen):
+    """A SALE that happened and has not been booked, because its cost basis was unknown. R-OG.
+
+    **THE SALE'S OWN FIGURES, EXACT AND IN ONE VALUE.** When a close finds a position
+    with no cost basis and the entry's fills cannot be read, the sale still goes
+    (an exit is never blocked by missing bookkeeping) and what the venue reported about
+    it is carried here until the basis exists: its order id, the quantity, the quote
+    total the ledger will credit, the fee, and the fill time. Nothing is a quotient and
+    nothing is a bare ``Decimal``: the fee is a :class:`Fee`, amount with asset, and
+    the total is the venue's own or the SUM of the order's own fills.
+
+    **``total_source`` SAYS WHICH OF THE TWO ``quote_total`` IS**, exactly as the
+    booking line does: ``"venue"`` is ``cummulativeQuoteQty``, ``"fills"`` is the sum
+    of the fills' ``quote_quantity``, supplied only when the venue gave none.
+
+    ``Portfolio.complete_pending_booking`` books it through ``close_position`` once the
+    position's entry settles; until then the position stays in the portfolio, counted,
+    with ``UNKNOWN`` protection, so entries are refused while a booking is owed.
+    **PERSISTED** (schema 4), because a restart must not forget that a sale is unbooked.
+    """
+
+    order_id: str
+    quantity: Money
+    quote_total: Money
+    total_source: Literal["venue", "fills"]
+    fee: Fee
+    filled_at: datetime
+    fill_count: int = Field(ge=1)
+    #: The sell order's creation time, or ``None`` when the order read did not carry
+    #: one. Carried for the booking line, not for the arithmetic.
+    order_created_at: datetime | None = None
+
+
 class Position(BaseModel):
     """An open position and its protective levels. Mutable by design.
 
@@ -938,6 +971,15 @@ class Position(BaseModel):
     #: restart is the hold's only retry**: boot re-settles an exit from the
     #: persisted record, books it if the fills now read, and otherwise refuses.
     failed_settlement_passes: int = Field(default=0, ge=0)
+    #: **M5o H2 (R-OG): THE SALE OF THIS POSITION, when it happened and the position's
+    #: cost basis was unknown.** ``None`` is every position that has not been sold, and
+    #: every one that was sold with a basis (those book at once and are deleted). Set
+    #: by ``Portfolio.record_pending_booking``, which also writes ``UNKNOWN`` protection;
+    #: cleared only by ``Portfolio.complete_pending_booking``, which deletes the position.
+    #: **PERSISTED** (schema 4). A position carrying one is NOT reconciled for protection
+    #: (its legs are cancelled and its base is sold) and a further ``CLOSE`` for it is
+    #: refused, because the sale already happened.
+    pending_booking: PendingBooking | None = None
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None

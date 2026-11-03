@@ -165,7 +165,7 @@ from trading_bot.core.interfaces import (
     MarketDataStream,
     SignalHandler,
 )
-from trading_bot.core.models import Position, Signal
+from trading_bot.core.models import Fee, PendingBooking, Position, Signal
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
 from trading_bot.exchange.ids import parse_list_client_order_id
@@ -678,6 +678,42 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         take_profit=position.take_profit,
         settlement=position.entry_settlement.value,
         settlement_attempts=position.entry_settlement_attempts,
+        pending_booking=_to_booking_record(position.pending_booking),
+    )
+
+
+def _to_booking_record(booking: PendingBooking | None) -> store.PendingBookingRecord | None:
+    """A position's pending booking into its store shape: the sale's figures, flat.
+
+    ``persistence/`` holds its own shapes, so the fee's amount and asset are written
+    beside each other and nothing is converted: every amount is carried exactly.
+    """
+    if booking is None:
+        return None
+    return store.PendingBookingRecord(
+        order_id=booking.order_id,
+        quantity=booking.quantity,
+        quote_total=booking.quote_total,
+        total_source=booking.total_source,
+        fee_amount=booking.fee.amount,
+        fee_asset=booking.fee.asset,
+        filled_at=booking.filled_at,
+        fill_count=booking.fill_count,
+        order_created_at=booking.order_created_at,
+    )
+
+
+def _from_booking_record(record: store.PendingBookingRecord) -> PendingBooking:
+    """The inverse of :func:`_to_booking_record`: the sale's figures back, exact."""
+    return PendingBooking(
+        order_id=record.order_id,
+        quantity=record.quantity,
+        quote_total=record.quote_total,
+        total_source=record.total_source,
+        fee=Fee(amount=record.fee_amount, asset=record.fee_asset),
+        filled_at=record.filled_at,
+        fill_count=record.fill_count,
+        order_created_at=record.order_created_at,
     )
 
 
@@ -1596,6 +1632,7 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         # A placement carries no settlement state: it was never a position.
         settlement=EntrySettlementState.SETTLED.value,
         settlement_attempts=0,
+        pending_booking=None,
     )
 
 

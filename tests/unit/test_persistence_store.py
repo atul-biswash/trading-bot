@@ -658,13 +658,17 @@ class TestThePendingClose:
         position record's ``settlement`` and ``settlement_attempts``; this is the
         edit that line promised, and both integers above moved with it.
         **MUTATION: bump ``SCHEMA_VERSION`` to 4.**
+
+        **ANNOTATED AT M5o P163 (H2, R-OG): THE SCHEMA IS NOW 4**, bumped for a
+        position record's ``pending_booking``; the two integers moved again, which
+        is what the line above is for. **MUTATION: bump ``SCHEMA_VERSION`` to 5.**
         """
         path = tmp_path / "state.json"
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 3
-        assert s.SCHEMA_VERSION == 3
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 4
+        assert s.SCHEMA_VERSION == 4
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1060,6 +1064,7 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "take_profit": D("2608.74000000"),
         "settlement": "settled",
         "settlement_attempts": 0,
+        "pending_booking": None,
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
@@ -1097,6 +1102,7 @@ class TestThePositionRecord:
                 "take_profit": "2608.74000000",
                 "settlement": "settled",
                 "settlement_attempts": 0,
+                "pending_booking": None,
             }
         ]
         assert s.load(path) == state
@@ -1132,14 +1138,15 @@ class TestThePositionRecord:
     def test_a_version_this_build_cannot_read_is_refused(self, tmp_path: Path) -> None:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
-        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 4,
-        which makes 4 readable. (This test said 3 until M5o H1 made 3 the
-        current version; the boundary moved with it.)
+        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 5,
+        which makes 5 readable. (This test said 4 until M5o H2 made 4 the
+        current version, and 3 until M5o H1 made 3 the current one; the boundary
+        moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 4, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 5, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 4"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 5"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1195,6 +1202,8 @@ class TestThePositionRecord:
             # inclusion test was amended in the record's docstring (M5o-042).
             "settlement",
             "settlement_attempts",
+            # M5o H2, R-OG: a sale owed to the books, which a restart must not forget.
+            "pending_booking",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1224,6 +1233,7 @@ class TestThePositionRecord:
         for entry in payload["positions"]:
             del entry["settlement"]
             del entry["settlement_attempts"]
+            del entry["pending_booking"]
         return path, payload
 
     def test_a_version_two_file_loads_with_every_position_settled(self, tmp_path: Path) -> None:
@@ -1279,14 +1289,15 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_two_and_three(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_four(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-4 refusal above this is the whole boundary:
+        Together with the version-5 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 4 to ``_READABLE_SCHEMAS``.
+        add 5 to ``_READABLE_SCHEMAS``. (Renamed at M5o H2: it said "one, two and
+        three" until schema 4 made its name false.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1302,3 +1313,124 @@ class TestThePositionRecord:
 
         stored = set(get_args(s.PositionRecord.model_fields["settlement"].annotation))
         assert stored == {member.value for member in EntrySettlementState}
+
+    # -- schema 4, M5o H2 (R-OG): a sale owed to the books ---------------------------------
+    @staticmethod
+    def _booking(**overrides: object) -> s.PendingBookingRecord:
+        """The sale of ``_position_record``'s ETHUSDT, as the venue reported it."""
+        fields: dict[str, object] = {
+            "order_id": "9876",
+            "quantity": D("0.72650000"),
+            "quote_total": D("1812.34500000"),
+            "total_source": "venue",
+            "fee_amount": D("1.81234500"),
+            "fee_asset": "USDT",
+            "filled_at": BAR,
+            "fill_count": 2,
+            "order_created_at": BAR,
+        }
+        fields.update(overrides)
+        return s.PendingBookingRecord(**fields)  # type: ignore[arg-type]
+
+    def test_a_pending_booking_round_trips_exactly(self, tmp_path: Path) -> None:
+        """The sale's figures written key by key, then loaded: money as exact strings.
+
+        MUTATION: drop ``fee_asset`` or write a money field as a JSON number. The
+        payload is read before anything loads it, so either fails as a wrong value.
+        """
+        path = tmp_path / "state.json"
+        record = _position_record(pending_booking=self._booking())
+
+        s.save(s.PersistedState(positions=(record,)), path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["pending_booking"] == {
+            "order_id": "9876",
+            "quantity": "0.72650000",
+            "quote_total": "1812.34500000",
+            "total_source": "venue",
+            "fee_amount": "1.81234500",
+            "fee_asset": "USDT",
+            "filled_at": BAR.isoformat(),
+            "fill_count": 2,
+            "order_created_at": BAR.isoformat(),
+        }
+        loaded = s.load(path)
+        assert loaded is not None and loaded.positions == (record,)
+
+    def test_a_booking_with_no_order_creation_time_round_trips(self, tmp_path: Path) -> None:
+        """``order_created_at`` is nullable and stays null, not an epoch or a string."""
+        path = tmp_path / "state.json"
+        record = _position_record(pending_booking=self._booking(order_created_at=None))
+
+        s.save(s.PersistedState(positions=(record,)), path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["pending_booking"]["order_created_at"] is None
+        loaded = s.load(path)
+        assert loaded is not None and loaded.positions == (record,)
+
+    def _version_three_payload(self, tmp_path: Path) -> tuple[Path, dict[str, object]]:
+        """A schema-3 file as the build before H2 wrote it: no ``pending_booking`` key."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 3
+        for entry in payload["positions"]:
+            del entry["pending_booking"]
+        return path, payload
+
+    def test_a_version_three_file_loads_with_no_booking_owed(self, tmp_path: Path) -> None:
+        """THE OLD VERSION LOADS (R-OD): a store written at schema 3 is not refused.
+
+        A position written before the key existed owed no sale to the books.
+        MUTATION: remove the injected ``None`` for version 3 in ``_load_positions``
+        (the record then lacks a required key and the file is refused as corrupt),
+        or make ``_READABLE_SCHEMAS`` drop 3.
+        """
+        path, payload = self._version_three_payload(tmp_path)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        assert [(p.symbol, p.pending_booking) for p in loaded.positions] == [("ETHUSDT", None)]
+        assert loaded.schema_version == s.SCHEMA_VERSION
+
+    def test_a_version_three_file_carrying_the_key_is_corrupt(self, tmp_path: Path) -> None:
+        """No build writes a schema-3 record with a schema-4 key, so it is refused.
+
+        MUTATION: delete the carried-key branch for versions 1 to 3; the file then
+        loads and a SALE owed to the books is silently overwritten by the injected
+        ``None``.
+        """
+        path, payload = self._version_three_payload(tmp_path)
+        payload["positions"][0]["pending_booking"] = None  # type: ignore[index]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="schema-3 file carries a position record"):
+            s.load(path)
+
+    def test_a_version_four_record_that_lost_the_key_is_refused(self, tmp_path: Path) -> None:
+        """At schema 4 the key is REQUIRED: a truncated record is not read as "nothing owed".
+
+        MUTATION: inject ``None`` at every version, which would read the truncated
+        record as having no sale owed and pass.
+        """
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        del payload["positions"][0]["pending_booking"]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="does not match the expected shape"):
+            s.load(path)
+
+    def test_a_booking_names_one_of_the_two_total_sources(self) -> None:
+        """The source is a closed set; a value no writer produces is not stored."""
+        with pytest.raises(ValidationError):
+            self._booking(total_source="estimate")
+
+    def test_a_booking_must_cover_at_least_one_fill(self) -> None:
+        with pytest.raises(ValidationError):
+            self._booking(fill_count=0)

@@ -56,6 +56,7 @@ from trading_bot.core.models import (
     Fee,
     HeldExit,
     Money,
+    PendingBooking,
     Position,
 )
 
@@ -631,6 +632,85 @@ class Portfolio(BaseModel):
         position.entry_quote_total = settlement.quote_quantity
         position.entry_debit_estimate = None
         position.entry_settlement = EntrySettlementState.SETTLED
+
+    def record_pending_booking(self, symbol: str, booking: PendingBooking) -> None:
+        """Record that ``symbol``'s position was SOLD and cannot be booked yet. R-OG.
+
+        **The position STAYS in the portfolio, counted, and its sale credits nothing.**
+        Deleting it would understate equity by its value until a booking that may be
+        hours away; leaving it counted keeps equity approximately right, and
+        :meth:`complete_pending_booking` is the one writer that finally credits the
+        proceeds and deletes it. Protection is written ``UNKNOWN``: the legs are
+        cancelled and the base is sold, so nothing rests, and an untrusted position
+        refuses every entry portfolio-wide while a booking is owed -- the
+        fail-closed direction, as for a held exit.
+
+        **Refused before anything is written**, for a symbol not held
+        (:class:`PositionNotHeldError`), a position that already carries a booking,
+        and a sale of a different quantity than the position records: a partial sale
+        cannot be expressed here (``close_position`` has no partial path), and
+        recording one would book a quantity the venue did not clear. The booking is
+        written LAST, so an interrupted write leaves the position untrusted and
+        unbooked and never a booking on a trusted position.
+
+        :raises PositionNotHeldError: ``symbol`` is not held.
+        :raises ValueError: the position already has a pending booking, or
+            ``booking.quantity`` differs from the position's quantity.
+        """
+        position = self.positions.get(symbol)
+        if position is None:
+            raise PositionNotHeldError(
+                f"record_pending_booking was asked about {symbol}, which this portfolio "
+                "does not hold; nothing was written"
+            )
+        if position.pending_booking is not None:
+            raise ValueError(
+                f"{symbol} already carries a pending booking for order "
+                f"{position.pending_booking.order_id}; nothing was written"
+            )
+        if booking.quantity != position.quantity:
+            raise ValueError(
+                f"{symbol}'s sale cleared {booking.quantity} against a position of "
+                f"{position.quantity}; a partial sale cannot be recorded as a pending "
+                "booking, and nothing was written"
+            )
+        position.protection = ProtectionState.UNKNOWN
+        position.pending_booking = booking
+
+    def complete_pending_booking(self, symbol: str, *, now: datetime) -> Decimal:
+        """Book ``symbol``'s pending sale now that its cost basis exists, and return the realised P&L.
+
+        Goes through :meth:`close_position` with the booking's own quote total and fee,
+        so there is ONE writer of the credit, the deletion and the accrual and this
+        adds no accounting path of its own: it is the same arithmetic a booking at the
+        time of the sale would have run, on the same venue figures, later.
+
+        **Refused before anything is written** while the position still has no cost
+        basis, and that refusal is ``close_position``'s own: its fallible step, the
+        realised figure, runs before the credit and the deletion, and
+        :meth:`_realised_from_total` raises on an absent ``entry_fill_price``. This
+        method deliberately does NOT test the basis itself: the tree keeps ONE
+        predicate for the cost basis and a census test holds it there
+        (``test_bookability_criterion_census``), and a second copy here would be the
+        kind that census exists to refuse. It likewise raises, from ``close_position``,
+        on a fee in another asset, before it writes.
+
+        :raises PositionNotHeldError: ``symbol`` is not held.
+        :raises ValueError: the position carries no pending booking, or its cost basis
+            is still unknown (raised by ``close_position``).
+        """
+        position = self.positions.get(symbol)
+        if position is None:
+            raise PositionNotHeldError(
+                f"complete_pending_booking was asked about {symbol}, which this portfolio "
+                "does not hold; nothing was written"
+            )
+        booking = position.pending_booking
+        if booking is None:
+            raise ValueError(f"{symbol} carries no pending booking; nothing was written")
+        return self.close_position(
+            symbol, exit_quote_total=booking.quote_total, now=now, fee=booking.fee
+        )
 
     def close_position(
         self,

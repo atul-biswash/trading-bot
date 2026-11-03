@@ -79,6 +79,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         take_profit=D("63000.00000000") if take_profit else None,
         settlement="settled",
         settlement_attempts=0,
+        pending_booking=None,
     )
 
 
