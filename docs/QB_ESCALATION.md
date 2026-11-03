@@ -158,6 +158,17 @@ Three categories, not two. The distinction is **what can clear it**.
 > additions is one of the five sites. Whether any should be numbered into this
 > table is a decision this annotation does not take.
 >
+> **ANNOTATED AT M5o P163 (C10): THE SENTENCE *"`close_sold_unbooked` now also takes an
+> unpriced sell against a position with no cost basis, by 3b-2a's PIN-1"* IS NO LONGER
+> TRUE, BECAUSE THE EVENT NO LONGER EXISTS.** R-OG replaced the drop with a recorded
+> pending booking: `close_booking_pending` (WARNING) when the sale is recorded and
+> `close_booking_abandoned` (CRITICAL, once, at the attempt ceiling, the record held and
+> never deleted) when it cannot be booked. Like the three additions above, neither is one
+> of the five sites, and whether the CRITICAL should be numbered into the table is a
+> decision this annotation does not take. **What survives:** the five sites and the rule
+> that a condition's category is decided by what can clear it; the abandoned booking is
+> cleared only by an operator or a restart.
+>
 > **ANNOTATED AT M5l P91 (C45): A FOURTH EMITTER NO ROW NAMES.** The feed
 > watchdog (`data/watchdog.py`, P-3l) logs `feed_silent_critical` at `CRITICAL`
 > when a pair has accepted no closed bar for five of its timeframes. It is

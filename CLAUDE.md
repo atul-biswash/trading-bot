@@ -1737,6 +1737,23 @@ data.
   recorded here beside the rulings because it decides which figure the ledger
   holds.
 
+  > **ANNOTATED AT M5o P163 (C10), under the project owner's R-OG and the P163
+  > instruction to annotate in place every document that describes the unbooked
+  > drop: *"a diverged, partial or cost-basis-less exit spends no venue call"* IS
+  > NO LONGER TRUE OF THE COST-BASIS-LESS EXIT.** R-OG: *"An exit is never
+  > blocked by missing bookkeeping, and a sale is never dropped from the books."*
+  > The ladder's ORDER is unchanged (`A > P > C > Q`, so C is still decided before
+  > Q's requery), but a complete sell against a position with no cost basis now
+  > spends the ONE `get_my_trades` that settles the sale, at both `_sell_and_book`
+  > and `_resolve_close`, and is RECORDED as a persisted `PendingBooking` on a
+  > position that stays; `_sold_unbooked` and its `close_sold_unbooked` event are
+  > deleted. **What survives:** a diverged or PARTIAL exit still spends none; the
+  > five-bar bound and its `settlement_timeout` drop still apply to a settlement
+  > that cannot be READ, and fact A (no position held) still releases, because
+  > R-OG's mechanism needs both the sale's fills and a position to hold them
+  > (`M5o-105`). The pre-sale entry read, the booking and its ceiling are in
+  > `docs/M5O_CHARTER_DRAFT.md` section 13 and `docs/RUN_LEDGER.md`.
+
 **Dependencies**
 - **`python-binance`**, not the official Binance connector — built-in Testnet
   support, mature async/websocket managers, order helpers.
@@ -4974,6 +4991,13 @@ venue's total and the fills disagree. `_sold_unpriced` is gone (Decision 2): a
 supply that fails at the bot's own sell defers to the resolution path, which
 retains it for at most five of that symbol's bars. A negative
 `cummulativeQuoteQty` is read as absent (Decision 3).
+
+> **ANNOTATED AT M5o P163 (C10): *"so a partial or cost-basis-less exit spends no
+> venue call"* IS NO LONGER TRUE OF THE COST-BASIS-LESS EXIT**, as the annotation under
+> the locked bullet on the missing quote total records: it is settled once and
+> recorded as a pending booking (R-OG). The paragraph is a record of M5k's close
+> and stays standing. **What survives:** a partial exit spends no call, and
+> `_sold_unpriced` is gone.
 
 *Live trading is refused at every entry point* until entry-fee deduction and
 base-quantity netting exist, and testnet reads only the testnet key slots. A

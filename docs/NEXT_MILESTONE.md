@@ -3496,6 +3496,21 @@ The owner's text, as given: *"close_sold_unbooked after a venue Internal error o
 
 *Arming condition:* **whoever next edits the entry-fill read and the debit estimate in `OrderExecutor._open_position` (`execution/executor.py`, the `entry-fill-query` phase and `debit_from_requested_limit`), or `_book_resolved_close`.**
 
+> **ANNOTATED AT M5o P163 (C10): U13's `close_sold_unbooked` IS NO LONGER EMITTED, AND THE ITEM'S MECHANISM IS BUILT.** The
+> owner's R-OG: *"An exit is never blocked by missing bookkeeping, and a sale is never dropped from the books."* A close
+> that finds a position with an unknown cost basis now reads the entry ONCE before the cancel (`entry_settled_at_close`);
+> if the basis is still unknown the sale is RECORDED as a persisted `PendingBooking` on the position, which stays
+> (`close_booking_pending`, WARNING), and the reconciliation driver reads the entry on each bar of the symbol and books the
+> sale through `close_position` when it settles (`close_booked` with `booked_after_pending`), or raises one CRITICAL,
+> `close_booking_abandoned`, at the attempt ceiling and holds the record for an operator, never deleting it. A restart
+> restores the record with no venue call and counts its proceeds once. `close_sold_unbooked` and `_sold_unbooked` are
+> deleted. **What survives, and is the owner's to rule (`M5o-105`):** a settlement that cannot be READ for five of the
+> symbol's bars is still dropped as `settlement_timeout`, fact A (no position held after a restart) still releases, and a
+> PARTIAL fill still goes naked, because R-OG's mechanism needs the sale's fills and a position to hold them. The trade
+> already dropped (list 282240) is Testnet history; nothing is back-filled. **Other mentions of `close_sold_unbooked` in
+> this file** (the two scope-table rows, the P152 capture table, the `_go_naked_retaining` family note and the event
+> census further down) describe the tree as it was and are left standing by this annotation.
+
 ### U8. The harness: refuse, or report? — `M5i-096`
 
 `scripts/mutation_survey.py` prints `target is tracked and clean` or `target has

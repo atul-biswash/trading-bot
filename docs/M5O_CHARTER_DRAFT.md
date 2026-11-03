@@ -82,6 +82,7 @@ Six answers, each cited in `docs/RUN_LEDGER.md` section 84:
 
 ### H2. U13: unbooked trades after venue errors
 
+- **BUILT AT P163 (C8 to C10, R-OG): `close_sold_unbooked` no longer exists.** The close reads the entry once before the cancel; an unrecoverable basis records the sale as a persisted `PendingBooking`; reconciliation books it when the entry settles or holds the record at the ceiling; a restart restores it with no venue call. The scope fence below stands as written. The three branches R-OG's mechanism cannot serve are `M5o-105`.
 - **Purpose.** End `close_sold_unbooked` for want of a cost basis: recover it from H1's settlement, under whichever ruling OR-4 gives. **What it must not do:** reorder the ladder `A > P > C > Q` or give `PARTIAL_FILL` a venue call (the owner's Decision 1). The already-dropped trade (list 282240) is Testnet history; whether anything is back-filled is OR-4's.
 - **Exit evidence.** (1) A fixture reproducing list 282240's chain (an `ExchangeAPIError` "Internal error" on the entry read, a later death-cross `CLOSE`) ends in a booking carrying its source, not in a drop. (2) The existing refusals still refuse: a partial sell makes zero calls; an unrecoverable basis still drops at CRITICAL. (3) A mutation survey over the new branches, in a disposable worktree outside the repository, with the unmutated baseline and the import location proven.
 - **Tiers.** T2: Testnet cannot be asked to fail. A supervised session shows no regression on the happy path.
