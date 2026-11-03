@@ -9014,3 +9014,50 @@ Section 95 part 4b predicted, before the tests existed, that q01 stays at 31, q1
 
 - `M5o-090`: section 95 part 4b's re-survey figures (q01 31, q10 7, the new rows 8, 3, 1 and 2) were predicted before the new tests existed and are wrong against the tests that now exist (q01 35, q10 10, the new rows 12, 5, 7 and 2); `M5e-051`'s expiry applied, and the re-derivation here is binding. The tests that made the earlier figures wrong are the five new ones, and the earlier text counted none of them as killers. MEASURED (the tests exist), REASONED (the kill sets).
 - `M5o-091`: q09's loss of a kill is a property of reading B: with the revealing bar withheld, a gap left on record by a reversed insert no longer refuses the first dispatched bar, so the engine-level "next live bar" fixture stops distinguishing a correct repair from a reversed one, and the buffer-order tests alone hold that rule. REASONED.
+
+## 97. M5o P163 reading B: the re-survey scored (P163 C7)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, UNMEASURED. **This scores section 96's predictions.** The survey ran in a disposable detached worktree outside the repository at `0e535f9` (the commit that carries every reading B source and test change; the next commit changes `core/`, `persistence/` and `engine/modes.py`, none of which the 34 mutations touch), with the import location proved before any result counted and an unmutated baseline taken there.
+
+### 1. The instrument
+
+- **Import proof**, printed by the harness before the first mutation: `trading_bot` and the `tests` package both resolve inside the worktree (`survey-wt6\src\trading_bot\__init__.py` and `survey-wt6\tests\__init__.py`). MEASURED.
+- **Baseline in the worktree**: exit 0, 357 passed, 3 warnings, failing `[]`. MEASURED.
+- **Every restore was shown SHA-equal to the byte copy** (34 of 34 lines read `sha equal to before = True`), the harness closed with `all copied files are intact`, and `git worktree list` afterwards showed the main worktree only. MEASURED.
+- **Crashes: 0.** A kill here is an assertion failure, an unmet `pytest.raises` or `pytest.fail`; no row reports any other exception class. MEASURED.
+- **A first run aborted before mutating anything** with `AnchorError: the anchor matches 0 times`: q01 and q02's anchors were written against the source before `_repair_hole` returned a bool. The anchors were re-read out of the committed file, all 34 were verified to match exactly once, and the survey was re-run from the start. No result from the aborted run is used. MEASURED.
+
+### 2. The scores
+
+**34 mutations; 146 kills predicted; 149 observed. Nothing killed FEWER than predicted, so nothing halted.** 32 rows MATCH and 2 are MORE, both recorded below under the rule that a miss killing more is a finding and one killing fewer halts.
+
+| Row | Predicted | Observed | |
+|---|---|---|---|
+| q01 the handler never repairs | 35 | 35 | MATCH |
+| q02 a contiguous bar is a hole | 28 | 28 | MATCH |
+| q03 to q07 | 1 each | 1 each | MATCH |
+| q08 (the declared equivalent mutant) | 0 | 0 | MATCH |
+| **q09 repaired bars inserted newest first** | **5** | **6** | **MORE** |
+| q10 repaired bars notified | 10 | 10 | MATCH |
+| q11 to q18, q20 to q22, q24, q27 to q29 | 1 each | 1 each | MATCH |
+| q19, q30, q34 | 2 each | 2 each | MATCH |
+| q23, q26 | 3 each | 3 each | MATCH |
+| q25 the response is not validated | 12 | 12 | MATCH |
+| q31 the revealing bar is always notified | 12 | 12 | MATCH |
+| **q32 a failed repair withholds too** | **5** | **7** | **MORE** |
+| q33 the withheld bar skips the chain observers | 7 | 7 | MATCH |
+
+### 3. The two MOREs, diagnosed
+
+- **q09, 6 against 5.** The extra killer is `test_the_next_live_bar_after_a_repair_is_evaluated_normally`, the very test section 96 part 3 and `M5o-091` said stops killing it. **`M5o-091`'s claim is wrong and is annotated here, not amended:** with the revealing bar withheld, the first dispatched bar is bar 9, and a reversed insert still reaches it, because the engine-level fixture reads the strategy's frame and that frame is built from a buffer the reversed insert left out of order. The loss of a kill was the prediction; the kill is real coverage.
+- **q32, 7 against 5.** The extra killers are `TestTheGapGuardFiresAcrossAQuarantinedSpan::test_the_guard_does_not_know_why_a_bar_is_missing` and `TestTheGapGuardFiresAcrossAnOmittedGap::test_buys_are_refused_until_the_window_is_clear`. Both build a failed repair so that a gap stays on record, and both need the revealing bar to be DISPATCHED for the guard to refuse a `BUY` on it; a failed repair that withheld it would leave the guard nothing to fire on. Section 96 enumerated the failed-repair fixtures by name and did not trace the two gap-guard classes, which use a failed repair as their setup. **Reach error, not a coverage hole.**
+
+### 4. Abstentions, as declared in advance
+
+Every declared abstention in section 96 part 4 held: q01 passed `N3` (no repair means the revealing bar is dispatched and no line is logged); q10 passed `N4`; q32 passed the refused-answer and deadline fixtures; q33 passed the engine and failed-repair fixtures; q34 passed the page-length and reseed-clears fixtures. MEASURED, each by its absence from the row's killed list.
+
+### 5. Findings recorded by this section
+
+- `M5o-094`: section 96's re-survey was scored at 34 mutations, 146 predicted and 149 observed, with 32 rows exact, no crash, no kill fewer than predicted, every restore SHA-equal and the import location proved in the worktree; the two MOREs are q09 (6 for 5) and q32 (7 for 5), each a reach error diagnosed above. MEASURED.
+- `M5o-095`: `M5o-091`'s claim that the "next live bar" fixture stops distinguishing a reversed insert is FALSE; q09 killed it in the survey. It had been reasoned from what the test is for and not from what its fixture reaches, which is the error `M5h` named four times; the test builds the strategy's frame from the buffer the reversed insert corrupted. MEASURED (the kill), REASONED (the mechanism).
+- `M5o-096`: section 96's enumeration of the failed-repair fixtures named the tests that assert a failure and missed the two gap-guard classes that use a failed repair only as their setup, so q32's reach was under-counted by two; the fixtures were checked for what they assert and not for what they need dispatched. MEASURED.
