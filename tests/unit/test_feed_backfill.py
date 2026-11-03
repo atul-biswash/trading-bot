@@ -284,7 +284,8 @@ async def test_a_one_bar_hole_is_repaired_by_one_ranged_read(
     assert fields.get("mode") == "insert"
     assert fields.get("still_missing") == 0
     assert lines(caplog, "feed_backfill_failed") == []
-    assert hooks.notified == [5, 7]
+    assert hooks.notified == [5]  # bar 7 revealed the hole and is withheld (R-OF-1)
+    assert hooks.observed == [5, 7]
 
 
 async def test_a_two_bar_hole_is_repaired_by_one_ranged_read(
@@ -303,7 +304,8 @@ async def test_a_two_bar_hole_is_repaired_by_one_ranged_read(
     done = lines(caplog, "feed_backfilled")
     assert len(done) == 1
     assert vars(done[0]).get("bars") == 2
-    assert hooks.notified == [5, 8]
+    assert hooks.notified == [5]  # bar 8 revealed the hole and is withheld (R-OF-1)
+    assert hooks.observed == [5, 8]
 
 
 async def test_the_repaired_buffer_reads_as_one_gap_free_frame() -> None:
@@ -323,18 +325,21 @@ async def test_the_repaired_buffer_reads_as_one_gap_free_frame() -> None:
     assert provider.candle_count(*_BTC) == 10
 
 
-async def test_no_repaired_bar_reaches_a_subscriber_or_an_observer() -> None:
-    """R-OF: signals resume on the next LIVE closed bar.
+async def test_neither_a_repaired_bar_nor_the_bar_that_revealed_the_hole_reaches_a_subscriber() -> (
+    None
+):
+    """R-OF and R-OF-1: bars 6 and 7 were repaired, bar 8 revealed the hole, and none of the
+    three is notified; bar 9 is the first. The chain observers still see every LIVE bar.
 
     MUTATION: route the repaired bars through ``_notify`` or the observers -- bars 6 and 7
-    appear in the lists.
+    appear in the lists; or notify the revealing bar -- 8 appears in ``notified``.
     """
     provider, _client, stream, hooks = await started()
     await stream.emit(*_BTC, bar(5))
     await stream.emit(*_BTC, bar(8))
     await stream.emit(*_BTC, bar(9))
 
-    assert hooks.notified == [5, 8, 9]
+    assert hooks.notified == [5, 9]
     assert hooks.observed == [5, 8, 9]
     assert indices(provider) == list(range(10))
 
@@ -386,11 +391,13 @@ async def test_a_hole_after_a_real_reconnect_is_repaired_by_the_first_bar_back(
     hooks = Hooks(provider)
     done = asyncio.Event()
 
-    async def finished(candle: Candle) -> None:
+    def finished(candle: Candle, _started: float, _finished: float) -> None:
+        # Bar 9 revealed the hole and is withheld from the subscribers (R-OF-1), so the
+        # test waits on the chain observers, which still see it.
         if index_of(candle) == 9:
             done.set()
 
-    provider.on_candle(finished)
+    provider.observe_chain(finished)
     with caplog.at_level(logging.INFO, logger=_LOGGER):
         await provider.start()
         try:
@@ -401,10 +408,111 @@ async def test_a_hole_after_a_real_reconnect_is_repaired_by_the_first_bar_back(
     assert len(source.multiplex_calls) == 2
     assert len(sleeps) == 1
     assert indices(provider) == list(range(10))
-    assert hooks.notified == [5, 9]
+    assert hooks.notified == [5]
+    assert hooks.observed == [5, 9]
     assert len(client.reads) == 1
     assert (client.reads[0]["limit"], client.reads[0]["start_time"]) == (3, bar(6).open_time)
     assert lines(caplog, "bars_gap_detected") == []
+
+
+# --------------------------------------------------------------------------
+# R-OF-1: the bar that revealed a repaired hole is buffered and not dispatched
+# --------------------------------------------------------------------------
+async def test_the_withheld_bar_is_in_the_buffer_and_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The revealing bar is a real, closed bar: it is buffered, so the next frame is
+    contiguous with it, and one INFO line names it.
+
+    MUTATION: do not append it, or log it on every bar -- the buffer or the count differs.
+    """
+    provider, _client, stream, hooks = await started()
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        await stream.emit(*_BTC, bar(5))
+        await stream.emit(*_BTC, bar(8))
+        await stream.emit(*_BTC, bar(9))
+
+    assert indices(provider)[-2:] == [8, 9]
+    withheld = lines(caplog, "feed_bar_withheld")
+    assert len(withheld) == 1
+    fields = vars(withheld[0])
+    assert fields.get("symbol") == "BTCUSDT"
+    assert fields.get("timeframe") == "1m"
+    assert fields.get("open_time") == bar(8).open_time.isoformat()
+    assert hooks.notified == [5, 9]
+
+
+async def test_a_partial_repair_withholds_the_revealing_bar_too(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A partial insert repaired the buffer as far as the venue allowed, so the repair ran
+    and the revealing bar is withheld; the bar still missing stays a guarded gap.
+
+    MUTATION: withhold only on a COMPLETE repair -- bar 8 is notified.
+    """
+    venue = {_BTC: [b for b in full(40) if index_of(b) != 7]}
+    provider, _client, stream, hooks = await started(venue=venue)
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        await stream.emit(*_BTC, bar(5))
+        await stream.emit(*_BTC, bar(8))
+
+    assert hooks.notified == [5]
+    assert hooks.observed == [5, 8]
+    assert len(lines(caplog, "feed_bar_withheld")) == 1
+    assert provider.bars_since_gap(*_BTC) == 1
+
+
+async def test_a_failed_repair_dispatches_the_revealing_bar_and_logs_no_withheld_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R-OF's failure clause: a repair that repaired nothing withholds nothing.
+
+    MUTATION: withhold whenever a hole was seen, repaired or not -- bar 8 is not notified
+    and a withheld line is logged.
+    """
+    _provider, _client, stream, hooks = await started(errors={_BTC: ConnectionError("down")})
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        await stream.emit(*_BTC, bar(5))
+        await stream.emit(*_BTC, bar(8))
+
+    assert hooks.notified == [5, 8]
+    assert lines(caplog, "feed_bar_withheld") == []
+
+
+async def test_a_reseed_withholds_the_revealing_bar(caplog: pytest.LogCaptureFixture) -> None:
+    """A reseed is a repair: the buffer is rebuilt and the bar that showed the hole is
+    withheld.
+
+    MUTATION: report a reseed as not repaired -- bar 11 is notified.
+    """
+    _provider, _client, stream, hooks = await started(
+        history_limit=3, buffer_size=5, venue_count=12
+    )
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        await stream.emit(*_BTC, bar(5))
+        await stream.emit(*_BTC, bar(11))
+
+    assert hooks.notified == [5]
+    assert hooks.observed == [5, 11]
+    assert len(lines(caplog, "feed_bar_withheld")) == 1
+
+
+async def test_a_second_hole_withholds_its_own_revealing_bar_and_not_the_next(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Each hole costs ONE bar's signal: the bar after a withheld one is dispatched, and a
+    later hole withholds only its own revealing bar.
+
+    MUTATION: remember a withheld state across bars -- bar 9 or bar 13 is not notified.
+    """
+    _provider, _client, stream, hooks = await started()
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        for index in (5, 8, 9, 12, 13):
+            await stream.emit(*_BTC, bar(index))
+
+    assert hooks.notified == [5, 9, 13]
+    assert hooks.observed == [5, 8, 9, 12, 13]
+    assert len(lines(caplog, "feed_bar_withheld")) == 2
 
 
 # --------------------------------------------------------------------------
@@ -432,7 +540,7 @@ async def test_a_hole_as_long_as_the_buffer_is_repaired_by_a_reseed(
     assert len(done) == 1
     assert vars(done[0]).get("mode") == "reseed"
     assert vars(done[0]).get("bars") == 3
-    assert hooks.notified == [5, 11]
+    assert hooks.notified == [5]  # bar 11 revealed the reseeded hole and is withheld
 
 
 async def test_a_hole_one_bar_short_of_the_buffer_is_still_inserted() -> None:
@@ -787,7 +895,9 @@ async def test_each_pair_is_repaired_on_its_own_grid_and_one_failure_spares_the_
     assert by_pair[_ETH]["end_time"] == bar(7, symbol="ETHUSDT", timeframe="5m").open_time
     assert [vars(r).get("symbol") for r in lines(caplog, "feed_backfilled")] == ["BTCUSDT"]
     assert [vars(r).get("symbol") for r in lines(caplog, "feed_backfill_failed")] == ["ETHUSDT"]
-    assert hooks.notified == [5, 5, 7, 8]
+    # BTC's bar 7 revealed a repaired hole and is withheld (R-OF-1); ETH's repair FAILED,
+    # so its bar 8 is dispatched as ever.
+    assert hooks.notified == [5, 5, 8]
 
 
 @pytest.mark.parametrize("pair", [_BTC, _ETH])
@@ -873,20 +983,21 @@ async def test_a_backfilled_bar_that_would_have_crossed_gives_no_signal(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The cross is IN the hole (bar 6 closes at 110 after 90). The repair fills it and the
-    strategy is never asked about it; bar 7 is evaluated on a gap-free frame and, the cross
-    being edge-triggered, says nothing either.
+    strategy is never asked about it; bar 7, which revealed the hole, is withheld too
+    (R-OF-1), and bar 8 is the first evaluated, on a gap-free frame, where the cross is
+    behind it and, being edge-triggered, says nothing.
 
     MUTATION: notify the repaired bars -- the strategy sees bar 6 and buys on the cross.
     """
     strategy = EdgeStrategy()
     with caplog.at_level(logging.INFO):
-        _provider, signals = await _run_engine(strategy, [5, 7])
+        _provider, signals = await _run_engine(strategy, [5, 7, 8])
 
-    assert strategy.seen == [5, 7]
+    assert strategy.seen == [5, 8]
     assert signals == []
     assert [r for r in caplog.records if vars(r).get("event") == "buy_refused_bars_gap"] == []
     steps = strategy.frames[-1].index.to_series().diff().dropna()
-    assert len(steps) == 7
+    assert len(steps) == 8
     assert (steps.dt.total_seconds() == 60.0).all()
 
 
@@ -911,16 +1022,18 @@ async def test_the_same_script_without_a_repair_is_refused_by_the_guard(
 async def test_the_next_live_bar_after_a_repair_is_evaluated_normally(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """After the hole closes the guard has nothing to refuse: every live bar yields its BUY.
+    """After the hole closes the guard has nothing to refuse: every DISPATCHED live bar
+    yields its BUY. Bar 8 revealed the hole and is withheld (R-OF-1); bar 9 is the first
+    dispatched after it, and is bought.
 
-    MUTATION: leave the gap on record after a repair -- the later bars are refused.
+    MUTATION: leave the gap on record after a repair -- bar 9 is refused.
     """
     strategy = AlwaysBuy()
     with caplog.at_level(logging.INFO):
         _provider, signals = await _run_engine(strategy, [5, 8, 9])
 
-    assert strategy.seen == [5, 8, 9]
-    assert len(signals) == 3
+    assert strategy.seen == [5, 9]
+    assert len(signals) == 2
     assert [r for r in caplog.records if vars(r).get("event") == "buy_refused_bars_gap"] == []
 
 

@@ -61,6 +61,15 @@ reconnect is what reveals the hole. What survives: the append gate, its three ca
 single latest-gap record and everything that reads it, and that a hole is never repaired
 when no live bar arrives to reveal it.)
 
+(ANNOTATED AT M5o P163, H6, R-OF-1: **"the live bar is then appended and notified
+normally, on a gap-free buffer" above is no longer true of the bar that revealed a hole
+the repair closed.** That bar is appended and is NOT notified: it reaches no subscriber,
+so no signal and no reconciliation pass, and signals resume on the following bar. The
+chain observers still see it, and one INFO line, ``feed_bar_withheld``, names it. A
+FAILED repair repairs nothing, and its revealing bar is notified as before. What
+survives: everything else in the annotation above, including that a repaired bar itself
+reaches no subscriber and no observer.)
+
 Concurrency
 -----------
 State is mutated only from inside the asyncio event loop — by ``start()`` during
@@ -630,15 +639,23 @@ class BufferedMarketDataProvider(MarketDataProvider):
         )
 
     # -- feed-hole repair (H6, R-OF) ----------------------------------------
-    async def _repair_hole(self, key: _Key, candle: Candle) -> None:
+    async def _repair_hole(self, key: _Key, candle: Candle) -> bool:
         """Close the hole in front of ``candle`` from REST, if there is one. Never raises.
+
+        Returns ``True`` exactly when the buffer was REPAIRED -- a successful
+        insert, a partial insert or a reseed -- and ``False`` when there was no
+        hole, repair is off, or the repair failed. The caller reads it (R-OF-1).
 
         **R-OF.** A repaired bar restores the buffer's continuity and reaches NO
         subscriber and NO chain observer: this method inserts into the buffer and
-        nothing else. The live ``candle`` is appended and notified by the caller as
-        any live bar is, on the repaired buffer. A failure leaves the buffer as it
-        was and the existing gap guard stands: :meth:`_append` records the gap when
-        it appends the live bar, exactly as it did before a repair existed.
+        nothing else. A failure leaves the buffer as it was and the existing gap
+        guard stands: :meth:`_append` records the gap when it appends the live
+        bar, exactly as it did before a repair existed.
+
+        **R-OF-1.** The live bar that REVEALED the hole is appended, but when this
+        returns ``True`` the handler does not dispatch it: signals resume on the
+        following bar. That keeps the repair out of the revealing bar's own
+        dispatch path. A ``False`` is dispatched exactly as before a repair existed.
 
         **Only a failure to LEARN anything is caught here.** ``Exception`` is caught
         so that a repair can never cost the live bar; a cancellation is a
@@ -648,18 +665,18 @@ class BufferedMarketDataProvider(MarketDataProvider):
         """
         buffer = self._buffers[key]
         if not self._backfill or not candle.is_closed or not buffer:
-            return
+            return False
         last = buffer[-1].open_time
         step_ms = timeframe_to_ms(key[1])
         delta_ms = (candle.open_time - last) // _MILLISECOND
         if delta_ms <= step_ms:
-            return  # contiguous, re-delivered or stale: nothing is missing
+            return False  # contiguous, re-delivered or stale: nothing is missing
         step = timedelta(milliseconds=step_ms)
         first_missing = last + step
         last_missing = candle.open_time - step
         if delta_ms % step_ms:
             self._log_backfill_failed(key, first_missing, last_missing, 0, "off_grid")
-            return
+            return False
         missing = delta_ms // step_ms - 1
         reseed = missing >= min(self._buffer_size, _KLINES_PAGE)
         try:
@@ -671,12 +688,16 @@ class BufferedMarketDataProvider(MarketDataProvider):
             )
         except _BackfillRefusedError as exc:
             self._log_backfill_failed(key, first_missing, last_missing, missing, exc.reason)
+            return False
         except TimeoutError:
             self._log_backfill_failed(key, first_missing, last_missing, missing, "deadline")
+            return False
         except Exception as exc:
             self._log_backfill_failed(
                 key, first_missing, last_missing, missing, "fetch_failed", exc
             )
+            return False
+        return True
 
     async def _insert_missing(
         self, key: _Key, last: datetime, revealing: datetime, step: timedelta, missing: int
@@ -825,7 +846,7 @@ class BufferedMarketDataProvider(MarketDataProvider):
             # A hole before this bar is repaired FIRST: once the bar is appended the
             # bars before it would be dropped as stale. The repair never raises and
             # notifies nobody, so the live bar below is handled whatever it does.
-            await self._repair_hole(key, candle)
+            repaired = await self._repair_hole(key, candle)
             if not self._append(key, candle):
                 _log.debug(
                     "Ignored non-advancing candle for %s/%s at %s",
@@ -835,7 +856,28 @@ class BufferedMarketDataProvider(MarketDataProvider):
                 )
                 return
             started_at = self._clock()
-            await self._notify(candle)
+            if repaired:
+                # R-OF-1: THE BAR THAT REVEALED THE HOLE REPAIRS THE BUFFER AND
+                # DISPATCHES NOTHING. It is in the buffer, so the next bar's frame
+                # is contiguous with it, but it reaches no subscriber -- no signal,
+                # and no reconciliation pass either, the driver being a subscriber
+                # (`M5o-084`). The chain observers below still see it: it really
+                # arrived, and the watchdog's clock must say so.
+                _log.info(
+                    "%s/%s: the bar opening %s revealed a hole that was repaired; it is "
+                    "buffered and not dispatched",
+                    key[0],
+                    key[1],
+                    candle.open_time.isoformat(),
+                    extra={
+                        "event": "feed_bar_withheld",
+                        "symbol": key[0],
+                        "timeframe": key[1],
+                        "open_time": candle.open_time.isoformat(),
+                    },
+                )
+            else:
+                await self._notify(candle)
             finished_at = self._clock()
             for observer in self._chain_observers:
                 try:

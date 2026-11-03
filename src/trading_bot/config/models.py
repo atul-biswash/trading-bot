@@ -937,6 +937,12 @@ class AppConfig(_Model):
         # bar still leaves no NaN, the indicators still count rows, and the
         # window still spans the gap -- only "silently" and the absence of any
         # refusal are no longer true. The string is code and is left as written.
+        #
+        # ANNOTATED AT M5o P163 (H6): the string IS changed now, by the owner's
+        # instruction in P163, because "never backfilled" stopped being true when the
+        # REST repair landed. It says what happens to a lost bar today: the next bar
+        # to arrive shows the hole, a REST repair fills it when it can, and a bar it
+        # cannot recover still leaves no NaN and is guarded by the BUY refusal.
         raise ValueError(
             f"risk.dispatch_deadline_s = {dispatch_s} x {p_sim} pair(s) that can close "
             f"simultaneously = {dispatch}s, plus risk.reconcile_deadline_s = {reconcile_s} x "
@@ -951,9 +957,10 @@ class AppConfig(_Model):
             "The signal handler runs inline on the candle pipeline, so a bar closing\n"
             "while it is still working waits in the stream's queue and is handled late;\n"
             "if the wait lasts long enough for that queue to fill, the socket is torn\n"
-            "down and every bar still queued is lost and never backfilled. A lost bar\n"
-            "leaves no NaN to warn anyone: the indicators count rows, not time, so SMA\n"
-            "and ATR silently span the gap.\n"
+            "down and every bar still queued is lost. The next bar to arrive shows the\n"
+            "hole and a REST repair fills it when it can; a bar it cannot recover leaves\n"
+            "no NaN to warn anyone, because the indicators count rows, not time, so SMA\n"
+            "and ATR span the gap until the engine's BUY refusal window has passed.\n"
             "\n"
             "Lower risk.dispatch_deadline_s, lower risk.reconcile_deadline_s, lower\n"
             "risk.limits.max_open_positions, enable fewer pairs, or configure a longer\n"
