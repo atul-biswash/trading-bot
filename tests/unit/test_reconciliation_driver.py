@@ -2833,3 +2833,314 @@ async def test_a_pending_booking_spends_only_what_the_pass_left(
     assert client.settled == [] and client.queried == []
     assert position.entry_settlement_attempts == 0  # not counted: nothing was tried
     assert position.pending_booking is not None
+
+
+# --------------------------------------------------------------------------
+# M5o H2b (R-OG-1 a): a SALE whose own fills are unread is settled by its own order id
+# --------------------------------------------------------------------------
+SALE_ORDER_ID = "777"
+
+
+def _unmeasured_owed(
+    *,
+    entry_settled: bool,
+    sale_attempts: int = 0,
+    entry_attempts: int = 0,
+    venue_total: Decimal | None = OWED_TOTAL,
+) -> Position:
+    """A position SOLD whose sale's fills are unread (`settlement is None`), as the booking is."""
+    position = _owed_position(attempts=entry_attempts)
+    position.pending_booking = PendingBooking(
+        order_id=SALE_ORDER_ID,
+        quantity=QTY,
+        quote_total=venue_total,
+        total_source=None if venue_total is None else "venue",
+        settlement=None,
+    )
+    position.sale_settlement_attempts = sale_attempts
+    if entry_settled:
+        position.entry_settlement = EntrySettlementState.SETTLED
+        position.entry_quote_total = PENDING_QUOTE
+        position.entry_fill_price = Decimal("46990")
+    return position
+
+
+def _sale_trade(
+    *, quote: Decimal = OWED_TOTAL, fee_asset: str = "USDT", side: OrderSide = OrderSide.SELL
+) -> Trade:
+    return Trade(
+        trade_id="31",
+        order_id=SALE_ORDER_ID,
+        symbol="BTCUSDT",
+        side=side,
+        quantity=QTY,
+        price=Decimal("47500.00"),
+        quote_quantity=quote,
+        fee=Fee(amount=Decimal("0.00000000"), asset=fee_asset),
+        filled_at=NOW,
+    )
+
+
+def _both_client(
+    *, sale: list[Trade] | Exception | None = None, entry: list[Trade] | Exception | None = None
+) -> _StubClient:
+    return _StubClient(
+        {},
+        {WORKING_ID: _entry_order()},
+        trades={
+            SALE_ORDER_ID: [_sale_trade()] if sale is None else sale,
+            ENTRY_ORDER_ID: [_entry_trade()] if entry is None else entry,
+        },
+    )
+
+
+async def test_a_sale_whose_fills_were_unreadable_is_read_on_a_later_bar_and_booked_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """G1 (driver half): the sale's fills fail on one bar, read on the next, and it books ONCE.
+
+    The entry is already measured, so the sale leg is the only thing the booking waits for.
+    47.50 - 46.99 - 0 = 0.51 on the ledger's 1.0, credited once. The first bar counts one
+    failed attempt on the SALE leg, calls nothing but the sale's order id, books nothing and
+    leaves the entry counter alone. MUTATION: read the sale by the entry's order id; book on
+    the failed bar; leave the booking unmeasured after a read; count on the entry counter.
+    """
+    position = _unmeasured_owed(entry_settled=True)
+    portfolio = _ledgered(position)
+    writer = _RecordingWriter()
+
+    failing = _both_client(sale=ExchangeConnectionError("reset"))
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, failing, persist_ledger=writer)(_candle())
+
+    assert failing.settled == [SALE_ORDER_ID]
+    assert position.sale_settlement_attempts == 1
+    assert position.entry_settlement_attempts == 0
+    assert position.pending_booking is not None and not position.pending_booking.measured
+    assert "BTCUSDT" in portfolio.positions
+    assert _entry_events(caplog, "close_booked") == []
+    assert len(_entry_events(caplog, "sale_settlement_retry_failed")) == 1
+
+    caplog.clear()
+    working = _both_client()
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, working, persist_ledger=writer)(_candle())
+
+    assert working.settled == [SALE_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions
+    assert portfolio.free_quote == Decimal("10000.50")
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("1.51000000")
+    assert portfolio.ledger.trades_count == 2
+    lines = _entry_events(caplog, "close_booked")
+    assert len(lines) == 1, "the sale was not booked exactly once"
+    fields = vars(lines[0])
+    assert fields.get("realised") == Decimal("0.51000000")
+    assert fields.get("quote_total") == OWED_TOTAL
+    assert fields.get("quote_total_source") == "venue"
+    assert fields.get("booked_after_pending") is True
+    assert len(_entry_events(caplog, "sale_settled_late")) == 1
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, working, persist_ledger=writer)(_candle())
+    assert _entry_events(caplog, "close_booked") == []  # nothing to book twice
+    assert portfolio.ledger.trades_count == 2
+
+
+async def test_both_legs_unreadable_then_each_read_on_a_different_pass_books_once_after_both(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """G2: the sale and the entry both fail, then the sale reads, then the entry reads.
+
+    Bar 1 counts one failure on EACH leg. Bar 2 reads the sale and still fails the entry:
+    the booking is measured on one leg and NOTHING is booked, though the sale is known.
+    Bar 3 reads the entry and books once, exactly, with the ledger and the balance moved
+    once. MUTATION: book as soon as the sale is measured; book when the entry settles
+    without the sale; count both failures on one counter; book on each leg's read.
+    """
+    position = _unmeasured_owed(entry_settled=False, entry_attempts=0)
+    portfolio = _ledgered(position)
+    writer = _RecordingWriter()
+    down = ExchangeConnectionError("reset")
+
+    with caplog.at_level(logging.INFO):
+        first = _both_client(sale=down, entry=down)
+        await _driver(portfolio, first, persist_ledger=writer)(_candle())
+    assert first.settled == [SALE_ORDER_ID, ENTRY_ORDER_ID]
+    assert position.sale_settlement_attempts == 1
+    assert position.entry_settlement_attempts == 1
+
+    with caplog.at_level(logging.INFO):
+        second = _both_client(entry=down)
+        await _driver(portfolio, second, persist_ledger=writer)(_candle())
+    assert position.pending_booking is not None and position.pending_booking.measured
+    assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+    assert position.entry_settlement_attempts == 2
+    assert "BTCUSDT" in portfolio.positions
+    assert _entry_events(caplog, "close_booked") == []
+    assert portfolio.free_quote == Decimal("9953.00")
+    assert portfolio.ledger is not None and portfolio.ledger.trades_count == 1
+
+    with caplog.at_level(logging.INFO):
+        third = _both_client()
+        await _driver(portfolio, third, persist_ledger=writer)(_candle())
+    # The sale was already measured, so only the entry is read on the last bar.
+    assert third.settled == [ENTRY_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions
+    assert portfolio.ledger.trades_count == 2
+    assert portfolio.ledger.realised_pnl == Decimal("1.51000000")
+    assert len(_entry_events(caplog, "close_booked")) == 1
+
+
+async def test_a_sale_with_no_venue_total_takes_the_sum_of_its_fills_and_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The venue gave no quote total, so the fills supply it, labelled `fills`.
+
+    MUTATION: label it `venue`; book with no total; leave the booking's total None after a read.
+    """
+    position = _unmeasured_owed(entry_settled=True, venue_total=None)
+    portfolio = _ledgered(position)
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, _both_client(), persist_ledger=_RecordingWriter())(_candle())
+
+    lines = _entry_events(caplog, "close_booked")
+    assert len(lines) == 1
+    fields = vars(lines[0])
+    assert fields.get("quote_total") == OWED_TOTAL
+    assert fields.get("quote_total_source") == "fills"
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("1.51000000")
+
+
+async def test_a_venue_total_that_the_fills_do_not_sum_to_is_kept_and_warned_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The venue's total wins when it exists, and one WARNING names both figures.
+
+    MUTATION: book the fills' sum; stay silent; warn on every read.
+    """
+    position = _unmeasured_owed(entry_settled=True)
+    portfolio = _ledgered(position)
+    client = _both_client(sale=[_sale_trade(quote=Decimal("47.40000000"))])
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    warnings = _entry_events(caplog, "exit_quote_totals_disagree")
+    assert len(warnings) == 1
+    assert warnings[0].levelno == logging.WARNING
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("1.51000000")  # the venue's 47.50, not 47.40
+
+
+async def test_the_sale_legs_ceiling_raises_one_critical_naming_the_leg_and_reads_no_more(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sale leg has its own ceiling of 8: at 7 this failure makes it 8 (one CRITICAL).
+
+    The next bar makes NO call, says nothing more and does not claim a booking failed:
+    waiting for a leg is not an error. The record is HELD, never deleted. MUTATION: no
+    ceiling on the sale leg; the CRITICAL on every bar; the ceiling spent on the entry's
+    counter; `_book_pending` logging a failure for an unmeasured sale.
+    """
+    position = _unmeasured_owed(entry_settled=True, sale_attempts=7)
+    portfolio = _ledgered(position)
+    down = ExchangeConnectionError("reset")
+
+    with caplog.at_level(logging.INFO):
+        failing = _both_client(sale=down)
+        await _driver(portfolio, failing, persist_ledger=_RecordingWriter())(_candle())
+
+    assert position.sale_settlement_attempts == 8
+    critical = _entry_events(caplog, "close_booking_abandoned")
+    assert len(critical) == 1
+    assert critical[0].levelno == logging.CRITICAL
+    fields = vars(critical[0])
+    assert fields.get("leg") == "sale"
+    assert fields.get("limit") == 8
+    resolution = fields.get("resolution")
+    assert isinstance(resolution, str) and "DO NOT SELL IT BY HAND" in resolution
+
+    caplog.clear()
+    quiet = _both_client()
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, quiet, persist_ledger=_RecordingWriter())(_candle())
+
+    assert quiet.settled == []
+    assert _entry_events(caplog, "close_booking_abandoned") == []
+    assert _entry_events(caplog, "close_pending_booking_failed") == []
+    assert portfolio.positions["BTCUSDT"] is position
+    assert position.pending_booking is not None and not position.pending_booking.measured
+    assert portfolio.free_quote == Decimal("9953.00")
+
+
+async def test_a_sale_paid_a_fee_in_another_asset_is_held_at_once_and_never_retried(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R2 applies to the sale leg: a fee the ledger cannot subtract is terminal.
+
+    One fetch, one CRITICAL, the position HELD with its booking kept; the next bar reads
+    nothing. MUTATION: count it as a retryable failure; book it; drop the booking.
+    """
+    position = _unmeasured_owed(entry_settled=True)
+    portfolio = _ledgered(position)
+    client = _both_client(sale=[_sale_trade(fee_asset="BNB")])
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    assert client.settled == [SALE_ORDER_ID]
+    assert position.settlement_hold is True
+    assert position.pending_booking is not None and not position.pending_booking.measured
+    assert position.sale_settlement_attempts == 0
+    held = _entry_events(caplog, "exit_settlement_held")
+    assert len(held) == 1 and held[0].levelno == logging.CRITICAL
+    assert _entry_events(caplog, "close_booked") == []
+
+    again = _both_client(sale=[_sale_trade(fee_asset="BNB")])
+    await _driver(portfolio, again, persist_ledger=_RecordingWriter())(_candle())
+    assert again.settled == []
+    assert portfolio.positions["BTCUSDT"] is position
+
+
+async def test_the_sale_leg_is_charged_one_call_and_the_entry_leg_waits_for_the_next_bar() -> None:
+    """Spare-call accounting: the sale costs 1, the entry 2, and neither is half-spent.
+
+    With ONE spare call and both legs owed, the sale is read and the entry is not even
+    counted. MUTATION: charge the sale two calls (nothing is read); ignore the spare; read
+    the entry anyway.
+    """
+    position = _unmeasured_owed(entry_settled=False)
+    portfolio = _ledgered(position)
+    client = _both_client()
+    one_call = ReconciliationBudget(
+        dedup_interval=timedelta(minutes=1), max_calls=1, timeout_s=3.0, attempts=1
+    )
+
+    await _driver(portfolio, client, budget=one_call, persist_ledger=_RecordingWriter())(_candle())
+
+    assert client.settled == [SALE_ORDER_ID]
+    assert client.queried == []
+    assert position.entry_settlement_attempts == 0
+    assert position.pending_booking is not None and position.pending_booking.measured
+    assert "BTCUSDT" in portfolio.positions
+
+
+async def test_a_sale_leg_is_read_on_its_own_symbols_bar_and_on_no_other() -> None:
+    """The sale leg keeps the entry leg's cadence: the position's own symbol's bar.
+
+    MUTATION: service it on any pair's bar.
+    """
+    position = _unmeasured_owed(entry_settled=True)
+    portfolio = _ledgered(position)
+    client = _both_client()
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("ETHUSDT"))
+    assert client.settled == []
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("BTCUSDT"))
+    assert client.settled == [SALE_ORDER_ID]
+    assert "BTCUSDT" not in portfolio.positions

@@ -164,6 +164,14 @@ ENTRY_SETTLEMENT_ATTEMPT_LIMIT: Final = DEFAULT_RETRY.max_attempts + SETTLEMENT_
 #: What one entry-settlement attempt can cost in calls: the order read and the first
 #: page of its fills. A second page (an order of more than 1000 fills) is not counted.
 _ENTRY_SETTLEMENT_CALLS: Final = 2
+#: What one attempt to read a recorded SALE's own fills costs: the one ``get_my_trades`` by its
+#: order id (R-OG-1 (a)). The order itself is not re-read: the sell answered, so its id and
+#: executed quantity are what the booking already holds.
+_SALE_SETTLEMENT_CALLS: Final = 1
+#: The ceiling on failed reads of EACH leg of a pending booking, counted apart, since the sale.
+_LEG_LIMIT: Final = ENTRY_SETTLEMENT_ATTEMPT_LIMIT
+_EVENT_SALE_SETTLED_LATE = "sale_settled_late"
+_EVENT_SALE_RETRY_FAILED = "sale_settlement_retry_failed"
 #: P-3b: the ONE CRITICAL a position's ``SETTLEMENT_RETRY_LIMIT``-th failed
 #: settlement pass emits, beside ``Position.hold_settlement()``. Its OWN event,
 #: not ``exit_settlement_held``: that one is the terminal-fee hold, fed by a
@@ -581,40 +589,190 @@ class ReconciliationDriver:
             self._log_phase_failure(_PHASE_ENTRY_SETTLEMENT, candle, exc)
 
     async def _service_pending_bookings(self, candle: Candle, *, now: datetime, spare: int) -> None:
-        """Read the entry of every position that carries a PENDING BOOKING and book its sale. R-OG.
+        """Read each leg a PENDING BOOKING is owed and book the sale when both are read. R-OG.
 
-        **A PENDING BOOKING IS A SALE THAT FILLED WHILE THE POSITION'S COST BASIS WAS
-        UNKNOWN** (``Position.pending_booking``). The position stays in the portfolio,
-        sold, with cancelled legs, and ``reconcile_open_positions`` leaves it out of
-        its due set; what it is owed is the entry's fills, and this is where they are
-        read: ONE attempt per bar OF ITS OWN SYMBOL (``candle.symbol``), which is the
-        cadence without holding any cross-pass state in the driver (M5e), and
-        :data:`_ENTRY_SETTLEMENT_CALLS` of ``spare`` each. A read that settles the entry
-        books the sale in the same step (:meth:`_book_pending`).
+        **A PENDING BOOKING IS A SALE THAT FILLED AND IS NOT YET IN THE BOOKS**
+        (``Position.pending_booking``). The position stays in the portfolio, sold, with
+        cancelled legs, and ``reconcile_open_positions`` leaves it out of its due set. It
+        is owed up to TWO measurements (R-OG-1 (a)): the SALE's own fills, read by the
+        sale's own order id (:meth:`_settle_sale_leg`, :data:`_SALE_SETTLEMENT_CALLS` of
+        ``spare``), and the ENTRY's fills by H1's mechanism (:meth:`_retry_one_entry`,
+        :data:`_ENTRY_SETTLEMENT_CALLS`). Each is ONE attempt per bar OF THE POSITION'S
+        OWN SYMBOL (``candle.symbol``), the cadence without any cross-pass state in the
+        driver (M5e). **The sale is booked only when both are measured**
+        (:meth:`_book_pending`), in the step that measures the last of them, and once.
 
-        **THE CEILING IS** :data:`ENTRY_SETTLEMENT_ATTEMPT_LIMIT` **FAILED ATTEMPTS SINCE
-        THE SALE** (the executor restarts the count when it records the sale). At it, one
-        ``CRITICAL`` is raised by :meth:`_retry_one_entry` and the position is simply no
-        longer read: **the record is HELD for an operator, never deleted** -- it keeps
-        counting against ``max_open_positions``, keeps refusing entries, and is persisted.
-        A restart gives it a fresh set of attempts.
+        **THE CEILING IS** :data:`ENTRY_SETTLEMENT_ATTEMPT_LIMIT` **FAILED ATTEMPTS ON EACH
+        LEG, COUNTED APART** (``sale_settlement_attempts`` and ``entry_settlement_attempts``;
+        the executor restarts both when it records the sale). At a leg's ceiling one
+        ``CRITICAL`` naming the leg is raised and that leg is simply no longer read:
+        **the record is HELD for an operator, never deleted** -- it keeps counting against
+        ``max_open_positions``, keeps refusing entries, and is persisted. A restart gives
+        it a fresh set of attempts.
         """
         spent = 0
         changed = False
         try:
             for position in tuple(self._portfolio.open_positions):
-                if position.pending_booking is None or position.symbol != candle.symbol:
+                booking = position.pending_booking
+                if booking is None or position.symbol != candle.symbol or position.settlement_hold:
                     continue
-                if position.entry_settlement_attempts >= ENTRY_SETTLEMENT_ATTEMPT_LIMIT:
-                    continue
-                if spare - spent < _ENTRY_SETTLEMENT_CALLS:
-                    break
-                spent += _ENTRY_SETTLEMENT_CALLS
-                await self._retry_one_entry(position, now=now)
-                changed = True
+                # R-OG-1 (a): THE SALE LEG FIRST, BY ITS OWN ORDER ID. One call.
+                if not booking.measured and position.sale_settlement_attempts < _LEG_LIMIT:
+                    if spare - spent < _SALE_SETTLEMENT_CALLS:
+                        break
+                    spent += _SALE_SETTLEMENT_CALLS
+                    await self._settle_sale_leg(position)
+                    changed = True
+                # THEN THE ENTRY LEG, by H1's mechanism. Two calls.
+                if (
+                    position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+                    and position.entry_settlement_attempts < _LEG_LIMIT
+                ):
+                    if spare - spent < _ENTRY_SETTLEMENT_CALLS:
+                        break
+                    spent += _ENTRY_SETTLEMENT_CALLS
+                    await self._retry_one_entry(position, now=now)
+                    changed = True
+                else:
+                    # The entry is measured (or its ceiling is spent, and `_book_pending`
+                    # then declines): a sale leg just measured is the last thing the
+                    # booking waited for, or the sale was measured on an earlier bar.
+                    self._book_pending(position, now=now)
+                    changed = changed or self._portfolio.positions.get(position.symbol) is None
         finally:
             if changed:
                 self._persist_state()
+
+    async def _settle_sale_leg(self, position: Position) -> None:
+        """One attempt to read the SALE's own fills by its own order id. R-OG-1 (a). Never raises those.
+
+        ``get_my_trades(order_id=...)`` is one call (documented weight 5), bounded as the
+        pass's own reads are: ``reconcile_deadline_s`` at one attempt, the retry being the
+        symbol's next bar. A settled sale is written by ``Portfolio.complete_sale_settlement``,
+        the one writer of the leg, and a venue total that the fills do not sum to gets the
+        driver's usual ``exit_quote_totals_disagree`` WARNING (the venue's is the one booked).
+        A failure waiting can cure (the exchange family, an incomplete fill list) counts one
+        on ``Position.sale_settlement_attempts``, and the ceiling raises ONE ``CRITICAL``
+        naming the sale leg. A fee in another asset, or a fill that is not a sell, is terminal
+        (R2): the position is HELD at once, as every other settlement the ledger refuses.
+        """
+        booking = position.pending_booking
+        if booking is None:
+            return
+        symbol = position.symbol
+        try:
+            trades = await self._client.get_my_trades(
+                symbol,
+                order_id=booking.order_id,
+                timeout_s=self._budget.timeout_s,
+                attempts=self._budget.attempts,
+            )
+        except ExchangeError as exc:
+            self._count_sale_failure(position, f"{type(exc).__name__}: {exc}")
+            return
+        try:
+            settled = settle_exit(
+                trades,
+                order_id=booking.order_id,
+                quote_asset=self._portfolio.quote_asset,
+                executed_quantity=booking.quantity,
+            )
+        except FeeFillsIncompleteError as exc:
+            self._count_sale_failure(position, str(exc))
+            return
+        except FeeUnresolvableError as exc:
+            held = held_exit(trades, order_id=booking.order_id, error=exc)
+            position.hold_settlement()
+            _log.critical(
+                HOLD_MESSAGE,
+                symbol,
+                extra={
+                    "event": EVENT_SETTLEMENT_HELD,
+                    "symbol": symbol,
+                    "site": "pending_booking",
+                    **hold_fields(
+                        held,
+                        quote_asset=self._portfolio.quote_asset,
+                        quantity=booking.quantity,
+                        quote_total=booking.quote_total,
+                    ),
+                },
+            )
+            return
+        if booking.quote_total is not None and booking.quote_total != settled.quote_quantity:
+            _log.warning(
+                DISAGREE_MESSAGE,
+                symbol,
+                extra={
+                    "event": EVENT_QUOTE_TOTALS_DISAGREE,
+                    "symbol": symbol,
+                    **disagreement_fields(
+                        order_id=booking.order_id,
+                        venue_total=booking.quote_total,
+                        fills_total=settled.quote_quantity,
+                        quote_asset=self._portfolio.quote_asset,
+                        site="pending_booking",
+                    ),
+                },
+            )
+        try:
+            self._portfolio.complete_sale_settlement(symbol, settled)
+        except ValueError as exc:
+            # An anomaly (another quantity, another order): counted and reported, never raised.
+            self._count_sale_failure(position, f"{type(exc).__name__}: {exc}")
+            return
+        _log.info(
+            "Sale settlement completed on a later pass",
+            extra={
+                "event": _EVENT_SALE_SETTLED_LATE,
+                "symbol": symbol,
+                "order_id": booking.order_id,
+                "failed_attempts": position.sale_settlement_attempts,
+                "fill_count": settled.fill_count,
+            },
+        )
+
+    def _count_sale_failure(self, position: Position, failure: str) -> None:
+        """Count one failed read of the sale leg; at the ceiling, say so once at CRITICAL."""
+        booking = position.pending_booking
+        before = position.sale_settlement_attempts
+        position.sale_settlement_attempts = before + 1
+        _log.warning(
+            "Sale settlement is still pending",
+            extra={
+                "event": _EVENT_SALE_RETRY_FAILED,
+                "symbol": position.symbol,
+                "failed_attempts": position.sale_settlement_attempts,
+                "limit": _LEG_LIMIT,
+                "failure": failure,
+            },
+        )
+        if before < _LEG_LIMIT <= position.sale_settlement_attempts and booking is not None:
+            _log.critical(
+                "%s's sale %s could not be measured in %d attempts since it was recorded, and "
+                "the record is HELD for an operator",
+                position.symbol,
+                booking.order_id,
+                position.sale_settlement_attempts,
+                extra={
+                    "event": _EVENT_BOOKING_ABANDONED,
+                    "symbol": position.symbol,
+                    "leg": "sale",
+                    "failed_attempts": position.sale_settlement_attempts,
+                    "limit": _LEG_LIMIT,
+                    "failure": failure,
+                    **_owed_total_fields(booking),
+                    **pending_booking_fields(booking),
+                    "resolution": (
+                        "THE BASE IS ALREADY SOLD: DO NOT SELL IT BY HAND. The sale is recorded "
+                        "on the position in data/state.json by its order id; its fills could not "
+                        "be read. OPERATOR: read this order's trades at the venue and enter the "
+                        "trade by hand, then release the record with scripts/release_position.py; "
+                        "a restart retries the read with a fresh set of attempts."
+                    ),
+                },
+            )
 
     async def _retry_one_entry(self, position: Position, *, now: datetime) -> None:
         """One attempt to read one pending entry's fills; settle it, or count the failure."""
@@ -704,6 +862,7 @@ class ReconciliationDriver:
                     extra={
                         "event": _EVENT_BOOKING_ABANDONED,
                         "symbol": position.symbol,
+                        "leg": "entry",
                         "failed_attempts": position.entry_settlement_attempts,
                         "limit": ENTRY_SETTLEMENT_ATTEMPT_LIMIT,
                         "failure": failure,
@@ -753,6 +912,10 @@ class ReconciliationDriver:
         """
         booking = position.pending_booking
         if booking is None:
+            return
+        if not booking.measured or position.entry_settlement is not EntrySettlementState.SETTLED:
+            # R-OG-1 (a): booked only when BOTH legs are measured. Waiting is not a failure:
+            # the leg still owed is read on a bar of this symbol, and says so when it cannot.
             return
         entry_quote_total = position.entry_quote_total
         try:
