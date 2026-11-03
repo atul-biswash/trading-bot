@@ -5966,3 +5966,155 @@ class TestTheBootResolvesRestoredRecords:
         after = store.load()
         assert after is not None
         assert after.positions == ()
+
+
+# --------------------------------------------------------------------------
+# M5o H2 (R-OG): the boot restores a SALE owed to the books, with no venue call
+# --------------------------------------------------------------------------
+def _owed_record(symbol: str = SYMBOL, *, total: str = "1337.61000000") -> store.PositionRecord:
+    """A record that carries a PENDING BOOKING: the position was sold, its basis was unknown."""
+    return _record(symbol).model_copy(
+        update={
+            "settlement": "pending_settlement",
+            "settlement_attempts": 8,
+            "pending_booking": store.PendingBookingRecord(
+                order_id="SELL-9",
+                quantity=_QTY,
+                quote_total=D(total),
+                total_source="fills",
+                fee_amount=D("0.00000000"),
+                fee_asset="USDT",
+                filled_at=_LIST_BAR,
+                fill_count=2,
+                order_created_at=None,
+            ),
+        }
+    )
+
+
+class TestTheBootRestoresASaleOwedToTheBooks:
+    """F7 and F8: no classification, no read, no write -- and nothing dropped."""
+
+    async def test_f7_a_record_with_a_pending_booking_is_restored_with_no_venue_call(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The classifier would read the cancelled list as `Gone` or sell the base a second time.
+
+        The record is partitioned out before `reads_needed` and `classify`: the journal holds
+        no `get_order`, the position restores untrusted and unbooked with its sale intact, the
+        attempt count restarts (the persisted 8 belongs to the process that gave up), the
+        balance is the venue's 5000 and equity does NOT count the sold position a second time.
+        MUTATION: classify the record (a `Gone` drop or a second sell); restore it with its
+        persisted attempts; omit `pending_booking_in_balance`; drop the booking on the way.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_owed_record(),)))
+        journal: list[str] = []
+        client = _ResolvingRootClient(legs=[], order_lists=[], journal=journal)
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                position = system.portfolio.positions[SYMBOL]
+                booking = position.pending_booking
+                assert booking is not None
+                assert booking.order_id == "SELL-9"
+                assert booking.quote_total == D("1337.61000000")
+                assert booking.total_source == "fills"
+                assert booking.fee == Fee(amount=D("0.00000000"), asset="USDT")
+                assert booking.fill_count == 2
+                assert position.protection is ProtectionState.UNKNOWN
+                assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+                assert position.entry_settlement_attempts == 0
+                assert position.pending_booking_in_balance is True
+                assert position.entry_fill_price is None
+                assert position.order_list_id == list_client_order_id(SYMBOL, _LIST_BAR)
+                assert system.portfolio.free_quote == D("5000")
+                assert system.portfolio.equity({SYMBOL: D("60000"), _OTHER: D("3000")}) == D("5000")
+
+        assert client.leg_reads == []
+        assert not any(entry.startswith("get_order") for entry in journal)
+        lines = [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "boot_booking_restored"
+        ]
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.WARNING
+        assert vars(lines[0]).get("sale_order_id") == "SELL-9"
+
+    async def test_f7_the_restored_sale_survives_the_boot_save_exactly(
+        self, tmp_path: Path
+    ) -> None:
+        """The boot saves once; the booking comes back byte-equal and the attempts read zero.
+
+        MUTATION: drop `pending_booking` from the record the boot rewrites (a restart that
+        forgets a sale is a sale dropped from the books).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        owed = _owed_record()
+        store.save(store.PersistedState(positions=(owed,)))
+        client = _ResolvingRootClient(legs=[], order_lists=[])
+
+        async with live_system(settings, client=client, stream=FakeStream()):
+            pass
+
+        after = store.load()
+        assert after is not None
+        (record,) = after.positions
+        assert record.pending_booking == owed.pending_booking
+        assert record.settlement == "pending_settlement"
+        assert record.settlement_attempts == 0
+
+    async def test_f8_two_owed_sales_on_both_pairs_are_both_restored(self, tmp_path: Path) -> None:
+        """Both pairs owe a booking: neither is classified, both restore, and each keeps its own sale.
+
+        MUTATION: restore only the first record; share one booking between the two symbols.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(
+            store.PersistedState(
+                positions=(
+                    _owed_record(SYMBOL, total="1337.61000000"),
+                    _owed_record(_OTHER, total="88.80000000"),
+                )
+            )
+        )
+        client = _ResolvingRootClient(legs=[], order_lists=[])
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            first = system.portfolio.positions[SYMBOL].pending_booking
+            second = system.portfolio.positions[_OTHER].pending_booking
+            assert first is not None and second is not None
+            assert first.quote_total == D("1337.61000000")
+            assert second.quote_total == D("88.80000000")
+
+        assert client.leg_reads == []
+
+    async def test_an_owed_sale_beside_an_ordinary_record_leaves_the_ordinary_one_classified(
+        self, tmp_path: Path
+    ) -> None:
+        """The partition is by the record's own booking: the other pair still goes through `classify`.
+
+        ETHUSDT's ordinary record carries a live list and restores; BTCUSDT's owed sale is
+        restored without a read. MUTATION: partition on the symbol, or skip classification
+        whenever any record is owed.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_owed_record(), _record(_OTHER))))
+        client = _ResolvingRootClient(
+            legs=[
+                _leg(_W, OrderStatus.FILLED, _QTY, symbol=_OTHER),
+                _leg(_SL, OrderStatus.NEW, symbol=_OTHER),
+                _leg(_TP, OrderStatus.NEW, symbol=_OTHER),
+            ],
+            order_lists=[_our_list(_OTHER)],
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.portfolio.positions[SYMBOL].pending_booking is not None
+            ordinary = system.portfolio.positions[_OTHER]
+            assert ordinary.pending_booking is None
+            assert ordinary.pending_booking_in_balance is False
+        # The ordinary record was READ (its three legs); the owed one never was.
+        assert len(client.leg_reads) == 3
+        assert all((order_id or "").startswith(_OTHER) for order_id, _t, _a in client.leg_reads)

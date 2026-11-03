@@ -980,6 +980,16 @@ class Position(BaseModel):
     #: (its legs are cancelled and its base is sold) and a further ``CLOSE`` for it is
     #: refused, because the sale already happened.
     pending_booking: PendingBooking | None = None
+    #: **WHETHER THE PENDING SALE'S PROCEEDS ARE ALREADY IN** ``Portfolio.free_quote``.
+    #: ``False`` for a sale made by THIS process: the balance was seeded before it, so
+    #: the proceeds are credited when the booking completes, and until then the position's
+    #: mark value stands in for them in equity. ``True`` only for a position RESTORED at
+    #: boot with a pending booking: ``free_quote`` was seeded from the venue after the
+    #: sale, so the proceeds are in it already, equity must NOT also count the position,
+    #: and the booking must be LEDGER-ONLY (as ``book_restored_exit`` is). **MEMORY
+    #: ONLY**, set by the boot and derived from "this record was restored", so it is
+    #: never persisted and cannot go stale on disk.
+    pending_booking_in_balance: bool = False
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None

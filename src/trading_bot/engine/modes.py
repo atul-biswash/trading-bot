@@ -168,7 +168,7 @@ from trading_bot.core.interfaces import (
 from trading_bot.core.models import Fee, PendingBooking, Position, Signal
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
-from trading_bot.exchange.ids import parse_list_client_order_id
+from trading_bot.exchange.ids import list_client_order_id, parse_list_client_order_id
 from trading_bot.execution.bookability import (
     BookabilityOutcome,
     classify_bookability,
@@ -267,6 +267,9 @@ _EVENT_POSITIONS_RESOLVED = "boot_positions_resolved"
 _EVENT_EXIT_BOOKED = "boot_exit_booked"
 #: A restored position whose protection is gone and whose base is held (R3).
 _EVENT_POSITION_UNPROTECTED = "boot_position_unprotected"
+#: R-OG: a record carrying a PENDING BOOKING was restored. The sale happened; only its
+#: booking is owed. WARNING, once per record per boot.
+_EVENT_BOOKING_RESTORED = "boot_booking_restored"
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -1610,6 +1613,47 @@ def _restored_position(
     )
 
 
+def _owed_position(record: store.PositionRecord) -> Position:
+    """The ``Position`` a record that carries a PENDING BOOKING restores to. R-OG.
+
+    **THE SALE ALREADY HAPPENED, SO NOTHING IS CLASSIFIED OR READ.** The classifier asks
+    what became of a protective list; this record's list was cancelled by the close that
+    sold it, so the answer would be ``Gone`` or a second sell (``RestoreAndClose``) for
+    base that is no longer held. The record is partitioned out before ``reads_needed``
+    and ``classify`` and rebuilt here from what it carries, with NO venue call and no
+    write, and it restores:
+
+    * ``UNKNOWN`` protection, as every restored position, so entries stay refused;
+    * ``PENDING_SETTLEMENT`` with ZERO attempts -- the boot is the retry the ceiling
+      leaves an operator, and the persisted count belongs to the process that gave up;
+    * ``pending_booking_in_balance=True``, because this boot seeded ``free_quote`` from the
+      venue AFTER the sale, so the proceeds are in it already: equity must not count the
+      position as well, and the booking is ledger-only.
+
+    The list id is rebuilt from the record's own seeds, which is how the entry's working
+    leg is found again, so ``_to_position_record`` can persist it back.
+    """
+    if record.pending_booking is None:
+        raise ValueError(f"{record.symbol}'s record carries no pending booking")
+    return Position(
+        symbol=record.symbol,
+        side=PositionSide.LONG,
+        quantity=record.quantity,
+        entry_price=record.entry_limit,
+        entry_bar_time=record.entry_bar_time,
+        protection=ProtectionState.UNKNOWN,
+        order_list_id=list_client_order_id(
+            record.symbol, record.entry_bar_time, generation=record.generation
+        ),
+        stop_loss=record.stop_loss,
+        take_profit=record.take_profit,
+        entry_settlement=EntrySettlementState.PENDING_SETTLEMENT,
+        entry_settlement_attempts=0,
+        pending_booking=_from_booking_record(record.pending_booking),
+        pending_booking_in_balance=True,
+    )
+
+
 def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.PositionRecord:
     """The record a held exit keeps on disk. A pending placement becomes one.
 
@@ -1893,6 +1937,12 @@ async def _resolve_restored(
     placements = tuple(record for record in pending if isinstance(record, PendingPlacement))
     if restored is None or (not restored.positions and not placements):
         return _BootResolution(pending=pending, state=None, held=(), closes=())
+    # R-OG: A RECORD THAT CARRIES A PENDING BOOKING IS PARTITIONED OUT before anything is
+    # read or classified. Its sale happened; `_owed_position` restores it below with no
+    # venue call, and the classifier would otherwise read its cancelled list as `Gone` or
+    # as a position to sell a second time.
+    owed = tuple(record for record in records if record.pending_booking is not None)
+    records = tuple(record for record in records if record.pending_booking is None)
     # Records first, then pending placements: the order `classify` answers in.
     sources: tuple[store.PositionRecord | PendingPlacement, ...] = (*records, *placements)
     # The pending closes BESIDE a record, which the classifier reads with it
@@ -2095,6 +2145,25 @@ async def _resolve_restored(
             case _:
                 assert_never(decision)
 
+    # R-OG: the sales owed to the books are restored, sold and unbooked, with no venue
+    # call. ONE WARNING each: the line an operator reads to learn a sale is waiting.
+    for record in owed:
+        portfolio.restore_position(_owed_position(record))
+        restored_count += 1
+        _log.warning(
+            "%s: restored a position whose SALE is owed to the books -- the base is already "
+            "sold, entries stay refused, and the booking completes when the entry's fills read",
+            record.symbol,
+            extra={
+                "event": _EVENT_BOOKING_RESTORED,
+                "symbol": record.symbol,
+                "quantity": record.quantity,
+                "sale_order_id": (
+                    "" if record.pending_booking is None else record.pending_booking.order_id
+                ),
+            },
+        )
+
     # I9: ASCENDING FILL TIME, so a later day's booking rolls an earlier one
     # into the history rather than absorbing it.
     for booking in sorted(bookings, key=lambda item: item.settlement.filled_at):
@@ -2144,7 +2213,7 @@ async def _resolve_restored(
     store.save(state)
     _log.info(
         "Boot resolved %d restored record(s): %d restored, %d booked, %d held, %d dropped, %d gone",
-        len(records) + len(placements),
+        len(records) + len(owed) + len(placements),
         restored_count,
         len(bookings),
         len(holds),
@@ -2152,7 +2221,7 @@ async def _resolve_restored(
         gone_count,
         extra={
             "event": _EVENT_POSITIONS_RESOLVED,
-            "records": len(records),
+            "records": len(records) + len(owed),
             "pending_placements": len(placements),
             "restored": restored_count,
             "booked": len(bookings),

@@ -1169,3 +1169,98 @@ class TestPendingBooking:
 
         with pytest.raises(PositionNotHeldError, match="BTCUSDT"):
             portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+
+def _restored_owed_portfolio() -> tuple[Portfolio, Position]:
+    """A position RESTORED at boot with its sale owed: the balance was seeded after the sale.
+
+    ``free_quote`` is 10000.00 and ALREADY includes the sale's proceeds; the entry settles
+    to 1600.00000000, so the sale (1700.00, fee 1.70) books 98.30 net.
+    """
+    position = _pending_position(estimate=None)
+    position.pending_booking = _booking()
+    position.pending_booking_in_balance = True
+    return Portfolio(free_quote=D("10000.00"), positions={SYMBOL: position}), position
+
+
+class TestARestoredPendingBooking:
+    """R-OG at boot: the proceeds are already in the seeded balance, so the booking is LEDGER-ONLY."""
+
+    def test_equity_does_not_count_the_sold_position_twice_but_still_needs_its_mark(self) -> None:
+        """10000.00 and nothing more: the position is sold, its proceeds are in the balance.
+
+        MUTATION: drop the skip (equity 10000 + 0.02 x 80000 = 11600, the money counted twice:
+        sizes too large and a daily-loss threshold too generous); or skip the mark check
+        (a position nobody can price slips past the contract).
+        """
+        portfolio, _ = _restored_owed_portfolio()
+
+        assert portfolio.equity({SYMBOL: D("80000")}) == D("10000.00")
+        with pytest.raises(ValueError, match="no mark price"):
+            portfolio.equity({})
+
+    def test_equity_still_counts_a_sale_made_by_this_process(self) -> None:
+        """The flag is the restored case only: a sale this process made is not in the balance yet.
+
+        MUTATION: skip the position whenever it carries a booking (equity then understates by
+        its value for as long as the booking waits).
+        """
+        position = _pending_position(estimate=None)
+        position.pending_booking = _booking()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+
+        assert position.pending_booking_in_balance is False
+        assert portfolio.equity({SYMBOL: D("80000")}) == D("8398.00") + _PENDING_QTY * D("80000")
+
+    def test_the_restored_booking_accrues_the_ledger_and_never_touches_the_balance(self) -> None:
+        """98.30 realised, the position gone, and ``free_quote`` exactly where the boot seeded it.
+
+        MUTATION: complete through ``close_position`` (the balance becomes 11698.30: the sale
+        credited twice); accrue before the cost-basis check; omit the fee.
+        """
+        portfolio, _ = _restored_owed_portfolio()
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        realised = portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert realised == D("98.30")
+        assert portfolio.free_quote == D("10000.00")
+        assert portfolio.ledger is not None and portfolio.ledger.realised_pnl == D("98.30")
+        assert SYMBOL not in portfolio.positions
+
+    def test_a_restored_booking_with_no_basis_is_refused_and_writes_nothing(self) -> None:
+        """The refusal runs before the accrual and the deletion. MUTATION: delete first."""
+        portfolio, position = _restored_owed_portfolio()
+
+        with pytest.raises(ValueError, match="cost basis is unknown"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert portfolio.positions[SYMBOL] is position
+        assert portfolio.ledger is None
+        assert portfolio.free_quote == D("10000.00")
+
+    def test_a_restored_booking_in_another_asset_is_refused_before_any_write(self) -> None:
+        """There is no converter: a BNB fee is refused, as ``close_position`` refuses it.
+
+        MUTATION: drop the fee-asset check on the ledger-only path.
+        """
+        portfolio, position = _restored_owed_portfolio()
+        position.pending_booking = _booking(fee=Fee(amount=D("0.00100000"), asset="BNB"))
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        with pytest.raises(FeeUnresolvableError, match="no converter"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert portfolio.positions[SYMBOL] is position
+        assert portfolio.ledger is None
+
+    def test_a_restored_booking_with_a_naive_time_is_refused_before_any_write(self) -> None:
+        """MUTATION: drop the awareness check on the ledger-only path."""
+        portfolio, position = _restored_owed_portfolio()
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        with pytest.raises(ValueError, match="timezone"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW.replace(tzinfo=None))
+
+        assert portfolio.positions[SYMBOL] is position
+        assert portfolio.ledger is None

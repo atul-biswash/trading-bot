@@ -708,9 +708,26 @@ class Portfolio(BaseModel):
         booking = position.pending_booking
         if booking is None:
             raise ValueError(f"{symbol} carries no pending booking; nothing was written")
-        return self.close_position(
-            symbol, exit_quote_total=booking.quote_total, now=now, fee=booking.fee
-        )
+        if not position.pending_booking_in_balance:
+            return self.close_position(
+                symbol, exit_quote_total=booking.quote_total, now=now, fee=booking.fee
+            )
+        # A position RESTORED at boot with its sale owed: ``free_quote`` was seeded from
+        # the venue after the sale, so the proceeds are in it. Crediting them again would
+        # count the sale twice (``M5l-108``), so this is the LEDGER only, as
+        # :meth:`book_restored_exit` is, through the same ``_realised_from_total`` and fee
+        # subtraction and the one accrual path. Everything that can raise runs first and
+        # the deletion is last, as in :meth:`close_position`.
+        if booking.fee.asset != self.quote_asset:
+            raise FeeUnresolvableError(
+                f"complete_pending_booking takes a fee in {self.quote_asset}; given "
+                f"{booking.fee.amount} {booking.fee.asset}, and there is no converter"
+            )
+        _require_aware("now", now)
+        pnl = self._realised_from_total(position, booking.quote_total) - booking.fee.amount
+        self.record_realised_pnl(pnl, now=now)
+        del self.positions[symbol]
+        return pnl
 
     def close_position(
         self,
@@ -1060,6 +1077,13 @@ class Portfolio(BaseModel):
                 raise ValueError(
                     f"no mark price for open position {position.symbol}; equity is unknown"
                 )
+            if position.pending_booking_in_balance:
+                # R-OG: a position restored at boot with its sale owed to the books. The
+                # base is SOLD and its proceeds are in `free_quote` already (the boot seeded
+                # the balance after the sale), so counting its mark as well would count the
+                # same money twice -- sizes too large and a daily-loss threshold too generous,
+                # the two dangers the equity docstring names. The mark was still required.
+                continue
             total += position.quantity * mark
         for symbol, quantity in self.unmanaged_holdings.items():
             # An unmanaged holding is the account's, not the bot's, but it is

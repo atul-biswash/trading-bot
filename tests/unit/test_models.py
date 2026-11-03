@@ -894,6 +894,9 @@ def test_a_position_carries_no_pending_booking_by_default() -> None:
     )
 
     assert position.pending_booking is None
+    # And a position is never born with its sale's proceeds already in the balance: that
+    # flag is the boot's alone, so the default is the in-process case (credited on booking).
+    assert position.pending_booking_in_balance is False
 
 
 def test_a_pending_booking_keeps_its_amount_and_asset_together() -> None:
