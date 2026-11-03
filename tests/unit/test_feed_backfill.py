@@ -401,7 +401,10 @@ async def test_a_hole_after_a_real_reconnect_is_repaired_by_the_first_bar_back(
     with caplog.at_level(logging.INFO, logger=_LOGGER):
         await provider.start()
         try:
-            await asyncio.wait_for(done.wait(), timeout=2.0)
+            try:
+                await asyncio.wait_for(done.wait(), timeout=2.0)
+            except TimeoutError:
+                pytest.fail("the chain observers never saw bar 9 within two seconds")
         finally:
             await provider.stop()
 
