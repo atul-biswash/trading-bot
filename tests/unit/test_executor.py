@@ -3172,7 +3172,7 @@ class TestASellWithNoCostBasisIsRecorded:
         assert "DO NOT SELL THIS BASE BY HAND" in resolution
 
         # RECORDED, not booked and not half-booked: the position stays, sold.
-        booking = portfolio.positions[SYMBOL].pending_booking
+        booking = _kept(portfolio).pending_booking
         assert booking is not None
         assert booking.quote_total == SELL_TOTAL
         assert booking.quantity == held_quantity
@@ -3364,7 +3364,7 @@ class TestBothPathsPresentTheIdenticalSurface:
         # The physical reality is identical, so the ledger answer must be too.
         assert portfolio_a.ledger is None and portfolio_b.ledger is None
         for portfolio in (portfolio_a, portfolio_b):
-            booking = portfolio.positions[SYMBOL].pending_booking
+            booking = _kept(portfolio).pending_booking
             assert booking is not None
             assert booking.fee.asset == "USDT"
             assert booking.fill_count == 1
@@ -4588,7 +4588,7 @@ class TestAResolvedFillIsBooked:
         assert portfolio.free_quote == D("10000")
         # Recorded, not dropped -- the fill is confirmed, so the base is gone and the
         # booking is owed; the position stays for the booking to complete against.
-        assert portfolio.positions[SYMBOL].pending_booking is not None
+        assert _kept(portfolio).pending_booking is not None
         assert executor._pending == {}
         assert _records(caplog, "close_record_resolved") == []
 
@@ -5868,6 +5868,18 @@ def _entry_leg_order() -> Order:
     )
 
 
+def _kept(portfolio: Portfolio) -> Position:
+    """The position the portfolio still holds, ASSERTED present before it is read.
+
+    A direct ``portfolio.positions[SYMBOL]`` raises ``KeyError`` when a mutation drops the
+    position, and that is a crash under ``M5i-115`` and not a kill; the survey of the H2 work
+    found it on the resolution-site test (x08). R-OG's whole point is that the position stays.
+    """
+    position = portfolio.positions.get(SYMBOL)
+    assert position is not None, "the position was dropped from the portfolio"
+    return position
+
+
 def _pending_entry_held(**kwargs: Any) -> Portfolio:
     """`_held(entry_fill=None)` whose entry settlement is `PENDING_SETTLEMENT` (H1's state)."""
     portfolio = _held(entry_fill=None, **kwargs)
@@ -5949,7 +5961,7 @@ class TestARecordedSale:
             ]
         )
         assert len(client.sold) == 1  # the exit was NEVER blocked
-        position = portfolio.positions[SYMBOL]
+        position = _kept(portfolio)
         booking = position.pending_booking
         assert booking is not None
         assert booking.quote_total == SELL_TOTAL
@@ -5990,7 +6002,7 @@ class TestARecordedSale:
         assert client.venue_calls == calls_before
         assert len(client.sold) == 1
         assert [r.reason for r in _records(caplog, "dispatch_refused")] == ["close_booking_owed"]
-        assert portfolio.positions[SYMBOL].pending_booking is not None
+        assert _kept(portfolio).pending_booking is not None
 
     async def test_a_stale_close_record_beside_a_recorded_sale_is_released_unread(
         self, caplog: pytest.LogCaptureFixture
@@ -6011,7 +6023,7 @@ class TestARecordedSale:
         )
         sold_executor, _, _ = build(client=sell_client, portfolio=portfolio)
         await sold_executor.dispatch(close_signal(), exit_assessment(), candle())
-        booking = portfolio.positions[SYMBOL].pending_booking
+        booking = _kept(portfolio).pending_booking
         assert booking is not None
 
         resolving = _resolving_client()
@@ -6023,7 +6035,7 @@ class TestARecordedSale:
         assert resolving.venue_calls == []
         assert executor._pending == {}
         assert len(_records(caplog, "close_record_booking_owed")) == 1
-        assert portfolio.positions[SYMBOL].pending_booking == booking
+        assert _kept(portfolio).pending_booking == booking
         assert _records(caplog, "close_unbookable_held") == []
 
     async def test_a_sale_whose_own_fills_are_short_is_deferred_and_nothing_is_recorded(
@@ -6043,7 +6055,7 @@ class TestARecordedSale:
 
         assert len(_records(caplog, "close_settlement_deferred")) == 1
         assert _records(caplog, "close_booking_pending") == []
-        assert portfolio.positions[SYMBOL].pending_booking is None
+        assert _kept(portfolio).pending_booking is None
         assert SYMBOL in executor._pending  # the handle on a sell that filled is KEPT
 
     async def test_a_sale_whose_fee_is_in_another_asset_is_held_and_not_recorded(
@@ -6062,7 +6074,7 @@ class TestARecordedSale:
         with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        position = portfolio.positions[SYMBOL]
+        position = _kept(portfolio)
         assert position.settlement_hold is True
         assert position.pending_booking is None
         assert _records(caplog, "close_booking_pending") == []
@@ -6086,7 +6098,7 @@ class TestARecordedSale:
         with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        position = portfolio.positions[SYMBOL]
+        position = _kept(portfolio)
         assert position.settlement_hold is True
         assert position.pending_booking is None
         assert SYMBOL in executor._pending  # KEPT: a second sell is still refused
@@ -6108,12 +6120,12 @@ class TestARecordedSale:
         executor, _, portfolio = build(client=client, portfolio=_held(entry_fill=None))
         await executor.dispatch(close_signal(), exit_assessment(), candle())
         assert SYMBOL in executor._pending  # deferred
-        assert portfolio.positions[SYMBOL].pending_booking is None
+        assert _kept(portfolio).pending_booking is None
 
         with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
             await executor(_bar(1))
 
-        position = portfolio.positions[SYMBOL]
+        position = _kept(portfolio)
         assert position.pending_booking is not None
         assert position.pending_booking.quote_total == SELL_TOTAL
         assert executor._pending == {}
