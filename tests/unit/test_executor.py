@@ -5912,8 +5912,9 @@ class TestARecordedSale:
         assert portfolio.ledger.realised_pnl == D("2.250000000")
         assert portfolio.free_quote == D("10051.25000000")
         assert len(_records(caplog, "entry_settled_at_close")) == 1
-        (booked,) = _records(caplog, "close_booked")
-        assert vars(booked).get("entry_quote_total") == D("49.000000000")
+        booked_lines = _records(caplog, "close_booked")
+        assert len(booked_lines) == 1, "the sale was not booked exactly once"
+        assert vars(booked_lines[0]).get("entry_quote_total") == D("49.000000000")
         assert _records(caplog, "close_booking_pending") == []
 
     async def test_a_pre_sale_read_that_fails_never_blocks_the_exit_and_the_sale_is_recorded(
@@ -6089,8 +6090,9 @@ class TestARecordedSale:
         assert position.settlement_hold is True
         assert position.pending_booking is None
         assert SYMBOL in executor._pending  # KEPT: a second sell is still refused
-        (line,) = _records(caplog, "close_unbookable_held")
-        assert line.levelno == logging.CRITICAL
+        held_lines = _records(caplog, "close_unbookable_held")
+        assert len(held_lines) == 1, "the refused record was not held exactly once"
+        assert held_lines[0].levelno == logging.CRITICAL
 
     async def test_site_b_records_a_confirmed_fill_with_no_cost_basis_after_a_deferral(
         self, caplog: pytest.LogCaptureFixture
