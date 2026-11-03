@@ -9178,3 +9178,53 @@ x08 killed the deferral-then-record test (`test_site_b_records_a_confirmed_fill_
 
 - `M5o-110`: section 98 predicted d03 would kill the two-pairs test and it did not, because the fixture's call cap admits one settlement per bar whichever symbol it is; the prediction read the filter as the only gate and missed the cap that was in the fixture. FEWER, so run 1 halted; run 2 reads a corrected d03. MEASURED.
 - `M5o-111`: the deferral-then-record test died under x08 by `KeyError` (a crash) and not by an assertion, because it indexed the portfolio directly; twelve sites now assert presence first. MEASURED.
+
+## 100. M5o P163 H2: the survey scored, section 95's H2 predictions scored, and where H2 stands (P163 C16)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, UNMEASURED.
+
+### 1. The survey, run 2
+
+Detached worktree at `b907b1b` outside the repository; `trading_bot` and `tests` both proved inside it; baseline 743 passed with no failure; fsmonitor disabled; credential slots blanked. **28 mutations; 51 kills predicted; 56 observed. Nothing killed FEWER, no crash, every one of the 28 restores shown SHA-equal, and `git worktree list` afterwards shows the main worktree only.** 25 rows match exactly and three are MORE. Run 1 (section 99) halted at d03 and is scored there. MEASURED.
+
+| Row | Predicted | Observed | Diagnosis |
+|---|---|---|---|
+| x01 to x11 | 2, 1, 3, 1, 1, 1, 1, 3, 1, 7, 1 | the same | MATCH; x08's deferral-then-record test is now a kill and no longer a crash |
+| d01, d02, d03, d04, d05, d07 | 4, 1, 1, 1, 1, 1 | the same | MATCH |
+| **d06** a settled entry does not book its sale | 3 | **4** | MORE: the own-symbol test also asserts the sale booked after its second call |
+| **d08** a sold position gets the old abandonment line | 1 | **2** | MORE: H1's `test_the_attempt_ceiling_stops_the_retry_and_says_so_once` runs an UNSOLD position through the same branch, so inverting it sends that position to the sold-position line |
+| **d09** a pending booking is reconciled | 2 | **5** | MORE, anticipated in section 98: the own-symbol, neighbour and two-pairs tests also die, since the pass reads and counts the owed position as well |
+| b01 to b05, p01 to p03 | 2, 1, 4, 1, 2, 2, 1, 1 | the same | MATCH |
+
+Every MORE is a reach error in the cheap direction and each extra kill is real coverage. **Every declared abstention held.**
+
+### 2. Section 95's H2 predictions, scored
+
+| Prediction (section 95 part 5) | Result |
+|---|---|
+| F1 settle before the sale; `close_booked` realised to the digit; no pending booking | **held**: `test_f1_...` pins `2.250000000`, one `entry_settled_at_close`, the call list, no `close_booking_pending` |
+| F2 fail then succeed; realised correct; `close_sold_unbooked` not logged; pending booking set; **event `pending_booking_booked`** | **held in substance, event name wrong**: the late booking is the executor's own `close_booked` with `booked_after_pending`, so a census reads one event (`M5o-112`); realised `0.51000000` pinned |
+| F3 persistent failure: **ONE `pending_booking_held` CRITICAL, `settlement_hold` True, a further CLOSE refused as `close_settlement_held`** | **held in substance, three names wrong**: the CRITICAL is `close_booking_abandoned`, no `settlement_hold` is set (it is memory only and a restart would lose it; the record is simply no longer read, and the booking itself is persisted), and a further CLOSE is refused as `close_booking_owed` (`M5o-112`) |
+| F4 boot: restore with the booking, UNKNOWN, PENDING, no `create_order`, no cancel, the classifier never given the record, the first pass that reads the entry books it | **held**, and one thing added that the prediction missed: a restored sale's proceeds are already in the seeded balance, so equity and the booking needed `pending_booking_in_balance` (`M5o-097`) |
+| F5 two pairs: **the driver services both in one pass within its spare calls** | **WRONG**: one position per bar of ITS OWN symbol, and with `max_calls=3` and two calls a settlement, one per bar whichever symbol it is (`M5o-110`, `M5o-112`) |
+| F6 partial sale goes naked with zero calls and no booking | **held**: the existing test, its absent-line assertion moved to the new event |
+| F7 unpriced sale with unknown basis: `total_source == "fills"` | **held** |
+| F8 unreadable settlement: the deferral; Site B records, does not drop | **held**, and the timeout drop, fact A and a partial fill are the three branches it cannot serve (`M5o-105`) |
+| F9 schema: v3 loads with `None`; v4 round-trips; v3 carrying the key refused; v5 refused | **held**, version 4 |
+| F10 `Portfolio` writers | **held**, with the ledger-only variant for a restored position added |
+| 42 new tests (34 to 50) | **46** (21 domain and store, 10 boot and portfolio, 7 driver, 8 executor), inside the range |
+| gate about 5693 (5680 to 5705) | **5697** passed, 4 skipped |
+| 6 existing executor tests change | **7** executor tests, plus 2 census tests in `test_booking_line.py`, 6 version-pinned tests in `test_persistence_store.py` and 5 record constructions (`M5o-092`, `M5o-103`) |
+
+### 3. The schema
+
+`SCHEMA_VERSION` is **4**. The loader reads 1, 2, 3 and 4, supplies `None` for a version 1 to 3 position record, refuses a version 1 to 3 file whose record already carries `pending_booking`, and refuses version 5. The `positions` entry gains a required nullable `pending_booking`; the booking's money is written as exact strings with the fee's amount and asset side by side. MEASURED (`test_persistence_store.py`, `test_the_readable_versions_are_exactly_one_through_four`).
+
+### 4. Where H2 stands
+
+`close_sold_unbooked` is deleted. A close reads a pending entry once before the cancel; a basis still unknown records the sale as a persisted pending booking on a position that stays; reconciliation books it on the symbol's own bar when the entry reads, or raises one CRITICAL at the ceiling and holds the record; a restart restores it with no venue call and counts its proceeds once. **Three branches are unserved and are the owner's to rule (`M5o-105`):** a settlement unreadable for five of the symbol's bars (`settlement_timeout`), fact A (no position held after a restart) and a partial fill. **No venue call was made in this task and no Testnet run** (H7 is proposed and not authorised); the mechanism was exercised by fabricated fixtures only, so it has NOT RUN against a venue, which is the thing to keep in view.
+
+### 5. Findings recorded by this section
+
+- `M5o-112`: section 95's F2, F3 and F5 named events, a hold flag and a cadence that the built design does not use: the late booking is `close_booked` with `booked_after_pending` (not `pending_booking_booked`); the ceiling raises `close_booking_abandoned` and sets no `settlement_hold`, the record being left unread and persisted (not `pending_booking_held`), and a further CLOSE is `close_booking_owed` (not `close_settlement_held`); and the driver services one position per bar of its own symbol (not every pending booking in one pass). The substance of each held; the names and the cadence are the build's. MEASURED.
+- `M5o-113`: the H2 survey scored 28 mutations, 51 predicted and 56 observed in run 2, with run 1's halt at d03 scored in section 99; the three MOREs (d06, d08, d09) are reach errors, none is a crash, and every restore was SHA-equal. MEASURED.
