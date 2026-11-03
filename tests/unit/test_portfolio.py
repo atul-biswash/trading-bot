@@ -41,7 +41,15 @@ from trading_bot.core.exceptions import (
     PositionNotHeldError,
     TradingBotError,
 )
-from trading_bot.core.models import EntrySettlement, Fee, PendingBooking, Position, Trade
+from trading_bot.core.models import (
+    EntrySettlement,
+    ExitSettlement,
+    Fee,
+    PendingBooking,
+    Position,
+    SaleSettlement,
+    Trade,
+)
 from trading_bot.core.portfolio import Ledger, Portfolio, held_exit, settle_exit
 
 D = Decimal
@@ -1043,13 +1051,37 @@ _SALE_FEE = Fee(amount=D("1.70000000"), asset="USDT")
 def _booking(
     *, quantity: Decimal = _PENDING_QTY, fee: Fee = _SALE_FEE, total: Decimal = _SALE_TOTAL
 ) -> PendingBooking:
-    """The sale of ``_pending_position``'s 0.02 BTC, as the venue reported it."""
+    """The sale of ``_pending_position``'s 0.02 BTC, as the venue reported it: MEASURED."""
     return PendingBooking(
         order_id="2002",
         quantity=quantity,
         quote_total=total,
         total_source="venue",
-        fee=fee,
+        settlement=SaleSettlement(fee=fee, filled_at=NOW, fill_count=1),
+    )
+
+
+def _unmeasured_booking(
+    *, quantity: Decimal = _PENDING_QTY, total: Decimal | None = _SALE_TOTAL
+) -> PendingBooking:
+    """The same sale with its own fills UNREAD (R-OG-1 (a)); the venue's total, if it gave one."""
+    return PendingBooking(
+        order_id="2002",
+        quantity=quantity,
+        quote_total=total,
+        total_source=None if total is None else "venue",
+    )
+
+
+def _sale_exit_settlement(
+    *, order_id: str = "2002", quantity: Decimal = _PENDING_QTY, quote: Decimal = _SALE_TOTAL
+) -> ExitSettlement:
+    """What reading the sale's fills returns: the fee, the fills' sum, the time, the count."""
+    return ExitSettlement(
+        order_id=order_id,
+        fee=_SALE_FEE,
+        quote_quantity=quote,
+        quantity=quantity,
         filled_at=NOW,
         fill_count=1,
     )
@@ -1169,6 +1201,124 @@ class TestPendingBooking:
 
         with pytest.raises(PositionNotHeldError, match="BTCUSDT"):
             portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+
+class TestTheSaleLeg:
+    """R-OG-1 (a): a recorded sale may be UNMEASURED, and books only when BOTH legs are."""
+
+    def test_reading_the_sales_fills_gives_it_the_fee_and_keeps_the_venues_total(self) -> None:
+        """The venue's total stays the booked figure; the fee, time and count arrive.
+
+        MUTATION: take the fills' sum when the venue gave a total (the venue's wins when it
+        exists); or leave `settlement` unset.
+        """
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _unmeasured_booking())
+
+        portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement(quote=D("1699.99000000")))
+
+        booking = position.pending_booking
+        assert booking is not None and booking.measured
+        assert booking.figures() == (_SALE_TOTAL, "venue")
+        assert booking.fee == _SALE_FEE and booking.fill_count == 1 and booking.filled_at == NOW
+        assert portfolio.free_quote == D("8398.00")  # nothing credited by a measurement
+
+    def test_a_sale_the_venue_never_priced_takes_its_fills_sum_as_the_total(self) -> None:
+        """MUTATION: keep `None` for the total, or label the fills' sum `"venue"`."""
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _unmeasured_booking(total=None))
+
+        portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement(quote=D("1699.99000000")))
+
+        booking = position.pending_booking
+        assert booking is not None
+        assert booking.figures() == (D("1699.99000000"), "fills")
+
+    @pytest.mark.parametrize(
+        ("settlement", "message"),
+        [
+            (_sale_exit_settlement(order_id="9999"), "is for sale 2002, not 9999"),
+            (_sale_exit_settlement(quantity=D("0.01500000")), "against a booking of"),
+        ],
+        ids=["another-order", "another-quantity"],
+    )
+    def test_a_settlement_that_is_not_this_sale_is_refused_and_writes_nothing(
+        self, settlement: ExitSettlement, message: str
+    ) -> None:
+        """MUTATION: drop either check. The booking is asserted unchanged."""
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _unmeasured_booking())
+
+        with pytest.raises(ValueError, match=message):
+            portfolio.complete_sale_settlement(SYMBOL, settlement)
+
+        assert position.pending_booking == _unmeasured_booking()
+
+    def test_a_sale_already_measured_is_not_measured_twice(self) -> None:
+        """MUTATION: drop the already-measured check (a second read would overwrite the first)."""
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _booking())
+
+        with pytest.raises(ValueError, match="already measured"):
+            portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement())
+
+        assert position.pending_booking == _booking()
+
+    def test_a_symbol_not_held_or_with_no_booking_cannot_be_measured(self) -> None:
+        portfolio = Portfolio(
+            free_quote=D("100"), positions={"ETHUSDT": _pending_position(), SYMBOL: _position()}
+        )
+
+        with pytest.raises(ValueError, match="carries no pending booking"):
+            portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement())
+        with pytest.raises(PositionNotHeldError, match="SOLUSDT"):
+            portfolio.complete_sale_settlement("SOLUSDT", _sale_exit_settlement())
+
+    def test_the_trade_books_once_after_both_legs_and_not_before(self) -> None:
+        """THE RULING: *"the trade is booked only when both legs are measured."*
+
+        The basis is cured first and the sale is still unmeasured: refused, nothing written.
+        Then the sale is measured and the same call books 98.30 and credits the proceeds once.
+        MUTATION: book an unmeasured sale at the venue's total with a zero fee.
+        """
+        position = _pending_position()
+        portfolio = Portfolio(free_quote=D("8398.00"), positions={SYMBOL: position})
+        portfolio.record_pending_booking(SYMBOL, _unmeasured_booking())
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        with pytest.raises(ValueError, match="not measured yet"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+        assert SYMBOL in portfolio.positions and portfolio.ledger is None
+        assert portfolio.free_quote == D("8400.00")  # only the entry's debit true-up moved it
+
+        portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement())
+        realised = portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert realised == D("98.30")
+        assert portfolio.free_quote == D("10098.30")
+        assert portfolio.ledger is not None and portfolio.ledger.trades_count == 1
+        assert SYMBOL not in portfolio.positions
+
+    def test_a_restored_sale_books_ledger_only_once_both_legs_are_measured(self) -> None:
+        """The restart case: the proceeds are already in the seeded balance.
+
+        MUTATION: skip the measured check on the ledger-only path.
+        """
+        portfolio, position = _restored_owed_portfolio()
+        position.pending_booking = _unmeasured_booking()
+        portfolio.complete_entry_settlement(SYMBOL, _entry_settlement())
+
+        with pytest.raises(ValueError, match="not measured yet"):
+            portfolio.complete_pending_booking(SYMBOL, now=NOW)
+        assert portfolio.ledger is None and SYMBOL in portfolio.positions
+
+        portfolio.complete_sale_settlement(SYMBOL, _sale_exit_settlement())
+        assert portfolio.complete_pending_booking(SYMBOL, now=NOW) == D("98.30")
+        assert portfolio.free_quote == D("10000.00")
 
 
 def _restored_owed_portfolio() -> tuple[Portfolio, Position]:

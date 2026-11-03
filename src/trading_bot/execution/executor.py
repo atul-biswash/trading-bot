@@ -56,6 +56,7 @@ from trading_bot.core.models import (
     OtoOrderListRequest,
     PendingBooking,
     Position,
+    SaleSettlement,
 )
 from trading_bot.core.portfolio import held_exit, settle_exit
 from trading_bot.exchange.ids import (
@@ -2926,9 +2927,11 @@ class OrderExecutor:
             quantity=settlement.quantity,
             quote_total=booked_total,
             total_source=source,
-            fee=settlement.fee,
-            filled_at=settlement.filled_at,
-            fill_count=settlement.fill_count,
+            settlement=SaleSettlement(
+                fee=settlement.fee,
+                filled_at=settlement.filled_at,
+                fill_count=settlement.fill_count,
+            ),
             order_created_at=order.created_at,
         )
         try:

@@ -40,6 +40,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -105,7 +106,11 @@ class TestDecimalRoundTrip:
         s.save(original, path)
         restored = s.load(path)
 
-        assert restored == original
+        # **OVERTURNED BY R-OG-1 (b), M5o P164, quoted.** Old: `assert restored == original`.
+        # `save` now stamps `saved_at`, the instant the boot's order listing starts from, so
+        # the loaded state differs from the one handed in by that field and by nothing else.
+        assert restored is not None and restored.saved_at is not None
+        assert restored.model_copy(update={"saved_at": None}) == original
 
     def test_an_aware_timestamp_survives_with_its_offset(self, tmp_path: Path) -> None:
         path = tmp_path / "state.json"
@@ -662,13 +667,17 @@ class TestThePendingClose:
         **ANNOTATED AT M5o P163 (H2, R-OG): THE SCHEMA IS NOW 4**, bumped for a
         position record's ``pending_booking``; the two integers moved again, which
         is what the line above is for. **MUTATION: bump ``SCHEMA_VERSION`` to 5.**
+
+        **ANNOTATED AT M5o P164 (H2b, R-OG-1): THE SCHEMA IS NOW 5**, bumped for
+        ``saved_at``, ``orphan_sales``, ``sale_settlement_attempts`` and the reshaped
+        booking. **MUTATION: bump ``SCHEMA_VERSION`` to 6.**
         """
         path = tmp_path / "state.json"
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 4
-        assert s.SCHEMA_VERSION == 4
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 5
+        assert s.SCHEMA_VERSION == 5
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1065,9 +1074,30 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "settlement": "settled",
         "settlement_attempts": 0,
         "pending_booking": None,
+        "sale_settlement_attempts": 0,
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
+
+
+def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
+    """A schema-5 payload shaped as the build of ``version`` wrote it (M5o P164).
+
+    Schema 5 added ``saved_at`` and ``orphan_sales`` to the file, ``sale_settlement_attempts`` to
+    each position record, and nested a booking's figures under ``settlement``; an older file
+    carries none of that, and one that does is refused by the loader. Version 4 wrote the
+    sale's figures flat. The caller deletes anything older that it also needs to remove.
+    """
+    payload["schema"] = version
+    payload.pop("saved_at", None)
+    payload.pop("orphan_sales", None)
+    for entry in payload["positions"]:
+        entry.pop("sale_settlement_attempts", None)
+        booking = entry.get("pending_booking")
+        if version == 4 and booking is not None:
+            nested = booking.pop("settlement")
+            booking.update(nested)
+    return payload
 
 
 class TestThePositionRecord:
@@ -1103,9 +1133,12 @@ class TestThePositionRecord:
                 "settlement": "settled",
                 "settlement_attempts": 0,
                 "pending_booking": None,
+                "sale_settlement_attempts": 0,
             }
         ]
-        assert s.load(path) == state
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.model_copy(update={"saved_at": None}) == state
 
     def test_a_version_one_file_loads_with_no_positions(self, tmp_path: Path) -> None:
         """The live file's shape, at schema 1, loads with ``positions == ()``.
@@ -1128,8 +1161,7 @@ class TestThePositionRecord:
         """Schema 1 predates positions, so such a file is refused, never read past."""
         path = tmp_path / "state.json"
         s.save(s.PersistedState(positions=(_position_record(),)), path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        payload["schema"] = 1
+        payload = _as_an_older_file(json.loads(path.read_text(encoding="utf-8")), 1)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         with pytest.raises(s.StoreCorruptError, match="schema-1 file carries 1 position"):
@@ -1139,14 +1171,14 @@ class TestThePositionRecord:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
         MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 5,
-        which makes 5 readable. (This test said 4 until M5o H2 made 4 the
-        current version, and 3 until M5o H1 made 3 the current one; the boundary
-        moves with each bump.)
+        which makes 6 readable. (This test said 5 until M5o H2b made 5 the
+        current version, 4 until M5o H2 made 4 the current one, and 3 until M5o H1
+        made 3 the current one; the boundary moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 5, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 6, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 5"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 6"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1181,7 +1213,9 @@ class TestThePositionRecord:
 
         s.save(state, path)
 
-        assert s.load(path) == state
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.model_copy(update={"saved_at": None}) == state
 
     def test_the_record_carries_only_requested_fields(self) -> None:
         """I2, pinned: the owner's R2 -- the record holds only requested values.
@@ -1204,6 +1238,8 @@ class TestThePositionRecord:
             "settlement_attempts",
             # M5o H2, R-OG: a sale owed to the books, which a restart must not forget.
             "pending_booking",
+            # M5o H2b, R-OG-1 (a): the sale leg's failed reads, counted apart from the entry's.
+            "sale_settlement_attempts",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1228,8 +1264,7 @@ class TestThePositionRecord:
         """A schema-2 file as the build before H1 wrote it: no settlement keys at all."""
         path = tmp_path / "state.json"
         s.save(s.PersistedState(positions=(_position_record(),)), path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        payload["schema"] = 2
+        payload = _as_an_older_file(json.loads(path.read_text(encoding="utf-8")), 2)
         for entry in payload["positions"]:
             del entry["settlement"]
             del entry["settlement_attempts"]
@@ -1289,15 +1324,15 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_four(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_five(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-5 refusal above this is the whole boundary:
+        Together with the version-6 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 5 to ``_READABLE_SCHEMAS``. (Renamed at M5o H2: it said "one, two and
-        three" until schema 4 made its name false.)
+        add 6 to ``_READABLE_SCHEMAS``. (Renamed at M5o H2b: it said "one through
+        four" until schema 5 made its name false, and "one, two and three" before.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1323,10 +1358,12 @@ class TestThePositionRecord:
             "quantity": D("0.72650000"),
             "quote_total": D("1812.34500000"),
             "total_source": "venue",
-            "fee_amount": D("1.81234500"),
-            "fee_asset": "USDT",
-            "filled_at": BAR,
-            "fill_count": 2,
+            "settlement": s.SaleSettlementRecord(
+                fee_amount=D("1.81234500"),
+                fee_asset="USDT",
+                filled_at=BAR,
+                fill_count=2,
+            ),
             "order_created_at": BAR,
         }
         fields.update(overrides)
@@ -1349,10 +1386,12 @@ class TestThePositionRecord:
             "quantity": "0.72650000",
             "quote_total": "1812.34500000",
             "total_source": "venue",
-            "fee_amount": "1.81234500",
-            "fee_asset": "USDT",
-            "filled_at": BAR.isoformat(),
-            "fill_count": 2,
+            "settlement": {
+                "fee_amount": "1.81234500",
+                "fee_asset": "USDT",
+                "filled_at": BAR.isoformat(),
+                "fill_count": 2,
+            },
             "order_created_at": BAR.isoformat(),
         }
         loaded = s.load(path)
@@ -1374,8 +1413,7 @@ class TestThePositionRecord:
         """A schema-3 file as the build before H2 wrote it: no ``pending_booking`` key."""
         path = tmp_path / "state.json"
         s.save(s.PersistedState(positions=(_position_record(),)), path)
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        payload["schema"] = 3
+        payload = _as_an_older_file(json.loads(path.read_text(encoding="utf-8")), 3)
         for entry in payload["positions"]:
             del entry["pending_booking"]
         return path, payload
@@ -1433,4 +1471,218 @@ class TestThePositionRecord:
 
     def test_a_booking_must_cover_at_least_one_fill(self) -> None:
         with pytest.raises(ValidationError):
-            self._booking(fill_count=0)
+            self._booking(
+                settlement=s.SaleSettlementRecord(
+                    fee_amount=D("0"), fee_asset="USDT", filled_at=BAR, fill_count=0
+                )
+            )
+
+
+def _orphan(**overrides: object) -> s.OrphanSaleRecord:
+    """A sale of ours that no record accounted for, as the boot's listing found it."""
+    fields: dict[str, object] = {
+        "symbol": "ETHUSDT",
+        "order_id": "5551",
+        "client_order_id": "tb1-ETHUSDT-1786708800000-0-CL",
+        "quantity": D("0.72650000"),
+        "quote_total": D("1812.34500000"),
+        "order_time": BAR,
+        "recorded_at": BAR + timedelta(minutes=5),
+    }
+    fields.update(overrides)
+    return s.OrphanSaleRecord(**fields)  # type: ignore[arg-type]
+
+
+class TestSchemaFive:
+    """M5o P164 (H2b, R-OG-1): `saved_at`, `orphan_sales`, `sale_settlement_attempts`, the reshaped booking."""
+
+    def test_save_stamps_the_time_and_a_callers_value_is_overwritten(self, tmp_path: Path) -> None:
+        """The boot's listing starts from this instant, so no caller may hand one in.
+
+        MUTATION: keep the state's own `saved_at` (a stale or invented time would move the
+        window); or stamp a naive time.
+        """
+        from freezegun import freeze_time
+
+        path = tmp_path / "state.json"
+        stale = datetime(2020, 1, 1, tzinfo=timezone.utc)
+
+        with freeze_time("2026-11-03T12:00:00+00:00"):
+            s.save(s.PersistedState(saved_at=stale), path)
+
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.saved_at == datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+        assert loaded.saved_at is not None and loaded.saved_at.tzinfo is not None
+
+    def test_an_orphan_sale_round_trips_exactly(self, tmp_path: Path) -> None:
+        """Written key by key as exact strings, then loaded equal. MUTATION: write money as a number."""
+        path = tmp_path / "state.json"
+        orphan = _orphan()
+
+        s.save(s.PersistedState(orphan_sales=(orphan,)), path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["orphan_sales"][0]
+
+        assert entry == {
+            "symbol": "ETHUSDT",
+            "order_id": "5551",
+            "client_order_id": "tb1-ETHUSDT-1786708800000-0-CL",
+            "quantity": "0.72650000",
+            "quote_total": "1812.34500000",
+            "order_time": BAR.isoformat(),
+            "recorded_at": (BAR + timedelta(minutes=5)).isoformat(),
+        }
+        loaded = s.load(path)
+        assert loaded is not None and loaded.orphan_sales == (orphan,)
+
+    def test_an_orphan_the_venue_never_priced_keeps_a_null_total(self, tmp_path: Path) -> None:
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(orphan_sales=(_orphan(quote_total=None),)), path)
+
+        entry = json.loads(path.read_text(encoding="utf-8"))["orphan_sales"][0]
+
+        assert entry["quote_total"] is None
+        loaded = s.load(path)
+        assert loaded is not None and loaded.orphan_sales[0].quote_total is None
+
+    def test_an_unmeasured_sale_round_trips_with_nulls_and_not_zeros(self, tmp_path: Path) -> None:
+        """R-OG-1 (a): no settlement, and no total when the venue gave none.
+
+        MUTATION: write an empty settlement or a zero fee for an unmeasured sale (a fee of
+        zero would be booked).
+        """
+        path = tmp_path / "state.json"
+        booking = s.PendingBookingRecord(
+            order_id="9876",
+            quantity=D("0.72650000"),
+            quote_total=None,
+            total_source=None,
+            settlement=None,
+            order_created_at=None,
+        )
+        record = _position_record(pending_booking=booking, sale_settlement_attempts=3)
+
+        s.save(s.PersistedState(positions=(record,)), path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["pending_booking"] == {
+            "order_id": "9876",
+            "quantity": "0.72650000",
+            "quote_total": None,
+            "total_source": None,
+            "settlement": None,
+            "order_created_at": None,
+        }
+        assert entry["sale_settlement_attempts"] == 3
+        loaded = s.load(path)
+        assert loaded is not None and loaded.positions == (record,)
+
+    def _version_four_payload(self, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+        """A schema-4 file as the build before H2b wrote it: flat figures, no schema-5 key."""
+        path = tmp_path / "state.json"
+        s.save(
+            s.PersistedState(
+                positions=(_position_record(pending_booking=TestThePositionRecord._booking()),)
+            ),
+            path,
+        )
+        payload = _as_an_older_file(json.loads(path.read_text(encoding="utf-8")), 4)
+        return path, payload
+
+    def test_a_version_four_booking_loads_into_the_new_shape_measured(self, tmp_path: Path) -> None:
+        """THE OLD VERSION LOADS (R-OD): a sale recorded at schema 4 had its figures, so it is MEASURED.
+
+        MUTATION: drop `_upgrade_booking` (the flat keys are unknown to the new model and the
+        file is refused as corrupt), or map it to an unmeasured sale (a fee already known would
+        be read again).
+        """
+        path, payload = self._version_four_payload(tmp_path)
+        assert payload["positions"][0]["pending_booking"]["fee_asset"] == "USDT"  # flat, as v4
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        booking = loaded.positions[0].pending_booking
+        assert booking == TestThePositionRecord._booking()
+        assert booking is not None and booking.settlement is not None
+        assert loaded.positions[0].sale_settlement_attempts == 0
+        assert loaded.saved_at is None and loaded.orphan_sales == ()
+        assert loaded.schema_version == s.SCHEMA_VERSION
+
+    @pytest.mark.parametrize("version", [1, 2, 3, 4])
+    def test_an_older_file_carrying_a_schema_five_file_key_is_corrupt(
+        self, tmp_path: Path, version: int
+    ) -> None:
+        """No build writes `saved_at` or `orphan_sales` before schema 5, so it is refused.
+
+        MUTATION: delete the carried-keys check in `load`; the keys are then read past and an
+        orphan sale held for the operator is erased at the next whole-file save.
+        """
+        path = tmp_path / "state.json"
+        payload = _as_an_older_file(
+            json.loads(_save_and_read(tmp_path, s.PersistedState())), version
+        )
+        payload["orphan_sales"] = []
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 5"):
+            s.load(path)
+
+    @pytest.mark.parametrize("version", [2, 3, 4])
+    def test_an_older_position_carrying_the_sale_attempts_is_corrupt(
+        self, tmp_path: Path, version: int
+    ) -> None:
+        """MUTATION: delete the schema-5 key branch of `_load_positions`.
+
+        Versions 2 to 4 only: a schema-1 file with ANY position is refused earlier, by the
+        rule above it, and that refusal is tested on its own.
+        """
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = _as_an_older_file(json.loads(path.read_text(encoding="utf-8")), version)
+        if version < 4:
+            for entry in payload["positions"]:
+                del entry["pending_booking"]
+        if version == 2:
+            for entry in payload["positions"]:
+                del entry["settlement"]
+                del entry["settlement_attempts"]
+        payload["positions"][0]["sale_settlement_attempts"] = 2
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="that key arrived at schema 5"):
+            s.load(path)
+
+    def test_a_version_four_booking_that_already_carries_a_settlement_is_corrupt(
+        self, tmp_path: Path
+    ) -> None:
+        """A schema-4 booking with the schema-5 nested key is a shape no build writes."""
+        path, payload = self._version_four_payload(tmp_path)
+        payload["positions"][0]["pending_booking"]["settlement"] = None
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(
+            s.StoreCorruptError, match="carries a pending booking with 'settlement'"
+        ):
+            s.load(path)
+
+    def test_a_version_five_position_that_lost_the_sale_attempts_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """At schema 5 the key is REQUIRED. MUTATION: inject `0` at every version."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        del payload["positions"][0]["sale_settlement_attempts"]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="does not match the expected shape"):
+            s.load(path)
+
+
+def _save_and_read(tmp_path: Path, state: s.PersistedState) -> str:
+    """The text of a freshly saved state, for a test that rewrites it as an older file."""
+    path = tmp_path / "fresh.json"
+    s.save(state, path)
+    return path.read_text(encoding="utf-8")

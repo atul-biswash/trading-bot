@@ -23,6 +23,7 @@ from trading_bot.core.models import (
     PendingBooking,
     Position,
     ProtectiveLevels,
+    SaleSettlement,
     Signal,
     Ticker,
     Trade,
@@ -865,14 +866,17 @@ def test_a_trade_cannot_be_constructed_without_a_fill_time() -> None:
 # M5o H2 (R-OG): a sale that happened and has not been booked
 # --------------------------------------------------------------------------
 def _pending_booking(**overrides: object) -> dict[str, object]:
+    """A MEASURED sale (R-OG-1 (a)): the sale leg's ``settlement`` is present."""
     fields: dict[str, object] = {
         "order_id": "2002",
         "quantity": Decimal("0.02000000"),
         "quote_total": Decimal("1700.00000000"),
         "total_source": "venue",
-        "fee": Fee(amount=Decimal("1.70000000"), asset="USDT"),
-        "filled_at": BAR_TIME,
-        "fill_count": 1,
+        "settlement": SaleSettlement(
+            fee=Fee(amount=Decimal("1.70000000"), asset="USDT"),
+            filled_at=BAR_TIME,
+            fill_count=1,
+        ),
     }
     fields.update(overrides)
     return fields
@@ -918,12 +922,79 @@ def test_a_pending_booking_refuses_a_float_total() -> None:
         PendingBooking(**_pending_booking(quote_total=1700.0))  # type: ignore[arg-type]
 
 
+def _unmeasured(**overrides: object) -> PendingBooking:
+    """A sale whose own fills were not read: no settlement, and maybe no total (R-OG-1 (a))."""
+    fields = _pending_booking(settlement=None, **overrides)
+    return PendingBooking(**fields)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     "bad",
-    [{"total_source": "estimate"}, {"fill_count": 0}, {"fee": Decimal("1.7")}],
-    ids=["unknown-source", "no-fills", "bare-decimal-fee"],
+    [
+        {"total_source": "estimate"},
+        {"settlement": {"fee": Decimal("1.7"), "filled_at": BAR_TIME, "fill_count": 1}},
+        {"quote_total": None},
+    ],
+    ids=["unknown-source", "bare-decimal-fee", "total-without-source"],
 )
 def test_a_pending_booking_refuses_what_no_writer_produces(bad: dict[str, object]) -> None:
-    """A source outside the two, a booking of no fills, and a fee with no asset."""
+    """A source outside the two, a fee with no asset, and a total missing its source."""
     with pytest.raises(ValidationError):
         PendingBooking(**_pending_booking(**bad))  # type: ignore[arg-type]
+
+
+def test_a_sale_settlement_must_cover_at_least_one_fill() -> None:
+    """A measured sale with no fills is the shape no writer produces."""
+    with pytest.raises(ValidationError):
+        SaleSettlement(fee=Fee(amount=Decimal("0"), asset="USDT"), filled_at=BAR_TIME, fill_count=0)
+
+
+def test_an_unmeasured_sale_is_a_booking_with_no_settlement_and_says_so() -> None:
+    """R-OG-1 (a): the sale's venue id and quantity are known, its fills are not.
+
+    MUTATION: make `settlement` required (a sale whose fills are unreadable could not be
+    recorded and would be dropped, which is what the ruling ends); or let `fee` return a
+    default for an unmeasured sale (a fee of zero would be booked for it).
+    """
+    booking = _unmeasured()
+
+    assert booking.measured is False and booking.settlement is None
+    for read in (lambda: booking.fee, lambda: booking.filled_at, lambda: booking.fill_count):
+        with pytest.raises(ValueError, match="not measured yet"):
+            read()
+    assert booking.figures() == (Decimal("1700.00000000"), "venue")
+
+
+def test_a_sale_with_no_total_at_all_has_no_figures_to_give() -> None:
+    """The venue gave no total and the fills are unread: `figures()` refuses, never guesses."""
+    booking = PendingBooking(
+        order_id="2002", quantity=Decimal("0.02000000"), quote_total=None, total_source=None
+    )
+
+    assert booking.measured is False
+    with pytest.raises(ValueError, match="no quote total yet"):
+        booking.figures()
+
+
+def test_a_measured_sale_must_carry_the_total_it_is_booked_at() -> None:
+    """A settlement without a total is a booking that could not be credited."""
+    with pytest.raises(ValidationError, match="quote total"):
+        PendingBooking(**_pending_booking(quote_total=None, total_source=None))  # type: ignore[arg-type]
+
+
+def test_a_position_counts_the_sale_legs_failed_reads_apart_from_the_entrys() -> None:
+    """The two legs spend separate ceilings. MUTATION: share one counter."""
+    position = Position(
+        symbol="BTCUSDT",
+        side=PositionSide.LONG,
+        quantity=Decimal("0.02"),
+        entry_price=Decimal("80000"),
+        entry_bar_time=BAR_TIME,
+        protection=ProtectionState.UNKNOWN,
+    )
+
+    assert position.sale_settlement_attempts == 0
+    position.sale_settlement_attempts = 2
+    assert position.entry_settlement_attempts == 0
+    with pytest.raises(ValidationError):
+        position.sale_settlement_attempts = -1

@@ -56,6 +56,7 @@ def _position(symbol: str = "BTCUSDT") -> store.PositionRecord:
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
+        sale_settlement_attempts=0,
     )
 
 
@@ -304,6 +305,10 @@ class TestNormalising:
         payload = _payload()
         payload["schema"] = 1
         del payload["positions"]
+        # A schema-1 file predates `saved_at` and `orphan_sales` (schema 5), and one that
+        # carries them is refused as a different thing (corrupt, not "another schema").
+        payload.pop("saved_at", None)
+        payload.pop("orphan_sales", None)
         STORE.write_text(json.dumps(payload), encoding="utf-8")
         before = _sha()
 

@@ -80,6 +80,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
+        sale_settlement_attempts=0,
     )
 
 

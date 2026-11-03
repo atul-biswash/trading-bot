@@ -165,7 +165,7 @@ from trading_bot.core.interfaces import (
     MarketDataStream,
     SignalHandler,
 )
-from trading_bot.core.models import Fee, PendingBooking, Position, Signal
+from trading_bot.core.models import Fee, PendingBooking, Position, SaleSettlement, Signal
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
 from trading_bot.exchange.ids import list_client_order_id, parse_list_client_order_id
@@ -682,6 +682,7 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         settlement=position.entry_settlement.value,
         settlement_attempts=position.entry_settlement_attempts,
         pending_booking=_to_booking_record(position.pending_booking),
+        sale_settlement_attempts=position.sale_settlement_attempts,
     )
 
 
@@ -693,29 +694,43 @@ def _to_booking_record(booking: PendingBooking | None) -> store.PendingBookingRe
     """
     if booking is None:
         return None
+    settlement = booking.settlement
     return store.PendingBookingRecord(
         order_id=booking.order_id,
         quantity=booking.quantity,
         quote_total=booking.quote_total,
         total_source=booking.total_source,
-        fee_amount=booking.fee.amount,
-        fee_asset=booking.fee.asset,
-        filled_at=booking.filled_at,
-        fill_count=booking.fill_count,
+        settlement=(
+            None
+            if settlement is None
+            else store.SaleSettlementRecord(
+                fee_amount=settlement.fee.amount,
+                fee_asset=settlement.fee.asset,
+                filled_at=settlement.filled_at,
+                fill_count=settlement.fill_count,
+            )
+        ),
         order_created_at=booking.order_created_at,
     )
 
 
 def _from_booking_record(record: store.PendingBookingRecord) -> PendingBooking:
     """The inverse of :func:`_to_booking_record`: the sale's figures back, exact."""
+    settlement = record.settlement
     return PendingBooking(
         order_id=record.order_id,
         quantity=record.quantity,
         quote_total=record.quote_total,
         total_source=record.total_source,
-        fee=Fee(amount=record.fee_amount, asset=record.fee_asset),
-        filled_at=record.filled_at,
-        fill_count=record.fill_count,
+        settlement=(
+            None
+            if settlement is None
+            else SaleSettlement(
+                fee=Fee(amount=settlement.fee_amount, asset=settlement.fee_asset),
+                filled_at=settlement.filled_at,
+                fill_count=settlement.fill_count,
+            )
+        ),
         order_created_at=record.order_created_at,
     )
 
@@ -1677,6 +1692,7 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         settlement=EntrySettlementState.SETTLED.value,
         settlement_attempts=0,
         pending_booking=None,
+        sale_settlement_attempts=0,
     )
 
 

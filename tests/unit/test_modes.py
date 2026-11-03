@@ -4511,6 +4511,7 @@ def _position_record(
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
+        sale_settlement_attempts=0,
     )
 
 
@@ -4955,6 +4956,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
+        sale_settlement_attempts=0,
     )
 
 
@@ -5982,10 +5984,12 @@ def _owed_record(symbol: str = SYMBOL, *, total: str = "1337.61000000") -> store
                 quantity=_QTY,
                 quote_total=D(total),
                 total_source="fills",
-                fee_amount=D("0.00000000"),
-                fee_asset="USDT",
-                filled_at=_LIST_BAR,
-                fill_count=2,
+                settlement=store.SaleSettlementRecord(
+                    fee_amount=D("0.00000000"),
+                    fee_asset="USDT",
+                    filled_at=_LIST_BAR,
+                    fill_count=2,
+                ),
                 order_created_at=None,
             ),
         }
@@ -6064,6 +6068,47 @@ class TestTheBootRestoresASaleOwedToTheBooks:
         assert record.pending_booking == owed.pending_booking
         assert record.settlement == "pending_settlement"
         assert record.settlement_attempts == 0
+
+    async def test_an_unmeasured_sale_is_restored_unmeasured_and_survives_the_boot_save(
+        self, tmp_path: Path
+    ) -> None:
+        """R-OG-1 (a): a sale whose own fills were never read comes back as exactly that.
+
+        The record carries no settlement and no total; the boot restores it with its sale leg
+        still unmeasured, its sale attempts back at zero (the persisted 4 belonged to the
+        process that gave up), and writes it back unchanged. MUTATION: map an absent
+        settlement to a zero fee; restore the persisted sale attempts.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        owed = _owed_record().model_copy(
+            update={
+                "sale_settlement_attempts": 4,
+                "pending_booking": store.PendingBookingRecord(
+                    order_id="SELL-9",
+                    quantity=_QTY,
+                    quote_total=None,
+                    total_source=None,
+                    settlement=None,
+                    order_created_at=None,
+                ),
+            }
+        )
+        store.save(store.PersistedState(positions=(owed,)))
+        client = _ResolvingRootClient(legs=[], order_lists=[])
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            position = system.portfolio.positions[SYMBOL]
+            booking = position.pending_booking
+            assert booking is not None
+            assert booking.measured is False and booking.settlement is None
+            assert booking.quote_total is None
+            assert position.sale_settlement_attempts == 0
+
+        after = store.load()
+        assert after is not None
+        (record,) = after.positions
+        assert record.pending_booking == owed.pending_booking
+        assert record.sale_settlement_attempts == 0
 
     async def test_f8_two_owed_sales_on_both_pairs_are_both_restored(self, tmp_path: Path) -> None:
         """Both pairs owe a booking: neither is classified, both restore, and each keeps its own sale.

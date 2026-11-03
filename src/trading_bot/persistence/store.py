@@ -166,6 +166,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from trading_bot.core.exceptions import TradingBotError
 from trading_bot.core.models import Money
+from trading_bot.utils.helpers import utc_now
 
 __all__ = [
     "DEFAULT_STORE_PATH",
@@ -173,11 +174,13 @@ __all__ = [
     "SCHEMA_VERSION",
     "DayRecord",
     "LedgerRecord",
+    "OrphanSaleRecord",
     "PendingBookingRecord",
     "PendingCloseRecord",
     "PendingRecord",
     "PersistedState",
     "PositionRecord",
+    "SaleSettlementRecord",
     "StoreCorruptError",
     "load",
     "save",
@@ -215,14 +218,24 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: erase it at its next whole-file save -- losing a sale from the books. :func:`load`
 #: reads 1, 2, 3 and 4, refuses everything else, and refuses a version-1, -2 or -3 file
 #: whose position records already carry the new key.
-SCHEMA_VERSION = 4
+#:
+#: **BUMPED TO 5 AT M5o P164 (H2b), by the same rule and for the same reason.** The file
+#: gains ``saved_at`` (the time of the last write, which R-OG-1 (b)'s boot listing
+#: starts from) and ``orphan_sales`` (sales of ours that no record accounted for); a
+#: position record gains ``sale_settlement_attempts``; and a pending booking is
+#: reshaped so the sale's own fills may be unmeasured (``settlement`` nullable). A
+#: version-4 build would load a file carrying any of them, ignore them, and erase them
+#: at its next whole-file save -- losing a sale from the books. :func:`load` reads 1 to
+#: 5, refuses everything else, maps a version-4 booking into the new shape, and refuses
+#: a version 1 to 4 file already carrying a version-5 key.
+SCHEMA_VERSION = 5
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -301,8 +314,22 @@ class PendingCloseRecord(_Frozen):
     quantity: Money
 
 
+class SaleSettlementRecord(_Frozen):
+    """What reading a sale's own fills established, as it survives a restart. R-OG-1 (a).
+
+    The fee keeps its asset beside its amount (flat, not a nested
+    :class:`~trading_bot.core.models.Fee`, because ``persistence/`` holds its own shapes
+    and the root maps between them), the fill time, and how many fills there were.
+    """
+
+    fee_amount: Money
+    fee_asset: str
+    filled_at: datetime
+    fill_count: int = Field(ge=1)
+
+
 class PendingBookingRecord(_Frozen):
-    """One SALE that happened and has not been booked, as it survives a restart. R-OG.
+    """One SALE that happened and has not been booked, as it survives a restart. R-OG, R-OG-1.
 
     **THE SALE'S OWN FIGURES, which are venue-reported, and the inclusion test above
     admits them for the reason it was widened for the settlement state.** The test
@@ -310,22 +337,41 @@ class PendingBookingRecord(_Frozen):
     re-fetched cheaply and must not be forgotten: it is the only record of what the
     account received for a position whose cost basis is not yet known, and a restart
     that lost it would drop a sale from the books. Every amount is exact (a ``Money``
-    string, never a number) and the fee keeps its asset beside it.
+    string, never a number).
 
-    Flat, not a nested :class:`~trading_bot.core.models.Fee`, because ``persistence/``
-    holds its own shapes and the root maps between them. ``order_created_at`` is
-    ``None`` when the sell order's read did not carry one.
+    **From schema 5 the sale's OWN FILLS may be unmeasured** (R-OG-1 (a)): ``settlement``
+    is ``None`` until they are read, and ``quote_total`` and ``total_source`` are the
+    venue's total when it gave one and ``None`` otherwise. They are all required KEYS with
+    nullable values, so a truncated record raises rather than reading as measured.
+    ``order_created_at`` is ``None`` when the sell order's read did not carry one.
     """
 
     order_id: str
     quantity: Money
-    quote_total: Money
-    total_source: Literal["venue", "fills"]
-    fee_amount: Money
-    fee_asset: str
-    filled_at: datetime
-    fill_count: int = Field(ge=1)
+    quote_total: Money | None
+    total_source: Literal["venue", "fills"] | None
+    settlement: SaleSettlementRecord | None
     order_created_at: datetime | None
+
+
+class OrphanSaleRecord(_Frozen):
+    """A filled SELL of ours that no record accounted for, kept for the operator. R-OG-1 (b).
+
+    Written by the boot's listing of the account's recent orders, and by a close record
+    found with no position beside it. It carries what the venue's order said so the
+    operator can enter the trade by hand: the symbol, the sale's venue order id and our
+    client id, the executed quantity, the venue's quote total when it gave one, and the
+    order's time. ``recorded_at`` is when this bot noticed. It is HELD: it blocks
+    nothing, is reported once, and is removed only by ``scripts/release_position.py``.
+    """
+
+    symbol: str
+    order_id: str
+    client_order_id: str
+    quantity: Money
+    quote_total: Money | None
+    order_time: datetime
+    recorded_at: datetime
 
 
 class PositionRecord(_Frozen):
@@ -389,6 +435,11 @@ class PositionRecord(_Frozen):
     #: truncated record raises rather than reading as "no sale owed". Version-1 to -3
     #: files carry no such key, and :func:`_load_positions` supplies ``None`` for them.
     pending_booking: PendingBookingRecord | None
+    #: **ANNOTATED AT M5o P164 (H2b, R-OG-1 (a)): THE SALE LEG'S FAILED READS**, counted apart
+    #: from the entry leg's. Process bookkeeping, like ``settlement_attempts``; a required key,
+    #: so a truncated record raises. Files of version 1 to 4 carry none, and
+    #: :func:`_load_positions` supplies ``0``.
+    sale_settlement_attempts: int = Field(ge=0)
 
 
 class LedgerRecord(_Frozen):
@@ -540,6 +591,13 @@ class PersistedState(_Frozen):
     #: code did not compute would be indistinguishable afterwards from one it
     #: did.
     lifetime_realised: Money | None = None
+    #: **WHEN THIS FILE WAS LAST WRITTEN (M5o P164, R-OG-1 (b)), stamped by** :func:`save`
+    #: **and never by a caller.** The boot lists the account's recent orders from here, so a
+    #: sale after this instant that no record accounts for is an orphan. ``None`` is a file
+    #: written before schema 5: the boot has no window to read and skips the listing once.
+    saved_at: datetime | None = None
+    #: Sales of ours that no record accounted for, held for the operator (R-OG-1 (b)).
+    orphan_sales: tuple[OrphanSaleRecord, ...] = ()
 
     @model_validator(mode="after")
     def _reject_duplicate_symbols(self) -> PersistedState:
@@ -698,6 +756,7 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "settlement": record.settlement,
         "settlement_attempts": record.settlement_attempts,
         "pending_booking": _dump_pending_booking(record.pending_booking),
+        "sale_settlement_attempts": record.sale_settlement_attempts,
     }
 
 
@@ -705,18 +764,38 @@ def _dump_pending_booking(booking: PendingBookingRecord | None) -> dict[str, Any
     """One pending booking, field by named field, money as exact strings."""
     if booking is None:
         return None
+    settlement = booking.settlement
     return {
         "order_id": booking.order_id,
         "quantity": _dump_money(booking.quantity),
-        "quote_total": _dump_money(booking.quote_total),
+        "quote_total": _dump_optional_money(booking.quote_total),
         "total_source": booking.total_source,
-        "fee_amount": _dump_money(booking.fee_amount),
-        "fee_asset": booking.fee_asset,
-        "filled_at": booking.filled_at.isoformat(),
-        "fill_count": booking.fill_count,
+        "settlement": (
+            None
+            if settlement is None
+            else {
+                "fee_amount": _dump_money(settlement.fee_amount),
+                "fee_asset": settlement.fee_asset,
+                "filled_at": settlement.filled_at.isoformat(),
+                "fill_count": settlement.fill_count,
+            }
+        ),
         "order_created_at": (
             None if booking.order_created_at is None else booking.order_created_at.isoformat()
         ),
+    }
+
+
+def _dump_orphan(record: OrphanSaleRecord) -> dict[str, Any]:
+    """One orphan sale, field by named field, money as exact strings."""
+    return {
+        "symbol": record.symbol,
+        "order_id": record.order_id,
+        "client_order_id": record.client_order_id,
+        "quantity": _dump_money(record.quantity),
+        "quote_total": _dump_optional_money(record.quote_total),
+        "order_time": record.order_time.isoformat(),
+        "recorded_at": record.recorded_at.isoformat(),
     }
 
 
@@ -724,6 +803,33 @@ def _dump_pending_booking(booking: PendingBookingRecord | None) -> dict[str, Any
 _SCHEMA_3_POSITION_KEYS = ("settlement", "settlement_attempts")
 #: The key schema 4 added to a position record.
 _SCHEMA_4_POSITION_KEYS = ("pending_booking",)
+#: The key schema 5 added to a position record.
+_SCHEMA_5_POSITION_KEYS = ("sale_settlement_attempts",)
+#: The top-level keys schema 5 added to the file.
+_SCHEMA_5_FILE_KEYS = ("saved_at", "orphan_sales")
+#: The flat figures a version-4 booking carried and a version-5 booking nests.
+_SCHEMA_4_BOOKING_FIGURES = ("fee_amount", "fee_asset", "filled_at", "fill_count")
+
+
+def _upgrade_booking(version: object, booking: Any) -> Any:
+    """A version-4 booking in the version-5 shape; any other version's, unchanged.
+
+    Version 4 wrote the sale's figures flat and always measured; version 5 nests them under
+    ``settlement``, which may be ``None``. A version-4 booking that already carries
+    ``settlement`` is a shape no build writes, and is refused rather than read past.
+    """
+    if version != 4 or booking is None:
+        return booking
+    if "settlement" in booking:
+        raise ValueError(
+            "a schema-4 file carries a pending booking with 'settlement'; that key arrived "
+            "at schema 5, so no build writes that shape"
+        )
+    # `.get`, so a figure that is missing reaches the model as `None` and is refused there
+    # as corrupt, rather than raising a `KeyError` that `load` does not convert.
+    nested = {key: booking.get(key) for key in _SCHEMA_4_BOOKING_FIGURES}
+    kept = {key: value for key, value in booking.items() if key not in nested}
+    return {**kept, "settlement": nested}
 
 
 def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord, ...]:
@@ -771,6 +877,25 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             carried_entries.append({**entry, "pending_booking": None})
         entries = carried_entries
+    if version in (1, 2, 3, 4):
+        # M5o H2b (the rule once more): the key arrived at schema 5, and a version-4
+        # booking is nested into the version-5 shape.
+        upgraded_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_5_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 5, so no build writes that shape"
+                )
+            upgraded_entries.append(
+                {
+                    **entry,
+                    "pending_booking": _upgrade_booking(version, entry.get("pending_booking")),
+                    "sale_settlement_attempts": 0,
+                }
+            )
+        entries = upgraded_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 
@@ -820,6 +945,8 @@ def _serialise(state: PersistedState) -> str:
         "ledger": _dump_ledger(state.ledger),
         "daily_history": _dump_history(state.daily_history),
         "lifetime_realised": _dump_optional_money(state.lifetime_realised),
+        "saved_at": None if state.saved_at is None else state.saved_at.isoformat(),
+        "orphan_sales": [_dump_orphan(record) for record in state.orphan_sales],
     }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
@@ -857,8 +984,21 @@ def load(path: Path = DEFAULT_STORE_PATH) -> PersistedState | None:
         )
 
     try:
+        if version in (1, 2, 3, 4):
+            # The keys that arrived at schema 5 are a shape no older build writes; reading
+            # the file as the older version would read past them (here, a held orphan sale).
+            carried_file_keys = [key for key in _SCHEMA_5_FILE_KEYS if key in payload]
+            if carried_file_keys:
+                raise ValueError(
+                    f"a schema-{version} file carries {carried_file_keys}; those keys arrived "
+                    "at schema 5, so no build writes that shape"
+                )
         return PersistedState(
             schema_version=SCHEMA_VERSION,
+            saved_at=payload.get("saved_at"),
+            orphan_sales=tuple(
+                OrphanSaleRecord(**entry) for entry in payload.get("orphan_sales", [])
+            ),
             pending=tuple(_load_pending(entry) for entry in payload.get("pending", [])),
             # `.get` with a default, so a version-1 file -- which predates the
             # key -- loads with no positions; `_load_positions` refuses one that
@@ -893,7 +1033,9 @@ def save(state: PersistedState, path: Path = DEFAULT_STORE_PATH) -> None:
 
     :raises OSError: the directory cannot be created or written.
     """
-    payload = _serialise(state)  # fallible, and first
+    # Stamped HERE and by no caller: a time handed in could be stale or invented, and the
+    # boot's listing of recent orders starts from the instant this write was made.
+    payload = _serialise(state.model_copy(update={"saved_at": utc_now()}))  # fallible, and first
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + _TEMP_SUFFIX)
     try:

@@ -58,6 +58,7 @@ from trading_bot.core.models import (
     Money,
     PendingBooking,
     Position,
+    SaleSettlement,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -708,9 +709,17 @@ class Portfolio(BaseModel):
         booking = position.pending_booking
         if booking is None:
             raise ValueError(f"{symbol} carries no pending booking; nothing was written")
+        if not booking.measured:
+            # R-OG-1 (a): the trade is booked only when BOTH legs are measured. The sale's
+            # own fills have not been read, so there is no fee and nothing to credit.
+            raise ValueError(
+                f"{symbol}'s sale {booking.order_id} is not measured yet (its fills were not "
+                "read); nothing was written"
+            )
+        quote_total, _source = booking.figures()
         if not position.pending_booking_in_balance:
             return self.close_position(
-                symbol, exit_quote_total=booking.quote_total, now=now, fee=booking.fee
+                symbol, exit_quote_total=quote_total, now=now, fee=booking.fee
             )
         # A position RESTORED at boot with its sale owed: ``free_quote`` was seeded from
         # the venue after the sale, so the proceeds are in it. Crediting them again would
@@ -724,10 +733,69 @@ class Portfolio(BaseModel):
                 f"{booking.fee.amount} {booking.fee.asset}, and there is no converter"
             )
         _require_aware("now", now)
-        pnl = self._realised_from_total(position, booking.quote_total) - booking.fee.amount
+        pnl = self._realised_from_total(position, quote_total) - booking.fee.amount
         self.record_realised_pnl(pnl, now=now)
         del self.positions[symbol]
         return pnl
+
+    def complete_sale_settlement(self, symbol: str, settlement: ExitSettlement) -> None:
+        """Give a recorded sale its measurement: the fee, the fill time, and a total if it had none. R-OG-1.
+
+        **The one writer of the sale leg** (``settlement is None`` to a
+        :class:`~trading_bot.core.models.SaleSettlement`), the counterpart of
+        :meth:`complete_entry_settlement` for the entry leg. The booking's quote total is the
+        VENUE's when it gave one and is kept (the fills' sum is only compared with it by the
+        caller, which warns when they differ); when the venue gave none, the sum of the
+        sale's own fills becomes the total and ``"fills"`` its source.
+
+        **Refused before anything is written**, for a symbol not held
+        (:class:`PositionNotHeldError`), a position with no pending booking, a sale already
+        measured, a settlement of another order, and a settlement whose quantity is not the
+        booking's: a fill of a different size than the sale recorded is the anomaly this
+        ledger must not paper over. The write is one assignment, so nothing is half applied.
+
+        :raises PositionNotHeldError: ``symbol`` is not held.
+        :raises ValueError: no booking, already measured, another order, or another quantity.
+        """
+        position = self.positions.get(symbol)
+        if position is None:
+            raise PositionNotHeldError(
+                f"complete_sale_settlement was asked about {symbol}, which this portfolio "
+                "does not hold; nothing was written"
+            )
+        booking = position.pending_booking
+        if booking is None:
+            raise ValueError(f"{symbol} carries no pending booking; nothing was written")
+        if booking.measured:
+            raise ValueError(
+                f"{symbol}'s sale {booking.order_id} is already measured; nothing was written"
+            )
+        if settlement.order_id != booking.order_id:
+            raise ValueError(
+                f"{symbol}'s booking is for sale {booking.order_id}, not {settlement.order_id}; "
+                "nothing was written"
+            )
+        if settlement.quantity != booking.quantity:
+            raise ValueError(
+                f"{symbol}'s sale settled for {settlement.quantity} against a booking of "
+                f"{booking.quantity}; nothing was written"
+            )
+        if booking.quote_total is not None:
+            total, source = booking.quote_total, booking.total_source
+        else:
+            total, source = settlement.quote_quantity, "fills"
+        position.pending_booking = PendingBooking(
+            order_id=booking.order_id,
+            quantity=booking.quantity,
+            quote_total=total,
+            total_source=source,
+            settlement=SaleSettlement(
+                fee=settlement.fee,
+                filled_at=settlement.filled_at,
+                fill_count=settlement.fill_count,
+            ),
+            order_created_at=booking.order_created_at,
+        )
 
     def close_position(
         self,

@@ -736,37 +736,93 @@ class HeldExit(_Frozen):
     fees: tuple[Fee, ...] = Field(min_length=1)
 
 
-class PendingBooking(_Frozen):
-    """A SALE that happened and has not been booked, because its cost basis was unknown. R-OG.
+class SaleSettlement(_Frozen):
+    """What reading a sale's own fills established: the fee, the fill time and the fill count. R-OG-1.
 
-    **THE SALE'S OWN FIGURES, EXACT AND IN ONE VALUE.** When a close finds a position
-    with no cost basis and the entry's fills cannot be read, the sale still goes
-    (an exit is never blocked by missing bookkeeping) and what the venue reported about
-    it is carried here until the basis exists: its order id, the quantity, the quote
-    total the ledger will credit, the fee, and the fill time. Nothing is a quotient and
-    nothing is a bare ``Decimal``: the fee is a :class:`Fee`, amount with asset, and
-    the total is the venue's own or the SUM of the order's own fills.
-
-    **``total_source`` SAYS WHICH OF THE TWO ``quote_total`` IS**, exactly as the
-    booking line does: ``"venue"`` is ``cummulativeQuoteQty``, ``"fills"`` is the sum
-    of the fills' ``quote_quantity``, supplied only when the venue gave none.
-
-    ``Portfolio.complete_pending_booking`` books it through ``close_position`` once the
-    position's entry settles; until then the position stays in the portfolio, counted,
-    with ``UNKNOWN`` protection, so entries are refused while a booking is owed.
-    **PERSISTED** (schema 4), because a restart must not forget that a sale is unbooked.
+    **PRESENT ONLY ONCE THE SALE LEG IS MEASURED.** The fee is a :class:`Fee`, amount with
+    asset, never a bare ``Decimal``; the quote total is NOT here, because it is the
+    venue's own when the venue gave one and is carried on the booking beside its source.
     """
 
-    order_id: str
-    quantity: Money
-    quote_total: Money
-    total_source: Literal["venue", "fills"]
     fee: Fee
     filled_at: datetime
     fill_count: int = Field(ge=1)
+
+
+class PendingBooking(_Frozen):
+    """A SALE that happened and has not been booked, because a leg of it is not measured. R-OG, R-OG-1.
+
+    **A BOOKING HAS TWO LEGS AND IS BOOKED ONLY WHEN BOTH ARE MEASURED.** The ENTRY leg is
+    the position's cost basis, whose state lives where H1 put it, on
+    ``Position.entry_settlement``, and whose order is addressed by its derivable client id
+    (Q-C section 6) and so is not stored here. The SALE leg is this record's ``settlement``:
+    ``None`` while the sale's own fills have not been read, a :class:`SaleSettlement` once
+    they have. The sale's venue order id and executed quantity are known from the moment the
+    sell answered, which is why a sale whose fills are unreadable can still be recorded
+    (R-OG-1 (a)) instead of dropped.
+
+    **``quote_total`` AND ``total_source`` ARE BOTH PRESENT OR BOTH ABSENT**, and say what the
+    ledger will credit and whose figure it is, exactly as the booking line does: ``"venue"``
+    is the order's ``cummulativeQuoteQty``, ``"fills"`` is the sum of its fills'
+    ``quote_quantity``, taken only when the venue gave none. A measured settlement always has
+    a total. Nothing is a quotient and nothing is a bare ``Decimal``.
+
+    ``Portfolio.complete_sale_settlement`` is the one writer of the sale leg and
+    ``Portfolio.complete_pending_booking`` books through ``close_position`` once both legs
+    are measured; until then the position stays in the portfolio, counted, with ``UNKNOWN``
+    protection, so entries are refused while a booking is owed. **PERSISTED** (schema 5), because
+    a restart must not forget that a sale is unbooked.
+    """
+
+    #: The SALE's venue order id.
+    order_id: str
+    quantity: Money
+    quote_total: Money | None = None
+    total_source: Literal["venue", "fills"] | None = None
+    #: The sale leg's measurement, or ``None`` while its fills have not been read.
+    settlement: SaleSettlement | None = None
     #: The sell order's creation time, or ``None`` when the order read did not carry
     #: one. Carried for the booking line, not for the arithmetic.
     order_created_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def _check_legs(self) -> PendingBooking:
+        if (self.quote_total is None) != (self.total_source is None):
+            raise ValueError("a booking carries a quote total and its source together, or neither")
+        if self.settlement is not None and self.quote_total is None:
+            raise ValueError("a measured sale carries the quote total it will be booked at")
+        return self
+
+    @property
+    def measured(self) -> bool:
+        """Whether the SALE leg is measured (its fills were read)."""
+        return self.settlement is not None
+
+    @property
+    def fee(self) -> Fee:
+        """The sale's fee. **Raises** while the sale leg is not measured."""
+        return self._measured().fee
+
+    @property
+    def filled_at(self) -> datetime:
+        """The sale's fill time. **Raises** while the sale leg is not measured."""
+        return self._measured().filled_at
+
+    @property
+    def fill_count(self) -> int:
+        """How many fills the sale had. **Raises** while the sale leg is not measured."""
+        return self._measured().fill_count
+
+    def figures(self) -> tuple[Decimal, Literal["venue", "fills"]]:
+        """The quote total and its source. **Raises** while neither is known."""
+        if self.quote_total is None or self.total_source is None:
+            raise ValueError(f"the sale {self.order_id} has no quote total yet")
+        return self.quote_total, self.total_source
+
+    def _measured(self) -> SaleSettlement:
+        if self.settlement is None:
+            raise ValueError(f"the sale {self.order_id} is not measured yet")
+        return self.settlement
 
 
 class Position(BaseModel):
@@ -990,6 +1046,11 @@ class Position(BaseModel):
     #: ONLY**, set by the boot and derived from "this record was restored", so it is
     #: never persisted and cannot go stale on disk.
     pending_booking_in_balance: bool = False
+    #: **R-OG-1 (a): HOW MANY READS OF THE SALE'S OWN FILLS HAVE FAILED** since the sale was
+    #: recorded, the sale leg's counterpart of :attr:`entry_settlement_attempts`. The two legs
+    #: are counted apart so one leg's failures never spend the other's ceiling. **PERSISTED**
+    #: (schema 5), and restarted at zero by the boot, which is the operator's retry.
+    sale_settlement_attempts: int = Field(default=0, ge=0)
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None

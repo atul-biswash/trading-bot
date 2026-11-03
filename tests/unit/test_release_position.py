@@ -296,9 +296,15 @@ class TestTheRelease:
                 "positions": [e for e in payload["positions"] if e["symbol"] != SYMBOL],
                 "pending": [e for e in payload["pending"] if e["symbol"] != SYMBOL],
             }
+            # **OVERTURNED BY R-OG-1 (b), M5o P164, quoted.** Old: nothing here removed a
+            # key. `store.save` stamps `saved_at` on every write, so the release moves it
+            # and nothing else; it is compared apart, below, and left out of the byte
+            # comparison of everything else.
+            others.pop("saved_at", None)
             return json.dumps(others, sort_keys=True)
 
-        assert kept(before) == json.dumps(after, sort_keys=True)
+        assert kept(before) == kept(after)
+        assert after["saved_at"] is not None
         assert after["ledger"] == before["ledger"]
         assert after["lifetime_realised"] == before["lifetime_realised"]
 

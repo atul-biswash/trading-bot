@@ -101,7 +101,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from trading_bot.config.models import AppConfig
     from trading_bot.core.interfaces import ExchangeClient
-    from trading_bot.core.models import Candle, ExitSettlement, Position
+    from trading_bot.core.models import Candle, ExitSettlement, PendingBooking, Position
     from trading_bot.core.portfolio import Ledger, Portfolio
     from trading_bot.execution.bookability import TotalSource
     from trading_bot.execution.reconciliation import ExitFill, ProtectionAssessment
@@ -215,6 +215,22 @@ _BOOK_REFUSAL_CONSEQUENCE: Final[dict[BookabilityOutcome, str]] = {
 _PHASE_PASS = "reconciliation_pass"
 _PHASE_RESOLUTION = "leg_resolution"
 _PHASE_BOOKING = "exit_booking"
+
+
+def _owed_total_fields(booking: PendingBooking) -> dict[str, Decimal | str]:
+    """The total a pending sale is owed, under ``owed_*`` keys, or nothing while it is unknown.
+
+    ``owed_quote_total`` and its source are what a line that only DESCRIBES an owed sale
+    says; ``quote_total`` with ``quote_total_source`` is reserved for the figure
+    ``close_position`` was handed (the booking-line census holds it to the emitters). An
+    UNMEASURED sale whose venue gave no total has none yet, and then both are OMITTED.
+    """
+    if booking.quote_total is None or booking.total_source is None:
+        return {}
+    return {
+        "owed_quote_total": booking.quote_total,
+        "owed_quote_total_source": booking.total_source,
+    }
 
 
 def _unresolved_legs(results: Sequence[tuple[Position, ProtectionAssessment]]) -> int:
@@ -691,8 +707,7 @@ class ReconciliationDriver:
                         "failed_attempts": position.entry_settlement_attempts,
                         "limit": ENTRY_SETTLEMENT_ATTEMPT_LIMIT,
                         "failure": failure,
-                        "owed_quote_total": booking.quote_total,
-                        "owed_quote_total_source": booking.total_source,
+                        **_owed_total_fields(booking),
                         **pending_booking_fields(booking),
                         "resolution": (
                             "THE BASE IS ALREADY SOLD: DO NOT SELL IT BY HAND. The sale is "
@@ -741,6 +756,7 @@ class ReconciliationDriver:
             return
         entry_quote_total = position.entry_quote_total
         try:
+            quote_total, total_source = booking.figures()
             realised = self._portfolio.complete_pending_booking(position.symbol, now=now)
         except Exception as exc:
             _log.critical(
@@ -749,7 +765,7 @@ class ReconciliationDriver:
                 extra={
                     "event": _EVENT_PENDING_BOOK_FAILED,
                     "symbol": position.symbol,
-                    **quote_total_fields(booking.quote_total, booking.total_source),
+                    **_owed_total_fields(booking),
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                 },
@@ -761,7 +777,7 @@ class ReconciliationDriver:
             extra={
                 "event": _EVENT_CLOSE_BOOKED,
                 "symbol": position.symbol,
-                **quote_total_fields(booking.quote_total, booking.total_source),
+                **quote_total_fields(quote_total, total_source),
                 **entry_total_fields(entry_quote_total),
                 "realised": realised,
                 **pending_booking_fields(booking),

@@ -34,7 +34,15 @@ from trading_bot.core.enums import (
     ProtectionState,
 )
 from trading_bot.core.exceptions import ExchangeConnectionError, OrderNotFoundError
-from trading_bot.core.models import Candle, Fee, Order, PendingBooking, Position, Trade
+from trading_bot.core.models import (
+    Candle,
+    Fee,
+    Order,
+    PendingBooking,
+    Position,
+    SaleSettlement,
+    Trade,
+)
 from trading_bot.core.portfolio import Ledger, Portfolio
 from trading_bot.exchange.ids import OrderListLeg, client_order_id
 from trading_bot.execution import reconciliation_driver as driver_module
@@ -2591,9 +2599,9 @@ def _owed_position(symbol: str = "BTCUSDT", *, attempts: int = 0) -> Position:
         quantity=QTY,
         quote_total=OWED_TOTAL,
         total_source="venue",
-        fee=Fee(amount=Decimal("0.00000000"), asset="USDT"),
-        filled_at=NOW,
-        fill_count=1,
+        settlement=SaleSettlement(
+            fee=Fee(amount=Decimal("0.00000000"), asset="USDT"), filled_at=NOW, fill_count=1
+        ),
     )
     return position
 

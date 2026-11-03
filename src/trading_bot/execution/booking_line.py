@@ -173,11 +173,15 @@ def pending_booking_fields(booking: PendingBooking) -> dict[str, Decimal | str |
     fields: dict[str, Decimal | str | int] = {
         "order_id": booking.order_id,
         "quantity": booking.quantity,
-        "fee": booking.fee.amount,
-        "fee_asset": booking.fee.asset,
-        "fills": booking.fill_count,
-        "filled_at": booking.filled_at.isoformat(),
     }
+    # **From R-OG-1 (a) the sale leg may be UNMEASURED**, and then there is no fee, fill count
+    # or fill time to write: those keys are OMITTED, never null, as the schema rule has it.
+    settlement = booking.settlement
+    if settlement is not None:
+        fields["fee"] = settlement.fee.amount
+        fields["fee_asset"] = settlement.fee.asset
+        fields["fills"] = settlement.fill_count
+        fields["filled_at"] = settlement.filled_at.isoformat()
     if booking.order_created_at is not None:
         fields["order_created_at"] = booking.order_created_at.isoformat()
     return fields
