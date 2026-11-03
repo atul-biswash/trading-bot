@@ -268,3 +268,16 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 3. **The M5o-097 condition is read as an invariant on the code and a test to pin it.** `Position.pending_booking_in_balance` is memory only, is written by `_owed_position` at boot and by nothing else, and is not in `PositionRecord`; so it is already re-derived at every boot from the persisted record, and the P164 fixture "two restarts in a row" is what pins it.
 4. **R-OG-1 (b)'s "since the last persisted time" names a timestamp this store may not hold.** If `data/state.json` carries no save time, the boot's listing window has no lower bound to read, and which bound to use (a persisted time added by a schema bump, or a fixed look-back) is for step 2 to measure and for the owner to rule, not for this section to decide.
 5. **R-OG-1 (c) changes nothing in the code**: a partly filled sale keeps going to `_go_naked` with `close_partial_fill`, marked for H5.
+
+> **ANNOTATED AT P164 (C5), under R-OG-1 and the instruction to annotate every document that describes the terminal uses:
+> FOUR SENTENCES OF THIS CHARTER ARE NO LONGER TRUE OF THE TREE.** By content: the section 2 row *"A failed entry read leaves a
+> position with no cost basis, which the close drops unbooked (`close_sold_unbooked`)"* (false since P163, and not annotated
+> then); the section 13 bullet's *"The three branches R-OG's mechanism cannot serve are `M5o-105`"*; reading 2 above, whose
+> three branches are now served; and reading 5's *"a partly filled sale keeps going to `_go_naked` with `close_partial_fill`"*,
+> which is false of Site B (`_resolve_close`) and was never true of it: a PARTIAL fill resolved a bar later DROPS the position
+> though base remains (`M5o-116`, pinned by `test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan`). **What is built
+> at C4 and C5:** the five-bar `settlement_timeout` drop records the sale as a `PendingBooking` whose own fills are unmeasured,
+> which the driver reads by the sale's own order id (ceiling 8, one `CRITICAL` naming the leg); fact A (no position held) and
+> the unreachable guards record an orphan sale, with the `filled_and_orphaned` resolution line, and the composition root
+> carries it in `data/state.json` across every save. **What survives:** the boot's own listing of recent orders is C6's, and
+> the PARTIAL fill is H5's under R-OG-1 (c).

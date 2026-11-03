@@ -1642,6 +1642,24 @@ data.
   > commit, C54, because C47 made the line false and the owner ruled the text
   > afterwards (`M5l-219`).
 
+  > **ANNOTATED AT M5o P164 (C5), under the project owner's R-OG-1 and the P164
+  > instruction to annotate every document that describes the drop: THE
+  > HEADING'S *"THEN DROPPED UNBOOKED AT `CRITICAL`"* AND THE SENTENCE *"at the
+  > bound the record is dropped as `close_record_resolved`, outcome
+  > `settlement_timeout`, and an operator enters the trade by hand"* ARE NO
+  > LONGER TRUE.** R-OG-1: *"Every branch that today ends in close_sold_unbooked
+  > ends instead in a persisted record."* At the bound, with a position held,
+  > the sale is RECORDED on it as a `PendingBooking` whose own fills are
+  > unmeasured (`close_booking_pending`, a WARNING), the close record is
+  > released, and the reconciliation driver reads the sale by its own order id
+  > until it settles or a ceiling of 8 attempts raises one `CRITICAL` naming the
+  > leg; the booking happens only when both legs are measured. With no position
+  > the sale is recorded as an ORPHAN SALE (`close_record_resolved`, outcome
+  > `filled_and_orphaned`) and held for the operator. **What survives:** N = 5,
+  > Variant L, the retention itself and the stalled-feed limit; and a PARTIAL
+  > fill, which is U10's shape and keeps its current handling (the position is
+  > dropped though base remains) until H5 (R-OG-1 (c)).
+
 - **AN EXIT THE LEDGER CANNOT BOOK IS HELD -- FETCHED ONCE, ONE `CRITICAL`, AND
   NEVER RETRIED -- by the project owner's ruling R2 at M5k.** The ruling,
   verbatim from the commit whose subject begins `feat(execution): hold an exit
@@ -1753,6 +1771,16 @@ data.
   > R-OG's mechanism needs both the sale's fills and a position to hold them
   > (`M5o-105`). The pre-sale entry read, the booking and its ceiling are in
   > `docs/M5O_CHARTER_DRAFT.md` section 13 and `docs/RUN_LEDGER.md`.
+
+  > **ANNOTATED AT M5o P164 (C5), under R-OG-1: THE "What survives" CLAUSE ABOVE IS
+  > NO LONGER TRUE OF TWO OF ITS THREE LIMBS.** *"the five-bar bound and its
+  > `settlement_timeout` drop still apply to a settlement that cannot be READ"* is
+  > false: the bound now records the sale as a pending booking whose own fills are
+  > unmeasured, and no drop remains. *"fact A (no position held) still releases"* is
+  > false: with no position the sale is recorded as an orphan sale and held. **What
+  > survives:** *"a diverged or PARTIAL exit still spends none"*, which is the third
+  > limb, and the pre-sale entry read, the booking and its ceiling. The P164
+  > annotation under the five-bar bullet above carries the full account.
 
 **Dependencies**
 - **`python-binance`**, not the official Binance connector — built-in Testnet

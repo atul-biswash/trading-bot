@@ -3511,6 +3511,17 @@ The owner's text, as given: *"close_sold_unbooked after a venue Internal error o
 > this file** (the two scope-table rows, the P152 capture table, the `_go_naked_retaining` family note and the event
 > census further down) describe the tree as it was and are left standing by this annotation.
 
+> **ANNOTATED AT M5o P164 (C5), under R-OG-1: THE "What survives, and is the owner's to rule (`M5o-105`)" SENTENCE ABOVE IS
+> NO LONGER TRUE OF TWO OF ITS THREE LIMBS.** The owner ruled R-OG-1 at P164. *"a settlement that cannot be READ for five of
+> the symbol's bars is still dropped as `settlement_timeout`"* is false: at the bound the sale is RECORDED as a
+> `PendingBooking` with its own fills unmeasured (`close_booking_pending`), and the driver reads the sale by its order id
+> until it settles or the eighth failed read raises one `CRITICAL`, `close_booking_abandoned` with `leg=sale`, and holds the
+> record. *"fact A (no position held after a restart) still releases"* is false: it records an ORPHAN SALE, outcome
+> `filled_and_orphaned`, carried in `data/state.json` and held for the operator. **What survives:** *"a PARTIAL fill still
+> goes naked"*, with a correction: at Site B (`_resolve_close`) a partial fill DROPS the position though base remains and
+> never reaches `_go_naked` (`M5o-116`), pinned for H5 (R-OG-1 (c)). The boot's own listing of recent orders for sales no
+> record accounts for is C6's.
+
 ### U8. The harness: refuse, or report? — `M5i-096`
 
 `scripts/mutation_survey.py` prints `target is tracked and clean` or `target has

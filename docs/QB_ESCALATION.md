@@ -219,6 +219,18 @@ Three categories, not two. The distinction is **what can clear it**.
 > raise ran as a failed read and ended as `settlement_timeout` (`M5l-240`).
 > **What survives:** the five sites and their categories.
 
+> **ANNOTATED AT M5o P164 (C5), under R-OG-1: THE `close_record_resolved`, OUTCOME `settlement_timeout` ROW ABOVE IS NO
+> LONGER AN EMITTER, AND TWO NEW ONES REPLACE IT.** The row's condition (a close whose sell filled and whose settlement
+> could not be read within `_SETTLEMENT_RETRY_BARS` of the symbol's own candles) no longer ends in a `CRITICAL` drop:
+> with a position held the sale is RECORDED unmeasured (`close_booking_pending`, a `WARNING`) and the driver reads it by its
+> order id. The new emitters, found by content: `close_booking_abandoned` with `leg=sale` (`reconciliation_driver.py`,
+> `_count_sale_failure`), at the eighth failed read of the sale's own fills, and `close_record_resolved` with outcome
+> `filled_and_orphaned` (`executor.py`, `_hold_orphan_sale`), a filled sell with no position to book it against. Both are
+> **Terminal** and the log line alone, with no halt flag (`M5k-006`): the first is the promotion, after eight observations,
+> of a condition that was resolvable by observation until then, and the record is HELD, never deleted; the second is a
+> sale already at the venue that only an operator can enter. Neither is one of the five sites. **What survives:** the five
+> sites and their categories, and the *"A restart..."* sentences above for holds that are not these.
+
 **Self-clearing (4).** The refusal frees the budget the reconciler needs, so the
 condition resolves on its own. Escalate at a *distinct* marker and promote to
 terminal only if it fails to clear within N reconciliation cycles. Escalating a

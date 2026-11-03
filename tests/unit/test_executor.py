@@ -50,6 +50,7 @@ from trading_bot.core.models import (
     Order,
     OrderList,
     OrderRequest,
+    OrphanSale,
     OtocoOrderListRequest,
     OtoOrderListRequest,
     Position,
@@ -532,6 +533,7 @@ def build(
     portfolio: Portfolio | None = None,
     persist: Any = None,
     sleep: Any = _no_sleep,
+    record_orphan: Any = None,
 ) -> tuple[OrderExecutor, FakeClient, Portfolio]:
     resolved_client = client if client is not None else FakeClient()
     resolved_portfolio = portfolio if portfolio is not None else Portfolio(free_quote=D("10000"))
@@ -542,6 +544,7 @@ def build(
         settlement_bounds=SETTLEMENT_BOUNDS,
         persist_pending=persist,
         sleep=sleep,
+        record_orphan=record_orphan,
     )
     return executor, resolved_client, resolved_portfolio
 
@@ -3884,7 +3887,11 @@ class TestTheBookingVerdictDecidesTheLabel:
         assert never_ran.ledger is None and ran_and_failed.ledger is None
         # THE LABEL CAN.
         assert v2_outcome != v5_outcome
-        assert v2_outcome == "filled_and_released"
+        # **OVERTURNED BY R-OG-1 (b) (M5o P164):** the old assertion was
+        # `v2_outcome == "filled_and_released"`. A filled sell with no position is now
+        # RECORDED as an orphan sale, so the label is `filled_and_orphaned`. The subject
+        # is unchanged: V2 and V5 are told apart by their labels.
+        assert v2_outcome == "filled_and_orphaned"
         assert v5_outcome == "filled_and_book_failed"
         # And the one portfolio fact that does differ agrees with the labels.
         assert SYMBOL not in never_ran.positions
@@ -4422,7 +4429,11 @@ class TestAResolvedFillIsBooked:
         assert fields.get("status") == "FILLED"
         assert fields.get("executed_qty") == CLOSE_QTY
         assert "quote_total" not in fields
-        assert fields.get("outcome") == "filled_and_released"
+        # **OVERTURNED BY R-OG-1 (b) (M5o P164):** the old assertion was
+        # `fields.get("outcome") == "filled_and_released"`. With no position the sale is
+        # RECORDED as an orphan sale; the subject (the line omits an absent total) is
+        # unchanged.
+        assert fields.get("outcome") == "filled_and_orphaned"
 
     async def test_the_released_text_sends_the_operator_to_the_venue_for_an_absent_total(
         self, caplog: pytest.LogCaptureFixture
@@ -4660,15 +4671,18 @@ class TestTheResolutionLineAgreesWithItself:
                 # No position in memory -- the RESTART shape, where the cost
                 # basis is unreconstructable and the fill is released unbooked.
                 _no_portfolio,
-                "filled_and_released",
+                # **OVERTURNED BY R-OG-1 (b) (M5o P164):** this row read
+                # `"filled_and_released"` and `message_says` `"DROPPED UNBOOKED"`. The fill
+                # with no position is RECORDED as an orphan sale and nothing is dropped.
+                "filled_and_orphaned",
                 "enter it by hand: the executed quantity below",
                 # `_RESOLVED_BOOKED`'s instruction inverts this branch's own --
                 # an operator who reads it leaves a real trade out of the ledger
                 # for ever. `STILL IN MEMORY` is `_RESOLVED_BOOK_FAILED`'s and is
                 # false here: this branch DROPS the position.
                 ("DO NOT enter this trade by hand", "STILL IN MEMORY"),
-                "DROPPED UNBOOKED",
-                ("restored",),
+                "ORPHAN SALE",
+                ("restored", "DROPPED"),
                 id="released",
             ),
             pytest.param(
@@ -5198,14 +5212,24 @@ class TestSettlement:
     @pytest.mark.parametrize(
         "failure", [ExchangeConnectionError("timed out"), []], ids=["transport", "empty"]
     )
-    async def test_a_deferred_close_is_kept_through_bar_five_and_dropped_at_bar_six(
+    async def test_a_deferred_close_is_kept_through_bar_five_and_recorded_at_bar_six(
         self, failure: list[Trade] | Exception, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Ruling 1: five bars of the symbol's OWN candles, then CRITICAL `settlement_timeout`.
+        """Ruling 1: five bars of the symbol's OWN candles, then the sale is RECORDED unmeasured.
 
         Bar 1 is Site A's deferral; bars 2 to 6 are resolution attempts. The
         `empty` row is Variant L's retention, bounded by the same count.
         MUTATION: N of 4 or 6, `>` for `>=`, or no bound at all.
+
+        **OVERTURNED BY R-OG-1 (a) (M5o P164)**, which ends the drop at the bound. The
+        old test was `test_a_deferred_close_is_kept_through_bar_five_and_dropped_at_bar_six`
+        and asserted, after the sixth bar, a `close_record_resolved` CRITICAL with
+        `outcome == "settlement_timeout"` and "COULD NOT BE SETTLED" in its resolution, and
+        `SYMBOL not in portfolio.positions`. The new assertions: no such CRITICAL; the
+        position STAYS, carrying a pending booking for the sell's own order id with its
+        fills unmeasured; one `close_booking_pending` WARNING; the close record released
+        (it did its job); nothing booked. The subject (the five-bar bound, found by the
+        same mutations) is unchanged.
         """
         client = _settling_client([], failure)
         executor, _, portfolio = build(client=client, portfolio=_held())
@@ -5218,14 +5242,18 @@ class TestSettlement:
             assert _records(caplog, "close_record_resolved") == []
             await executor(_bar(5))
 
-        resolved = _records(caplog, "close_record_resolved")
-        assert len(resolved) == 1  # asserted, never unpacked: a ValueError is a crash (M5i-115)
-        record = resolved[0]
-        assert record.levelno == logging.CRITICAL
-        assert vars(record).get("outcome") == "settlement_timeout"
-        assert "COULD NOT BE SETTLED" in str(vars(record).get("resolution"))
+        assert _records(caplog, "close_record_resolved") == []
+        recorded = _records(caplog, "close_booking_pending")
+        assert len(recorded) == 1  # asserted, never unpacked: a ValueError is a crash (M5i-115)
+        assert recorded[0].levelno == logging.WARNING
         assert SYMBOL not in executor._pending
-        assert SYMBOL not in portfolio.positions
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None, "the sale was dropped with its position"
+        booking = position.pending_booking
+        assert booking is not None
+        assert not booking.measured
+        assert booking.quantity == CLOSE_QTY
+        assert position.sale_settlement_attempts == 0
         assert portfolio.ledger is None
 
     async def test_a_booking_on_bar_three_clears_the_count(self) -> None:
@@ -5270,17 +5298,22 @@ class TestSettlement:
         await executor(_bar(6))
         assert SYMBOL not in executor._pending
 
-    async def test_the_settlement_timeout_text_no_longer_promises_a_total_below(
+    async def test_the_timeout_line_tells_the_operator_not_to_sell_and_names_the_leg(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """**PIN-10, the timeout text.** MUTATION: restore its old wording.
+        """**PIN-10's successor, the timeout line.** MUTATION: restore the old drop wording.
 
-        It read *"enter the executed quantity, the quote total below and the
-        commission the venue reports for it by hand"*. The text now points at
-        the line's `quote_total` when present and at the order's own trades at
-        the venue when not, and still names the commission. Driven to the
-        timeout the way the bar-six test drives it: bar 1 defers, bars 2 to 5
-        retain, bar 6 drops.
+        **OVERTURNED BY R-OG-1 (a) (M5o P164).** This test was
+        `test_the_settlement_timeout_text_no_longer_promises_a_total_below`: it drove the
+        close to the bound and asserted a `close_record_resolved` CRITICAL with
+        `outcome == "settlement_timeout"` whose resolution pointed at the line's
+        `quote_total` and the order's own trades "at the venue" and named "commission the
+        venue reports", and did not say "the quote total below". That text is gone with the
+        drop. Its subject, that the line an operator reads at the bound is honest about
+        what to do with the figures, is kept: the line is now `close_booking_pending`, and
+        it must say the base is NOT to be sold by hand, name the leg that is owed (the
+        sale's own fills), carry no `quote_total` (nothing was booked), and not promise a
+        figure "below".
         """
         client = _settling_client([], ExchangeConnectionError("timed out"))
         executor, _, _ = build(client=client, portfolio=_held())
@@ -5290,15 +5323,14 @@ class TestSettlement:
             for minute in range(1, 6):
                 await executor(_bar(minute))
 
-        resolved = _records(caplog, "close_record_resolved")
-        assert len(resolved) == 1, "the deferred close did not time out"
-        fields = vars(resolved[0])
-        assert fields.get("outcome") == "settlement_timeout"
+        recorded = _records(caplog, "close_booking_pending")
+        assert len(recorded) == 1, "the deferred close did not reach the bound"
+        fields = vars(recorded[0])
+        assert "quote_total" not in fields
         resolution = fields.get("resolution")
         assert isinstance(resolution, str)
-        assert "from this line's quote_total when it is present" in resolution
-        assert "from the order's own trades at the venue" in resolution
-        assert "commission the venue reports" in resolution
+        assert "DO NOT SELL THIS BASE BY HAND" in resolution
+        assert "the sale's own fills" in resolution
         assert "the quote total below" not in resolution
 
     @pytest.mark.parametrize(
@@ -5783,14 +5815,16 @@ class TestAnUnbookableVerdictAtSiteBIsHeld:
                 assert SYMBOL in executor._pending, f"dropped early, at bar {minute}"
             await executor(_bar(5))
 
-        resolved = _records(caplog, "close_record_resolved")
-        assert len(resolved) == 1
-        assert vars(resolved[0]).get("outcome") == "settlement_timeout"
+        # **OVERTURNED BY R-OG-1 (a) (M5o P164):** the old assertions were one
+        # `close_record_resolved` whose `outcome == "settlement_timeout"` and a position
+        # either gone or not held. The bound now RECORDS the sale on the position, so
+        # there is no such CRITICAL, and the position stays and is not held.
+        assert _records(caplog, "close_record_resolved") == []
+        assert len(_records(caplog, "close_booking_pending")) == 1
         assert _records(caplog, "close_unbookable_held") == []
-        assert (
-            portfolio.positions.get(SYMBOL) is None
-            or not portfolio.positions[SYMBOL].settlement_hold
-        )
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None and not position.settlement_hold
+        assert position.pending_booking is not None
         assert SYMBOL not in executor._pending
 
 
@@ -6353,3 +6387,186 @@ class TestTheEntrySettlement:
         position = portfolio.positions[SYMBOL]
         assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
         assert position.entry_settlement_attempts == 3
+
+
+class TestNoSaleEndsUnbooked:
+    """M5o H2b (R-OG-1): every sale that filled ends as a booking, a pending booking or an orphan.
+
+    The remaining branches that ended in a drop are driven here to their NEW end, with the
+    ones that deliberately keep the old one pinned beside them.
+    """
+
+    @staticmethod
+    def _timeout() -> ExchangeConnectionError:
+        return ExchangeConnectionError("timed out")
+
+    async def _run_to_the_bound(
+        self, client: FakeClient, portfolio: Portfolio
+    ) -> tuple[OrderExecutor, list[OrphanSale]]:
+        """Site A's deferral and five bars of the symbol's own candles: the sixth read records."""
+        orphans: list[OrphanSale] = []
+        executor, _, _ = build(client=client, portfolio=portfolio, record_orphan=orphans.append)
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+        for minute in range(1, 6):
+            await executor(_bar(minute))
+        return executor, orphans
+
+    async def test_the_bound_records_a_sale_whose_cost_basis_is_known_and_leaves_the_entry_alone(
+        self,
+    ) -> None:
+        """A priced sale, unreadable fills, a basis: the booking is unmeasured and the entry is untouched.
+
+        The entry leg is not owed here, so it must not be flipped to pending. MUTATION: set the
+        entry pending whatever the verdict; reset its attempt counter; record the venue's total
+        as a fills total; drop the position.
+        """
+        portfolio = _held()
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None
+        state, attempts = position.entry_settlement, position.entry_settlement_attempts
+
+        executor, orphans = await self._run_to_the_bound(
+            _settling_client([], self._timeout()), portfolio
+        )
+
+        assert SYMBOL not in executor._pending
+        booking = position.pending_booking
+        assert booking is not None and not booking.measured
+        assert booking.order_id == "777"
+        assert booking.quote_total == SELL_TOTAL
+        assert booking.total_source == "venue"
+        assert position.entry_settlement is state
+        assert position.entry_settlement_attempts == attempts
+        assert orphans == []
+        assert portfolio.positions.get(SYMBOL) is position
+
+    async def test_the_bound_records_a_sale_with_no_cost_basis_as_owing_both_legs(self) -> None:
+        """No basis: the entry leg is owed too, and starts from zero attempts.
+
+        MUTATION: leave the entry settled; keep the attempts it had before the sale.
+        """
+        portfolio = _held(entry_fill=None)
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None
+        position.entry_settlement_attempts = 6
+
+        await self._run_to_the_bound(_settling_client([], self._timeout()), portfolio)
+
+        booking = position.pending_booking
+        assert booking is not None and not booking.measured
+        assert position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT
+        assert position.entry_settlement_attempts == 0
+        assert position.sale_settlement_attempts == 0
+
+    async def test_the_bound_records_an_unpriced_sale_with_neither_total_nor_source(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The venue gave no quote total: both are absent, never a zero, and the line says nothing of one.
+
+        FABRICATED: no capture holds an absent total (`M5k-093`). MUTATION: record a zero; keep
+        a source with no total; put `owed_quote_total` on the line.
+        """
+        client = _selling_client(
+            trades_answers=[[], self._timeout()],
+            leg_answers={"SL": _leg("0"), "TP": _leg("0"), "CL": sell_fill(total=None)},
+        )
+        portfolio = _held()
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await self._run_to_the_bound(client, portfolio)
+
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None
+        booking = position.pending_booking
+        assert booking is not None and not booking.measured
+        assert booking.quote_total is None
+        assert booking.total_source is None
+        lines = _records(caplog, "close_booking_pending")
+        assert len(lines) == 1
+        assert "owed_quote_total" not in vars(lines[0])
+        assert "owed_quote_total_source" not in vars(lines[0])
+
+    async def test_a_filled_sell_with_no_position_is_an_orphan_sale_and_costs_no_fetch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """G3's executor half: a close record with no position beside it finds a filled sell.
+
+        It is handed to the root as an orphan with the venue's own figures, the record is
+        released, nothing is booked and no `get_my_trades` is made (fact A decides with zero
+        fetches). MUTATION: drop it as before; book it against a position that does not exist;
+        fetch the settlement.
+        """
+        orphans: list[OrphanSale] = []
+        client = _resolving_client()
+        executor, _, portfolio = build(client=client, record_orphan=orphans.append)
+        executor._pending[SYMBOL] = _close()
+
+        with caplog.at_level(logging.CRITICAL):
+            await executor(candle())
+
+        assert len(orphans) == 1
+        orphan = orphans[0]
+        assert orphan.symbol == SYMBOL
+        assert orphan.order_id == "77"
+        assert orphan.quantity == D("0.5")
+        assert orphan.quote_total == D("1810.57726950")
+        assert "get_my_trades" not in client.venue_calls
+        assert executor._pending == {}
+        assert portfolio.ledger is None
+        assert portfolio.positions == {}
+        resolved = _records(caplog, "close_record_resolved")
+        assert len(resolved) == 1
+        assert vars(resolved[0]).get("outcome") == "filled_and_orphaned"
+
+    async def test_a_failing_orphan_writer_is_reported_and_the_record_is_still_released(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The writer raising must not strand the close record or hide the sale.
+
+        MUTATION: let the exception escape; skip the release; swallow it silently.
+        """
+
+        def _boom(_orphan: OrphanSale) -> None:
+            raise OSError("disk full")
+
+        executor, _, _ = build(client=_resolving_client(), record_orphan=_boom)
+        executor._pending[SYMBOL] = _close()
+
+        with caplog.at_level(logging.CRITICAL):
+            await executor(candle())
+
+        assert executor._pending == {}
+        failed = _records(caplog, "orphan_sale_record_failed")
+        assert len(failed) == 1
+        assert vars(failed[0]).get("error_type") == "OSError"
+        assert len(_records(caplog, "close_record_resolved")) == 1
+
+    async def test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """G6, PINNED FOR H5 (R-OG-1 (c)): a PARTIAL fill keeps its current handling.
+
+        U10's shape. The position is dropped though base remains, nothing is recorded as an
+        orphan or a pending booking, and no fetch is made. R-OG-1 (c) says R-OA applies at H5
+        and that until then this stands; a later commit that changes this assertion is doing
+        H5's work. MUTATION: route the partial to the orphan list; record it as a pending
+        booking; keep the position.
+        """
+        orphans: list[OrphanSale] = []
+        partial = _sold(executed="0.2")
+        client = _resolving_client(partial)
+        executor, _, portfolio = build(
+            client=client, portfolio=_held(), record_orphan=orphans.append
+        )
+        executor._pending[SYMBOL] = _close()
+
+        with caplog.at_level(logging.CRITICAL):
+            await executor(candle())
+
+        assert orphans == []
+        assert "get_my_trades" not in client.venue_calls
+        assert SYMBOL not in portfolio.positions
+        assert executor._pending == {}
+        resolved = _records(caplog, "close_record_resolved")
+        assert len(resolved) == 1
+        assert vars(resolved[0]).get("outcome") == "filled_and_released"

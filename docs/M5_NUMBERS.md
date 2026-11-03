@@ -1016,6 +1016,24 @@ first candle; the count is not persisted and does not need to be.
 > `test_a_deferred_close_is_read_six_times_before_it_is_dropped`. REPORTED, not
 > changed: the ruling's wording, *"five bars of the symbol's timeframe,
 > counted from the first deferral"*, is met by it.
+>
+> **ANNOTATED AT M5o P164 (C5), under R-OG-1: THE EXECUTOR NO LONGER DROPS AT THE
+> BOUND, AND THREE SENTENCES ABOVE STOP BEING TRUE OF IT.** *"before it is dropped
+> unbooked at CRITICAL, outcome `settlement_timeout`"* (the code comment as quoted),
+> *"At the bound the pending record is dropped unbooked at `CRITICAL`"* and *"Too
+> tight costs: a trade whose fills the venue would have returned a bar later is
+> dropped unbooked, and an operator must enter it by hand"* are false of the
+> executor. At the bound, with a position held, the sale is RECORDED on it as a
+> pending booking whose own fills are unmeasured, the close record is released, and
+> the reconciliation driver reads the sale by its order id until it settles or a
+> ceiling of 8 attempts raises one `CRITICAL` naming the leg. With no position the
+> sale is recorded as an orphan sale and held. So the bound's cost when too tight
+> is now a WARNING and a few more reads, not a trade missing from the ledger. The
+> read count of six at the bound, and `test_a_deferred_close_is_read_six_times_...`
+> whose name still says "dropped", are unchanged. **What survives:** the unit
+> (the symbol's own bars), the stalled-feed limit, the in-memory-only count, and
+> the status: still PLACEHOLDER, still not measured. A PARTIAL fill keeps its
+> current handling until H5 (R-OG-1 (c)).
 
 ---
 

@@ -749,6 +749,25 @@ class SaleSettlement(_Frozen):
     fill_count: int = Field(ge=1)
 
 
+class OrphanSale(_Frozen):
+    """A filled SELL of ours that no record accounts for. R-OG-1 (b).
+
+    What the venue said about the order, so an operator can enter the trade by hand: the
+    symbol, the sale's venue order id and our client id, the executed quantity, the venue's
+    quote total when it gave one, and the order's time. It is handed to the composition
+    root, which persists it as an ``OrphanSaleRecord`` and holds it for the operator; the
+    ledger is NOT touched, because a sale with no position has no cost basis to book
+    against.
+    """
+
+    symbol: str
+    order_id: str
+    client_order_id: str
+    quantity: Money
+    quote_total: Money | None
+    order_time: datetime
+
+
 class PendingBooking(_Frozen):
     """A SALE that happened and has not been booked, because a leg of it is not measured. R-OG, R-OG-1.
 

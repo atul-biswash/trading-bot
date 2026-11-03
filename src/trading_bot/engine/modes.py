@@ -229,6 +229,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
         Money,
         Order,
         OrderList,
+        OrphanSale,
     )
     from trading_bot.execution.bookability import TotalSource
 
@@ -1439,6 +1440,13 @@ def _require_something_tradeable(
     position. What survives: a close with no record beside it is dropped
     unbooked as described, and the lock still heals one candle after boot.)
 
+    (ANNOTATED AT M5o P164, C5, R-OG-1 (b): "is dropped unbooked as described"
+    is no longer true of a close whose sell FILLED. With no position the sale is
+    RECORDED as an orphan sale in ``data/state.json`` and held for the
+    operator, and the record is still released on the first candle. What
+    survives: a close whose sell did not fill is released as described, and the
+    lock still heals one candle after boot.)
+
     **A RESTORED *PLACEMENT* IS NOT IN ``pending``, AND EXCLUDING ONE WOULD
     DEADLOCK THE BOT.** The two locks look alike and behave oppositely. A
     placement lock is SELF-HEALING: ``OrderExecutor.__call__`` resolves it
@@ -2225,6 +2233,8 @@ async def _resolve_restored(
             day: _to_day_record(summary) for day, summary in portfolio.daily_history.items()
         },
         lifetime_realised=portfolio.lifetime_realised,
+        # R-OG-1 (b): a held orphan sale rides every save, as the held records do.
+        orphan_sales=() if restored is None else restored.orphan_sales,
     )
     store.save(state)
     _log.info(
@@ -2567,6 +2577,11 @@ async def live_system(
                     persisted = restored
                 else:
                     persisted = store.PersistedState()
+                # R-OG-1 (b): the orphan sales held by the file, then any this run records.
+                # A list the closures READ at serialisation time, never `persisted`'s slice,
+                # for the reason the ledger is read live: a cached copy can only be equal or
+                # wrong.
+                orphan_records: list[store.OrphanSaleRecord] = list(persisted.orphan_sales)
 
                 def _to_record(
                     record: Pending,
@@ -2694,8 +2709,31 @@ async def live_system(
                             for day, summary in portfolio.daily_history.items()
                         },
                         lifetime_realised=portfolio.lifetime_realised,
+                        orphan_sales=tuple(orphan_records),
                     )
                     store.save(persisted)
+
+                def _record_orphan(orphan: OrphanSale) -> None:
+                    """Hold a filled sell that no record accounts for. R-OG-1 (b).
+
+                    Appended to the list EVERY save carries (``orphan_sales``), once per venue
+                    order id, and written by the save that follows it: the executor releases
+                    the close record that found it, and that release persists the state.
+                    The ledger is not touched.
+                    """
+                    if any(held.order_id == orphan.order_id for held in orphan_records):
+                        return
+                    orphan_records.append(
+                        store.OrphanSaleRecord(
+                            symbol=orphan.symbol,
+                            order_id=orphan.order_id,
+                            client_order_id=orphan.client_order_id,
+                            quantity=orphan.quantity,
+                            quote_total=orphan.quote_total,
+                            order_time=orphan.order_time,
+                            recorded_at=utc_now(),
+                        )
+                    )
 
                 def _persist_ledger(ledger: Ledger) -> None:
                     """Write the accrued ledger, preserving the pending set.
@@ -2773,6 +2811,7 @@ async def live_system(
                             for day, summary in portfolio.daily_history.items()
                         },
                         lifetime_realised=portfolio.lifetime_realised,
+                        orphan_sales=tuple(orphan_records),
                     )
                     store.save(persisted)
 
@@ -2784,6 +2823,7 @@ async def live_system(
                         timeout_s=settings.config.risk.reconcile_deadline_s, attempts=1
                     ),
                     persist_pending=_persist_pending,
+                    record_orphan=_record_orphan,
                     # RESTORED, NOT RESOLVED. These are questions the previous
                     # process could not answer, handed straight to the existing
                     # first-candle path: `__call__` runs `resolve_placement` on

@@ -52,6 +52,7 @@ from trading_bot.core.models import (
     Money,
     Order,
     OrderRequest,
+    OrphanSale,
     OtocoOrderListRequest,
     OtoOrderListRequest,
     PendingBooking,
@@ -323,6 +324,9 @@ _EVENT_CLOSE_RECORD_BOOKING_OWED = "close_record_booking_owed"
 #: candles, so this is neither `close_record_resolved` (nothing resolved) nor
 #: `close_booking_pending` (the sale's figures are not known yet).
 _EVENT_CLOSE_SETTLEMENT_DEFERRED = "close_settlement_deferred"
+#: R-OG-1 (b): handing an orphan sale to the composition root raised. CRITICAL; the
+#: resolution line that follows carries every figure, so nothing is silent.
+_EVENT_ORPHAN_RECORD_FAILED = "orphan_sale_record_failed"
 
 #: The working leg expired: the venue ANSWERED and said nothing filled, so no
 #: trade happened. Its own reason rather than reusing an existing one, because
@@ -383,6 +387,11 @@ _CLOSE_GENERATION: Final = 0
 #: its settlement before it is dropped unbooked at CRITICAL, outcome
 #: `settlement_timeout`. Ruled by the project owner: five bars of the symbol's
 #: timeframe, counted from the first deferral. See `_settlement_deferrals`.
+#:
+#: (ANNOTATED AT M5o P164, R-OG-1 (a): *"dropped unbooked at CRITICAL"* is no longer
+#: true. At the bound the sale is RECORDED on the position as a pending booking with
+#: its own fills unmeasured, and with no position it is recorded as an orphan sale.
+#: What survives: the count, its unit and the retention.)
 #:
 #: **THE NUMBER IS SHARED AND THE NAME IS NOT.** From M5l P93 (P-3b) the value
 #: is `bookability.SETTLEMENT_RETRY_LIMIT`, which the reconciliation driver
@@ -566,23 +575,28 @@ _RESOLVED_BOOK_FAILED: Final = _CloseResolutionText(
     ),
 )
 
-#: The sell filled and its settlement did not arrive within the retry bound --
-#: `_SETTLEMENT_RETRY_BARS` of the symbol's own candles -- so it is dropped
-#: unbooked. Ruled by the project owner: a bounded wait, then the operator.
-_RESOLVED_SETTLEMENT_TIMEOUT: Final = _CloseResolutionText(
-    outcome="settlement_timeout",
+#: The sell FILLED and there is NO POSITION to book it against, so it is recorded as an
+#: ORPHAN SALE and held for the operator. R-OG-1 (b). This replaces the text that said
+#: the sale was dropped when its settlement timed out after `_SETTLEMENT_RETRY_BARS` of
+#: the symbol's own candles (outcome `settlement_timeout`): a timeout with a position
+#: present now records the sale on the position instead (`_record_pending_booking`), and
+#: the only sale left without a position is this one. Not booked, because there is no cost
+#: basis to book it against; not dropped, because it is in `data/state.json` until an
+#: operator releases it.
+_RESOLVED_ORPHANED: Final = _CloseResolutionText(
+    outcome="filled_and_orphaned",
     resolution=(
-        "THE SELL FILLED and ITS FEE COULD NOT BE SETTLED within the retry bound, so "
-        "NOTHING WAS BOOKED by this bot. The position is released and the pending "
-        "record is gone from memory and from the store. That trade is NOT in the "
-        "ledger -- enter it by hand: the executed quantity below, the quote total "
-        "from this line's quote_total when it is present or, when it is absent, from "
-        "the order's own trades at the venue, and the commission the venue reports "
-        "for it. Trading continues. " + _UNBOOKED_BALANCE_SHEET_NOTE
+        "THE SELL FILLED and NO POSITION IS HELD to book it against, so NOTHING WAS "
+        "BOOKED. The sale is RECORDED as an ORPHAN SALE in data/state.json, with the "
+        "figures below, and is held for you: it blocks nothing and is reported once. "
+        "That trade is NOT in the ledger -- enter it by hand: the executed quantity "
+        "below, and the quote total from this line's quote_total when it is present "
+        "or, when it is absent, from the order's own trades at the venue. Then release "
+        "the record with scripts/release_position.py. Trading continues."
     ),
     message=(
-        "%s: a pending close record was resolved -- the sell FILLED and its settlement "
-        "TIMED OUT; it was DROPPED UNBOOKED and the venue's figures are recorded below"
+        "%s: a pending close record was resolved -- the sell FILLED with no position to "
+        "book it against; it is RECORDED as an ORPHAN SALE for the operator"
     ),
 )
 
@@ -744,6 +758,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     #: letting a close reach a mapper that would drop it.
     PendingWriter = Callable[[tuple[Pending, ...]], None]
 
+    #: Hands the composition root a filled SELL of ours that no record accounts for
+    #: (R-OG-1 (b)). The root persists it as an orphan sale and holds it for the operator;
+    #: ``execution/`` never imports ``persistence/``, for the reason ``PendingWriter`` states.
+    OrphanWriter = Callable[[OrphanSale], None]
+
 
 @dataclass(frozen=True, slots=True)
 class _EntryFill:
@@ -813,6 +832,7 @@ class OrderExecutor:
         budget: DispatchBudget,
         settlement_bounds: CallBounds,
         persist_pending: PendingWriter | None = None,
+        record_orphan: OrphanWriter | None = None,
         restored_pending: Sequence[Pending] = (),
         entry_retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -874,6 +894,11 @@ class OrderExecutor:
         #: existing test and any caller not yet updated byte-for-byte
         #: unchanged. The composition root supplies the real writer.
         self._persist_pending = persist_pending
+        #: R-OG-1 (b). ``None`` means the orphan is LOGGED at CRITICAL with every figure and
+        #: kept nowhere else, which is what a caller that predates the hook gets; the
+        #: composition root supplies the real one, and it writes before the close record's
+        #: release persists the state.
+        self._record_orphan = record_orphan
         self._pending: dict[str, Pending] = {record.symbol: record for record in restored_pending}
         #: THE RETENTION TRACKER, ruled by the project owner: symbol -> the
         #: symbol's OWN candles seen since its close first deferred settlement.
@@ -881,6 +906,8 @@ class OrderExecutor:
         #: only by a candle of that symbol, cleared by ``_release_close`` and by
         #: ``_hold_close`` -- a held close is not a deferral (R2) -- and at
         #: ``_SETTLEMENT_RETRY_BARS`` the record is dropped unbooked at CRITICAL.
+        #: (ANNOTATED AT M5o P164, R-OG-1 (a): at the bound the sale is RECORDED as a
+        #: pending booking, or as an orphan sale when no position is held.)
         #:
         #: **IN MEMORY ONLY, and that is sufficient.** After a restart there is
         #: no ``Position``, so a restored close classifies ``POSITION_ABSENT``,
@@ -2470,7 +2497,13 @@ class OrderExecutor:
             # which keeps the record and says so at CRITICAL -- the sale is never silent.
             self._warn_if_totals_disagree(position.symbol, total, settled, candle, site="sell")
             if self._record_pending_booking(
-                position, candle, order=order, total=total, settlement=settled, site="sell"
+                position,
+                candle,
+                order=order,
+                total=total,
+                settlement=settled,
+                site="sell",
+                basis_known=False,
             ):
                 self._release_close(signal.symbol)
             return
@@ -2882,10 +2915,22 @@ class OrderExecutor:
         *,
         order: Order,
         total: Money | None,
-        settlement: ExitSettlement,
+        settlement: ExitSettlement | None,
         site: str,
+        basis_known: bool,
     ) -> bool:
-        """The sell COMPLETED against a position with no cost basis: record it as OWED. **R-OG.**
+        """The sell COMPLETED and is not yet in the books: record it as OWED. **R-OG, R-OG-1.**
+
+        **TWO CALLERS' WORTH OF REASONS, ONE RECORD.** The sale is owed either because the
+        position has no cost basis (``basis_known`` False: the entry leg is unread) or,
+        from R-OG-1 (a), because the sale's OWN fills could not be read within
+        ``_SETTLEMENT_RETRY_BARS`` of the symbol's bars (``settlement`` is ``None``: the
+        sale leg is unread). The sale's order id and executed quantity are known from the
+        moment the sell answered, so an unreadable sale is RECORDED rather than dropped; the
+        reconciliation driver reads each leg that is owed and books when both are measured.
+        ``basis_known`` is the verdict the caller already took from ``classify_bookability``
+        (anything but ``NO_COST_BASIS``), carried here so this method does not ask a second
+        question of the position about its cost basis: the tree still has ONE predicate.
 
         **IT REPLACES** ``_sold_unbooked``, which dropped the position and booked
         nothing. The project owner's ruling R-OG, verbatim: *"an exit is never blocked
@@ -2920,18 +2965,31 @@ class OrderExecutor:
         The tree still has exactly two ways a position leaves ``positions``; this adds a
         third STATE and no third deletion.
         """
-        booked_total = total if total is not None else settlement.quote_quantity
-        source: TotalSource = "venue" if total is not None else "fills"
-        booking = PendingBooking(
-            order_id=order.order_id,
-            quantity=settlement.quantity,
-            quote_total=booked_total,
-            total_source=source,
-            settlement=SaleSettlement(
+        booked_total: Money | None
+        source: TotalSource | None
+        sale: SaleSettlement | None
+        if settlement is not None:
+            booked_total = total if total is not None else settlement.quote_quantity
+            source = "venue" if total is not None else "fills"
+            sale = SaleSettlement(
                 fee=settlement.fee,
                 filled_at=settlement.filled_at,
                 fill_count=settlement.fill_count,
-            ),
+            )
+            quantity = settlement.quantity
+        else:
+            # The sale's fills are unread: the venue's own total if it gave one (the mapper
+            # reads a negative one as absent), else none -- both or neither, never a zero.
+            booked_total = total
+            source = None if total is None else "venue"
+            sale = None
+            quantity = order.filled_quantity
+        booking = PendingBooking(
+            order_id=order.order_id,
+            quantity=quantity,
+            quote_total=booked_total,
+            total_source=source,
+            settlement=sale,
             order_created_at=order.created_at,
         )
         try:
@@ -2941,13 +2999,30 @@ class OrderExecutor:
                 position, candle, order=order, total=total, failure=exc, site=site
             )
             return False
-        if position.entry_settlement is not EntrySettlementState.PENDING_SETTLEMENT:
-            position.entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
-        position.entry_settlement_attempts = 0
+        if not basis_known:
+            if position.entry_settlement is not EntrySettlementState.PENDING_SETTLEMENT:
+                position.entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
+            position.entry_settlement_attempts = 0
+        # Each leg's ceiling bounds the attempts made SINCE the sale, counted apart.
+        position.sale_settlement_attempts = 0
+        owed_fields: dict[str, object] = {}
+        if booked_total is not None and source is not None:
+            # `owed_*`, NOT `quote_total`: nothing is booked yet, and `quote_total` with its
+            # source means the figure `close_position` was handed (the booking-line census
+            # holds that key to the booking emitters).
+            owed_fields = {"owed_quote_total": booked_total, "owed_quote_total_source": source}
+        if sale is not None:
+            waits_for = "the entry's fills"
+        elif basis_known:
+            waits_for = "the sale's own fills"
+        else:
+            waits_for = "the sale's fills and the entry's fills"
         _log.warning(
-            "%s: the close sell FILLED and its cost basis is unknown -- the sale is RECORDED "
-            "and will be booked when the entry's fills read",
+            "%s: the close sell FILLED and %s -- the sale is RECORDED and will be booked when "
+            "%s read",
             position.symbol,
+            "its fills could not be read" if sale is None else "its cost basis is unknown",
+            waits_for,
             extra={
                 "event": _EVENT_CLOSE_BOOKING_PENDING,
                 "symbol": position.symbol,
@@ -2955,20 +3030,17 @@ class OrderExecutor:
                 "close_client_order_id": close_client_order_id(
                     position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
                 ),
-                # `owed_*`, NOT `quote_total`: nothing is booked yet, and `quote_total`
-                # with its source means the figure `close_position` was handed (the
-                # booking-line census holds that key to the booking emitters).
-                "owed_quote_total": booked_total,
-                "owed_quote_total_source": source,
+                **owed_fields,
                 **pending_booking_fields(booking),
                 "candle_time": candle.close_time.isoformat(),
                 "resolution": (
                     "THE SELL FILLED AND IS RECORDED. DO NOT SELL THIS BASE BY HAND. The "
                     "position stays in the portfolio with untrusted protection, so ENTRIES ARE "
-                    "REFUSED PORTFOLIO-WIDE until it is booked. The entry's fills are read "
-                    "on each bar of this symbol and the sale is booked when they read; after "
-                    "a bounded number of attempts one CRITICAL is raised and the record is "
-                    "kept for an operator, never deleted. A restart keeps the record."
+                    "REFUSED PORTFOLIO-WIDE until it is booked. Each leg that is not yet read "
+                    f"({waits_for}) is read on each bar of this symbol and the sale is booked "
+                    "when both are read; after a bounded number of attempts on a leg one "
+                    "CRITICAL is raised naming it and the record is kept for an operator, "
+                    "never deleted. A restart keeps the record."
                 ),
             },
         )
@@ -3093,7 +3165,9 @@ class OrderExecutor:
         **ANNOTATED BY THE FEE COMMIT: NO LONGER ON EVERY BRANCH.** When the
         re-read finds the sell FILLED and its settlement cannot be read yet,
         the record is KEPT, for up to `_SETTLEMENT_RETRY_BARS` of the symbol's
-        own candles, and then dropped at CRITICAL. Every other branch still
+        own candles, and then dropped at CRITICAL (ANNOTATED AT M5o P164, R-OG-1
+        (a): then RECORDED as a pending booking, or as an orphan sale when no
+        position is held). Every other branch still
         releases on the first resolution, so for a sell that did NOT fill this
         paragraph stands as written.
         """
@@ -3164,7 +3238,9 @@ class OrderExecutor:
         **ANNOTATED BY THE FEE COMMIT: THE CLEAR IS NO LONGER UNCONDITIONAL.**
         Two branches skip it deliberately. The sell FILLED and its settlement
         could not be read, so the record is kept for the next bar, under
-        `_SETTLEMENT_RETRY_BARS`, and dropped at CRITICAL when that expires.
+        `_SETTLEMENT_RETRY_BARS`, and dropped at CRITICAL when that expires
+        (ANNOTATED AT M5o P164, R-OG-1 (a): RECORDED as a pending booking when it
+        expires, or as an orphan sale when no position is held).
         Or -- R2 -- the sell FILLED and the ledger refused its settlement
         terminally, so the position is HELD and the record kept, and
         `__call__` never resolves it again. The ``finally`` still decides every
@@ -3293,6 +3369,11 @@ class OrderExecutor:
         # `None` is every path that settled nothing for that case, which records nothing.
         owed: ExitSettlement | None = None
         recorded = False
+        # R-OG-1, bound here for the same reason: the verdict's outcome, read in the `finally`
+        # by the two branches that must tell a sale with no position (an orphan) from one
+        # whose fill is partial (U10's shape, left as it was for H5). `None` is the
+        # conservative value: neither is claimed.
+        outcome: BookabilityOutcome | None = None
         try:
             order, failure = await self._read_close_outcome(record, bounds=bounds)
             # A FILL IS `executedQty`, NOT THE MERE PRESENCE OF AN ANSWER.
@@ -3308,6 +3389,7 @@ class OrderExecutor:
             # not narrow through that intermediate bool.
             if filled and order is not None:
                 verdict = self._bookability(symbol, order)
+                outcome = verdict.outcome
                 # THE FETCH RUNS FOR BOOKABLE AND FOR Q ONLY -- the one call Q
                 # may spend (Decision 1). A, P and C are decided without a
                 # venue call and reach the drop below; after a restart A still
@@ -3409,9 +3491,12 @@ class OrderExecutor:
                 owed_position = self._portfolio.positions.get(symbol)
                 if owed_position is None:
                     # Unreachable -- a `NO_COST_BASIS` verdict needs a position -- and
-                    # released like every other fact A decides, still at CRITICAL.
-                    self._drop_position_unbooked(symbol)
-                    texts = _RESOLVED_RELEASED
+                    # RECORDED like every other fact A decides (R-OG-1 (b)), at CRITICAL.
+                    texts = (
+                        _RESOLVED_ORPHANED
+                        if self._hold_orphan_sale(record, candle, order)
+                        else _RESOLVED_RELEASED
+                    )
                 elif self._record_pending_booking(
                     owed_position,
                     candle,
@@ -3419,6 +3504,7 @@ class OrderExecutor:
                     total=total,
                     settlement=owed,
                     site="resolution",
+                    basis_known=False,
                 ):
                     recorded = True
                 else:
@@ -3443,8 +3529,11 @@ class OrderExecutor:
                     )
                     kept_held = True
                 else:
-                    self._drop_position_unbooked(symbol)
-                    texts = _RESOLVED_RELEASED
+                    texts = (
+                        _RESOLVED_ORPHANED
+                        if self._hold_orphan_sale(record, candle, order)
+                        else _RESOLVED_RELEASED
+                    )
             elif (
                 held is not None
                 and order is not None
@@ -3466,14 +3555,36 @@ class OrderExecutor:
                 # SETTLEMENT NOT READABLE YET -- transport, or a fill list that is
                 # empty or short (Variant L, ruled by the project owner). Retained
                 # under the tracker until `_SETTLEMENT_RETRY_BARS` of the symbol's
-                # own candles, then dropped at CRITICAL as `settlement_timeout`.
+                # own candles, then RECORDED (R-OG-1 (a), below) -- it was dropped
+                # at CRITICAL as `settlement_timeout` until M5o P164.
                 # **KEYED ON `fetched`, NOT ON `total`, from 3b-2b**: a fill the
                 # venue did not price has no total until its settlement supplies
                 # one, so keying on the total would DROP it here instead of
                 # retrying -- the loss Decision 2 routes it to this branch to avoid.
                 if self._settlement_deferrals.setdefault(symbol, 0) >= _SETTLEMENT_RETRY_BARS:
-                    self._drop_position_unbooked(symbol)
-                    texts = _RESOLVED_SETTLEMENT_TIMEOUT
+                    # R-OG-1 (a): THE BOUND NO LONGER ENDS IN A DROP. The sale's order id and
+                    # executed quantity are known, so it is RECORDED on the position with its
+                    # own fills unread, and the driver reads them each bar. Only a sale with
+                    # no position left to hold it is an orphan.
+                    timed_out = self._portfolio.positions.get(symbol)
+                    if timed_out is None or order is None:
+                        texts = (
+                            _RESOLVED_ORPHANED
+                            if self._hold_orphan_sale(record, candle, order)
+                            else _RESOLVED_RELEASED
+                        )
+                    elif self._record_pending_booking(
+                        timed_out,
+                        candle,
+                        order=order,
+                        total=order.filled_quote_quantity,
+                        settlement=None,
+                        site="resolution",
+                        basis_known=outcome is not BookabilityOutcome.NO_COST_BASIS,
+                    ):
+                        recorded = True
+                    else:
+                        kept_held = True
                 else:
                     deferred = True
             elif filled:
@@ -3482,8 +3593,19 @@ class OrderExecutor:
                 # fill with no quote total is FETCHED above and never reaches
                 # here, and from M5o P163 (R-OG) neither does one with no cost
                 # basis (C): it is fetched and RECORDED as a pending booking.
-                self._drop_position_unbooked(symbol)
-                texts = _RESOLVED_RELEASED
+                #
+                # R-OG-1: A has no position, so the sale is an ORPHAN and is RECORDED (b).
+                # P is U10's shape and stays as it was -- the position is dropped though
+                # base remains -- until H5 rules on it (c); `test_executor` pins that.
+                if outcome is BookabilityOutcome.POSITION_ABSENT:
+                    texts = (
+                        _RESOLVED_ORPHANED
+                        if self._hold_orphan_sale(record, candle, order)
+                        else _RESOLVED_RELEASED
+                    )
+                else:
+                    self._drop_position_unbooked(symbol)
+                    texts = _RESOLVED_RELEASED
             else:
                 self._retain_position_unprotected(symbol)
                 texts = _RESOLVED_RETAINED
@@ -3803,6 +3925,54 @@ class OrderExecutor:
                 "candle_time": candle.close_time.isoformat(),
             },
         )
+        return True
+
+    def _hold_orphan_sale(self, record: PendingClose, candle: Candle, order: Order | None) -> bool:
+        """A filled sell with NO position to book it against is RECORDED, not dropped. R-OG-1 (b).
+
+        Hands the composition root an :class:`OrphanSale` to persist and hold, and returns
+        ``True`` for the caller to select ``_RESOLVED_ORPHANED``; the SELECTION stays in
+        ``_resolve_close``, the one site that turns state into text. The ledger is not
+        touched: with no position there is no cost basis, so nothing can be booked, and an
+        invented one would write a plausible wrong figure. **It removes nothing from
+        ``portfolio.positions``**, because there is nothing to remove; it is NOT a third
+        deletion path. An answer with no order at all (impossible on the branches that
+        reach here, which all rest on a fill) takes the old release and returns ``False``.
+        """
+        if order is None:
+            self._drop_position_unbooked(record.symbol)
+            return False
+        orphan = OrphanSale(
+            symbol=record.symbol,
+            order_id=order.order_id,
+            client_order_id=(
+                order.client_order_id
+                or close_client_order_id(
+                    record.symbol, record.entry_bar_time, generation=record.generation
+                )
+            ),
+            quantity=order.filled_quantity,
+            quote_total=order.filled_quote_quantity,
+            order_time=order.created_at or candle.close_time,
+        )
+        if self._record_orphan is not None:
+            try:
+                self._record_orphan(orphan)
+            except (
+                Exception
+            ) as exc:  # the release below must still run; the CRITICAL has the figures
+                _log.critical(
+                    "%s: recording the orphan sale %s failed; its figures are in the line below",
+                    record.symbol,
+                    orphan.order_id,
+                    extra={
+                        "event": _EVENT_ORPHAN_RECORD_FAILED,
+                        "symbol": record.symbol,
+                        "order_id": orphan.order_id,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                    },
+                )
         return True
 
     def _drop_position_unbooked(self, symbol: str) -> None:

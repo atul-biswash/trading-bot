@@ -82,6 +82,7 @@ from trading_bot.core.models import (
     OrderList,
     OrderListEntry,
     OrderRequest,
+    OrphanSale,
     OtocoOrderListRequest,
     OtoOrderListRequest,
     Position,
@@ -3342,6 +3343,78 @@ class TestHistoryAndLifetimeCrossTheRoot:
         }
         assert after.lifetime_realised == D("-2.8077840000")
         assert after.pending == (_STORED,)
+
+    async def test_a_held_orphan_sale_survives_both_writers_and_is_not_duplicated(
+        self, tmp_path: Path
+    ) -> None:
+        """R-OG-1 (b): the orphan sales the file holds ride EVERY save, from either closure.
+
+        MUTATION: drop ``orphan_sales=`` from ``_persist_pending``, from ``_persist_ledger``,
+        or from the boot's own state; read the slice from ``persisted`` after it has been
+        rebound. The same erasure the history guard above exists for: both closures rebuild a
+        FROZEN state from named keywords, so a field they do not name reverts to ``()`` and
+        the whole-file save deletes a sale the operator has not yet entered.
+        """
+        settings = write_settings(tmp_path)
+        held = store.OrphanSaleRecord(
+            symbol="BTCUSDT",
+            order_id="9001",
+            client_order_id="tb1-BTCUSDT-1-0-CL",
+            quantity=D("0.5"),
+            quote_total=D("1810.57726950"),
+            order_time=datetime(2026, 9, 8, 22, 0, tzinfo=timezone.utc),
+            recorded_at=datetime(2026, 9, 8, 22, 1, tzinfo=timezone.utc),
+        )
+        store.save(store.PersistedState(orphan_sales=(held,)))
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            writer = system.executor._persist_pending
+            ledger_writer = system.reconciler._persist_ledger
+            assert writer is not None and ledger_writer is not None
+            writer((_EXPECTED,))
+            mid = store.load()
+            ledger_writer(Ledger(realised_pnl=D("1.0"), pnl_date=date(2026, 9, 9), trades_count=1))
+
+        after = store.load()
+        assert mid is not None and after is not None
+        assert mid.orphan_sales == (held,)
+        assert after.orphan_sales == (held,)
+
+    async def test_an_orphan_the_executor_records_is_written_once_per_order_id(
+        self, tmp_path: Path
+    ) -> None:
+        """R-OG-1 (b): the executor's hook appends to the list every save carries.
+
+        A second report of the same venue order id adds nothing. MUTATION: append without
+        the order-id check; do not stamp ``recorded_at``; write the record to a list the
+        closures do not read.
+        """
+        settings = write_settings(tmp_path)
+        orphan = OrphanSale(
+            symbol="BTCUSDT",
+            order_id="9002",
+            client_order_id="tb1-BTCUSDT-2-0-CL",
+            quantity=D("0.25"),
+            quote_total=None,
+            order_time=datetime(2026, 9, 9, 3, 0, tzinfo=timezone.utc),
+        )
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            sink = system.executor._record_orphan
+            writer = system.executor._persist_pending
+            assert sink is not None and writer is not None
+            sink(orphan)
+            sink(orphan)
+            writer(())
+
+        after = store.load()
+        assert after is not None
+        assert len(after.orphan_sales) == 1
+        record = after.orphan_sales[0]
+        assert record.order_id == "9002"
+        assert record.quote_total is None
+        assert record.order_time == orphan.order_time
+        assert record.recorded_at.tzinfo is not None
 
     async def test_a_utc_midnight_roll_inside_the_root_reaches_disk(self, tmp_path: Path) -> None:
         """A day ENDING in-process becomes a history entry on disk.
