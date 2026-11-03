@@ -9153,3 +9153,28 @@ By reading the assertions of the tests downstream of each mutated point and not 
 - `M5o-107`: the arming audit found two NEW single-element unpacks of `_records` in `test_executor.py` (the F1 booking line and the refused-record CRITICAL), the sweep `NEXT_MILESTONE`'s condition names; both are length assertions now. MEASURED (the two sites, by grep).
 - `M5o-108`: the audit's two unparseable conditions are unchanged from M5k and name no site this work edited; the run still exits non-zero for them, which is the tool failing closed and not a defect of this work. MEASURED.
 - `M5o-109`: the driver now emits `close_booked` for a late booking, so a census reading that event sees it beside the executor's, marked `booked_after_pending`; `scripts/trade_census.py` was not read for whether it counts or de-duplicates by event, and it is the first consumer. UNMEASURED.
+
+## 99. M5o P163 H2: the survey's first run HALTED at d03, and the corrected prediction for the second (P163 C15)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, UNMEASURED. **Section 98's predictions stand as committed and are scored against run 1 below; run 2 reads a spec whose ONLY change is d03's prediction, committed here before run 2 starts.**
+
+### 1. Run 1
+
+Detached worktree at `4b5df1a` outside the repository, `trading_bot` and `tests` both proved inside it, baseline 743 passed with no failure, fsmonitor disabled, credential slots blanked. **Fourteen mutations ran before the halt: x01 to x11, d01 and d02 matched exactly (26 predicted, 26 observed), and d03 killed FEWER than predicted.** Every one of the 14 restores was SHA-equal and the worktree was removed afterwards (`git worktree list` shows the main worktree only). MEASURED.
+
+### 2. The miss, explained (the owner's rule: fewer HALTS until each missing kill is explained)
+
+d03 serves a pending booking on any pair's bar. It was predicted to die in `test_a_pending_booking_is_read_on_its_own_symbols_bar_and_on_no_other` (it did) and in `test_two_pending_bookings_on_two_pairs_are_each_booked_on_their_own_bar` (it did not). That test runs the stub budget `max_calls=3`, and a settlement costs two calls, so on BTCUSDT's bar the service reads BTCUSDT (2 calls) and has 1 call left for ETHUSDT, which needs 2: it breaks. **One position is serviced per bar under either predicate, so the test's `settled == [ENTRY_ORDER_ID]` holds with the filter removed, and ETHUSDT books on its own bar next.** The prediction named the filter as the only thing keeping ETHUSDT back and overlooked that the cap keeps it back too: *reason from what a thing reaches*, in `M5h`'s words, and the fixture's budget was in the file. It is a reach error and not a coverage hole, since `..._on_its_own_symbols_bar_and_on_no_other` kills d03 and was always going to; the two-pairs test's subject is that each pair books on its own bar, which it still holds. MEASURED (the observed 1 of the predicted 2), REASONED (the cap's arithmetic, which the test file shows: `BUDGET` is `max_calls=3`).
+
+### 3. One more defect run 1 found
+
+x08 killed the deferral-then-record test (`test_site_b_records_a_confirmed_fill_with_no_cost_basis_after_a_deferral`) by a **crash, `KeyError`**, and not by an assertion: with the resolution no longer fetching the fill, the position is dropped and the test's `portfolio.positions[SYMBOL]` raised. That is the shape `M5i-115` classifies as not a kill. Every direct index of the portfolio in the new tests and the rewritten ones (12 sites) now goes through `_kept(portfolio)`, which asserts the position is present first, so a mutation that drops it fails an assertion. The tests are changed in the commit before this section, under the full gate, and run 2 re-derives x08's classification.
+
+### 4. The spec for run 2
+
+`h2_spec_run2.json`: 28 mutations as in section 98, with d03 predicting **1** (`test_a_pending_booking_is_read_on_its_own_symbols_bar_and_on_no_other`) and abstaining from the two-pairs test for the reason in part 2. **51 predicted kills.** All 28 anchors match exactly once in the committed files.
+
+### 5. Findings recorded by this section
+
+- `M5o-110`: section 98 predicted d03 would kill the two-pairs test and it did not, because the fixture's call cap admits one settlement per bar whichever symbol it is; the prediction read the filter as the only gate and missed the cap that was in the fixture. FEWER, so run 1 halted; run 2 reads a corrected d03. MEASURED.
+- `M5o-111`: the deferral-then-record test died under x08 by `KeyError` (a crash) and not by an assertion, because it indexed the portfolio directly; twelve sites now assert presence first. MEASURED.
