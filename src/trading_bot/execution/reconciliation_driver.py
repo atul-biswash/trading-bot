@@ -131,6 +131,10 @@ _EVENT_UNTRUSTED = "reconciliation_untrusted"
 _EVENT_PHASE_FAILED = "reconciliation_phase_failed"
 _EVENT_BOOKED = "exit_booked"
 _EVENT_BOOK_REFUSED = "exit_book_refused"
+#: M5o H5 (R-OH): an executed part of a terminal protective leg was booked (WARNING), or the ledger
+#: refused it (CRITICAL). The same two names the executor emits at its own sites.
+_EVENT_EXIT_PART_BOOKED = "exit_part_booked"
+_EVENT_EXIT_PART_BOOK_FAILED = "exit_part_book_failed"
 _EVENT_LEDGER_UNWRITABLE = "ledger_unwritable"
 _EVENT_EXIT_UNBOOKABLE = "exit_unbookable"
 #: A bookable exit whose settlement could not be read or used this pass. The
@@ -397,6 +401,7 @@ class ReconciliationDriver:
         budget: ReconciliationBudget,
         clock: _Clock = utc_now,
         persist_ledger: LedgerWriter | None = None,
+        persist_positions: Callable[[], None] | None = None,
     ) -> None:
         self._portfolio = portfolio
         self._client = client
@@ -412,6 +417,12 @@ class ReconciliationDriver:
         #: shape `OrderExecutor.persist_pending` had at C8 -- and this is the
         #: caller arriving.
         self._persist_ledger = persist_ledger
+        #: **M5o P166 (H5, R-OH (1)): WRITES THE STATE WHEN A PART IS BOOKED.** A part books no
+        #: realised figure, so the ledger may not exist yet and ``persist_ledger`` (which takes
+        #: one) cannot carry it; the position's own change (its quantity, its proceeds, its
+        #: booked order id) is what must reach disk, and the composition root supplies a writer
+        #: of the whole state. ``None`` means DO NOT PERSIST, as for the ledger's.
+        self._persist_positions = persist_positions
 
     async def __call__(self, candle: Candle) -> None:
         """One reconciliation phase. A ``CandleHandler``; never raises.
@@ -1110,7 +1121,15 @@ class ReconciliationDriver:
         ``_settle``). A PARTIAL
         fill is not booked: it keeps ``UNKNOWN``, which is today's behaviour,
         and the existing ``COMMITTED_RISK_UNKNOWN`` interlock refuses
-        portfolio-wide. No ``exit_fill`` at all on a healthy state is the
+        portfolio-wide. **ANNOTATED AT M5o P166 (H5, R-OH (1)): THAT IS TRUE OF A
+        LIVE PARTIAL LEG ONLY.** A partly executed leg that is TERMINAL
+        (``ExitFill.terminal``) has its own fills settled once and its executed part
+        BOOKED (``_book_part``: ``Portfolio.book_partial_exit``, no realised figure, no
+        cost basis needed); the executor sells the remainder. A leg whose order id is
+        already among the position's ``booked_exit_order_ids`` is skipped ahead of the
+        classification. **"Nothing else fetches: a diverged, partial or cost-basis-less
+        exit makes no call" below is likewise untrue of a terminal partial leg**, which
+        spends the one settlement fetch. No ``exit_fill`` at all on a healthy state is the
         ordinary pass and says nothing. No ``exit_fill`` at all on
         ``DIVERGED`` is the sixth: the requested legs are terminal, no leg
         reported a fill, and the position may describe base the account no
@@ -1191,6 +1210,7 @@ class ReconciliationDriver:
         the orphan guard's ``raise`` used to prevent.
         """
         booked = 0
+        parts = 0
         settlements = 0
         try:
             for position, assessment in results:
@@ -1208,6 +1228,16 @@ class ReconciliationDriver:
                         "portfolio.open_positions, and booking it would raise PositionNotHeldError or book a "
                         "different position than the one assessed"
                     )
+
+                # M5o P166 (H5, R-OH (1)): A LEG WHOSE EXECUTED PART IS ALREADY BOOKED IS NOT READ
+                # AGAIN. It must precede the classification, and the reason is a state the
+                # classification cannot see: once the part is booked the position's quantity has
+                # FALLEN, so a leg that executed exactly what is left (0.01 of 0.02, then 0.01
+                # held) would classify as a COMPLETE exit and be booked a second time through
+                # `close_position`. Protection stays `UNKNOWN`, so entries stay refused; the
+                # remainder is the executor's, on the symbol's own candle.
+                if fill.order_id in position.booked_exit_order_ids:
+                    continue
 
                 # **ROWS 2, 3 AND 5 ARE NOW ONE CALL.** They asked three of
                 # `classify_bookability`'s four facts in the order `Q > P > C`,
@@ -1243,6 +1273,21 @@ class ReconciliationDriver:
                         filled_quote_quantity=fill.filled_quote_quantity,
                         fills_total=settlement.quote_quantity,
                     )
+                elif verdict.outcome is BookabilityOutcome.PARTIAL_FILL and fill.terminal:
+                    # M5o P166 (H5, R-OH (1)): A PARTLY EXECUTED LEG THAT CAN EXECUTE NO MORE.
+                    # Its own fills are settled ONCE and the executed part is BOOKED
+                    # (`Portfolio.book_partial_exit`: cash credited, quantity reduced, no
+                    # realised figure), which needs no cost basis. This is U10's shape, three
+                    # times in S4. The driver books and never sells: the remainder is the
+                    # executor's, which re-reads the legs before it sends anything. A leg that
+                    # is still live falls to the refusal below, exactly as before (H5's HALT).
+                    settlements += 1
+                    settlement = await self._settle(position.symbol, fill)
+                    if settlement is None:
+                        continue
+                    if self._book_part(position, fill, settlement):
+                        parts += 1
+                    continue
                 elif verdict.total is None:
                     # **THE FACT COMES FROM THE PREDICATE; THE CONSEQUENCE IS
                     # OURS** -- `M5i-068`. Each refusing row keeps the clause it
@@ -1293,6 +1338,7 @@ class ReconciliationDriver:
                 )
         finally:
             self._persist_booked(booked)
+            self._persist_parts(parts, booked)
         return settlements
 
     async def _settle(self, symbol: str, fill: ExitFill) -> ExitSettlement | None:
@@ -1522,6 +1568,84 @@ class ReconciliationDriver:
                 **settlement_fields(settlement, order_created_at=fill.order_created_at),
             },
         )
+
+    def _book_part(self, position: Position, fill: ExitFill, settlement: ExitSettlement) -> bool:
+        """R-OH (1): book ONE executed part of a terminal, partly executed protective leg. Never raises.
+
+        The driver's caller of ``Portfolio.book_partial_exit`` (the executor's own sale and the
+        boot are the others). The total is the venue's when it gave one and the sum of the leg's
+        own fills otherwise, and one ``WARNING`` names both when they differ. A raise from the
+        ledger is a ``CRITICAL`` and ``False`` with the position as it was, so the next pass
+        retries it; an order already booked never reaches here (the caller skips it).
+        """
+        symbol = position.symbol
+        venue_total = fill.filled_quote_quantity
+        total = settlement.quote_quantity if venue_total is None else venue_total
+        source: TotalSource = "fills" if venue_total is None else "venue"
+        self._warn_if_totals_disagree(symbol, venue_total, settlement)
+        try:
+            net = self._portfolio.book_partial_exit(
+                symbol,
+                order_id=fill.order_id,
+                quantity=fill.filled_quantity,
+                quote_total=total,
+                fee=settlement.fee,
+            )
+        except Exception as exc:
+            _log.critical(
+                "Booking an executed part of the exit of %s failed",
+                symbol,
+                extra={
+                    "event": _EVENT_EXIT_PART_BOOK_FAILED,
+                    "symbol": symbol,
+                    "site": "reconciliation",
+                    "order_id": fill.order_id,
+                    "executed_qty": fill.filled_quantity,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            return False
+        _log.warning(
+            "%s: a protective leg executed only part of the position and expired; the part is "
+            "BOOKED and the remainder is sold by the executor",
+            symbol,
+            extra={
+                "event": _EVENT_EXIT_PART_BOOKED,
+                "site": "reconciliation",
+                "symbol": symbol,
+                "remaining_quantity": position.quantity,
+                "exited_quantity": position.exited_quantity,
+                "net_proceeds": net,
+                "exited_net_quote": position.exited_net_quote,
+                **quote_total_fields(total, source),
+                **settlement_fields(settlement, order_created_at=fill.order_created_at),
+            },
+        )
+        return True
+
+    def _persist_parts(self, parts: int, booked: int) -> None:
+        """Write the state once if this pass booked a part and no realised booking has already written it.
+
+        A realised booking's ``persist_ledger`` writes the whole state, positions included, so a
+        pass that booked both needs no second write. Never raises: a stale file here is one pass
+        behind and self-corrects at the next write (the executor's remainder attempt writes the
+        same state on the same bar).
+        """
+        if parts == 0 or booked > 0 or self._persist_positions is None:
+            return
+        try:
+            self._persist_positions()
+        except Exception as exc:
+            _log.critical(
+                "Booked parts could not be persisted; the state on disk is one pass stale",
+                extra={
+                    "event": _EVENT_LEDGER_UNWRITABLE,
+                    "booked": parts,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
 
     def _persist_booked(self, booked: int) -> None:
         """Save the ledger once, if this pass booked anything. Called from a ``finally``."""

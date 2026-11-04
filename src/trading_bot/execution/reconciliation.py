@@ -118,7 +118,10 @@ class ExitFill(_Frozen):
     truth for venue state -- the shape ``OrderListEntry`` already refuses when
     it declines to duplicate what a client order id encodes. Four fields is
     what booking needs; a fifth invites a reader to consult this instead of
-    the venue.
+    the venue. **ANNOTATED AT M5o P166 (H5): THERE IS A FIFTH, ``terminal``**, and it is
+    not venue state held for consultation but the one bit of the order's status the booking
+    of a PARTLY executed leg needs: whether the leg can execute more. It is derived from
+    the order by ``_exit_fill`` at the moment of the read.
 
     **``filled_quote_quantity`` MAY BE ``None`` WHILE THIS OBJECT EXISTS, and
     the two absences are different facts.** ``ProtectionAssessment.exit_fill``
@@ -152,6 +155,13 @@ class ExitFill(_Frozen):
     #: The venue's ORDER-RECORD timestamp (creation, for a resting leg), never
     #: ours and never the fill time.
     order_created_at: datetime | None = None
+    #: **M5o P166 (H5, R-OH): WHETHER THE LEG IS TERMINAL** -- it can execute no more. The only
+    #: reader is the driver's booking of a PARTLY executed leg, which books the executed part of a
+    #: terminal one and leaves a live one as it always did (H5's HALT: never act on a leg that may
+    #: still execute). **Defaults to ``False``, the cheap error**: a leg whose state nothing
+    #: stated is read as live, which refuses to book and costs a pass, where a wrongly terminal
+    #: one would book a part and let the remainder be sold against a leg still working.
+    terminal: bool = False
 
 
 class ProtectionAssessment(_Frozen):
@@ -193,6 +203,7 @@ def _exit_fill(order: Order) -> ExitFill:
         filled_quantity=order.filled_quantity,
         filled_quote_quantity=order.filled_quote_quantity,
         order_created_at=order.created_at,
+        terminal=order.status.is_closed,
     )
 
 

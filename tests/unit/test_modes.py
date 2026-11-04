@@ -7048,6 +7048,30 @@ class TestTheScanWatermark:
             assert after.saved_at >= stamped.saved_at
             assert after.pending == (_STORED_CLOSE,)
 
+    async def test_the_reconciler_is_wired_to_write_the_state_when_it_books_a_part(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P166 (H5, C6): the driver's `persist_positions` reaches the real whole-state writer.
+
+        A booked part books no realised figure, so it cannot go through `persist_ledger`; the
+        root hands the driver a writer of the whole state. Calling it must write the store, with
+        the executor's pending set carried. MUTATION: do not pass `persist_positions` (a part
+        booked by the reconciler is lost to a restart).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(pending=(_STORED_CLOSE,)))
+        stamped = store.load()
+        assert stamped is not None and stamped.saved_at is not None
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            writer = system.reconciler._persist_positions
+            assert writer is not None
+            writer()
+            after = store.load()
+            assert after is not None and after.saved_at is not None
+            assert after.saved_at >= stamped.saved_at
+            assert after.pending == (_STORED_CLOSE,)
+
     async def test_a_sale_made_before_a_tools_save_is_still_found_by_the_next_boot(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

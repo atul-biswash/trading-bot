@@ -137,7 +137,15 @@ def test_all_three_booking_lines_consume_the_helper() -> None:
     # **OVERTURNED BY M5o P166 (H5), quoted.** Old: `{"_log_booked", "_book_close",
     # "_book_resolved_close"}`. `_book_settled_part` is a FOURTH emitter: it books an executed
     # PART of an exit and writes the same settlement fields, through the same helper.
-    assert callers == {"_log_booked", "_book_close", "_book_resolved_close", "_book_settled_part"}
+    # M5o P166 (H5), C6: and the driver's `_book_part`, the same booking of an executed part at the
+    # reconciler's site, through the same helper.
+    assert callers == {
+        "_log_booked",
+        "_book_close",
+        "_book_resolved_close",
+        "_book_settled_part",
+        "_book_part",
+    }
     for module in (executor_module, driver_module):
         written = _dict_keys(module) & set(_SETTLEMENT_ONLY_KEYS)
         assert written == set(), f"{module.__name__} writes {sorted(written)} itself"
@@ -160,6 +168,8 @@ _BOOKING_EMITTERS = {
     "_book_resolved_close",
     "_book_pending",
     "_book_settled_part",
+    # C6: the reconciliation driver's twin of `_book_settled_part`.
+    "_book_part",
 }
 
 
@@ -256,7 +266,9 @@ def test_all_four_booking_lines_carry_the_entry_total_through_the_helper() -> No
     # `_book_settled_part` books a PART and so has no realised figure to set an entry total beside,
     # and `_close_dust` books the realised figure of a position whose remainder was written off and
     # names the entry total it was measured against; the set is therefore the realised bookings.
-    entry_total_emitters = (_BOOKING_EMITTERS - {"_book_settled_part"}) | {"_close_dust"}
+    entry_total_emitters = (_BOOKING_EMITTERS - {"_book_settled_part", "_book_part"}) | {
+        "_close_dust"
+    }
     runtime = _functions_calling(executor_module, "entry_total_fields") | _functions_calling(
         driver_module, "entry_total_fields"
     )

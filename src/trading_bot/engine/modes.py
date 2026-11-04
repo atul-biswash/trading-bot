@@ -3296,6 +3296,10 @@ async def live_system(
                     client=resolved_client,
                     budget=ReconciliationBudget.from_config(settings.config, timeframes=timeframes),
                     persist_ledger=_persist_ledger,
+                    # M5o H5 (R-OH (1)): a booked part books no realised figure, so it can reach
+                    # disk without a ledger; the whole state is written the way every executor
+                    # mutation writes it.
+                    persist_positions=lambda: _persist_pending(executor.pending_records()),
                 )
                 provider.on_candle(reconciler)
                 # Subscriber ONE: Option 4 resolution, after the reconciler and

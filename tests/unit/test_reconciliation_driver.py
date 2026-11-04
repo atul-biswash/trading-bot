@@ -251,6 +251,7 @@ def _driver(portfolio: Portfolio, client: _StubClient, **kwargs: object) -> Reco
         budget=kwargs.pop("budget", BUDGET),  # type: ignore[arg-type]
         clock=kwargs.pop("clock", lambda: NOW),  # type: ignore[arg-type]
         persist_ledger=kwargs.pop("persist_ledger", None),  # type: ignore[arg-type]
+        persist_positions=kwargs.pop("persist_positions", None),  # type: ignore[arg-type]
     )
 
 
@@ -662,8 +663,13 @@ def _filled_leg(
     filled_quantity: Decimal = BOOK_QTY,
     filled_quote_quantity: Decimal | None = BOOK_TOTAL,
     leg: OrderListLeg = OrderListLeg.STOP_LOSS,
+    status: OrderStatus = OrderStatus.FILLED,
 ) -> Order:
-    """A protective leg the venue reports as FILLED.
+    """A protective leg the venue reports as FILLED (or, with ``status``, in another state).
+
+    ``status`` arrived with M5o P166 (H5): a partly executed leg that is TERMINAL is now booked
+    as a part, so the tests whose subject is the REFUSAL of a partial fill drive a LIVE one
+    (``PARTIALLY_FILLED``), which still is not booked and still refuses.
 
     Routed through the REAL `classify_protection`, not a fabricated assessment:
     the driver calls the pass for real, so a fixture that hand-built an
@@ -675,7 +681,7 @@ def _filled_leg(
         symbol=symbol,
         side=OrderSide.SELL,
         type=OrderType.STOP_LOSS,
-        status=OrderStatus.FILLED,
+        status=status,
         quantity=BOOK_QTY,
         filled_quantity=filled_quantity,
         filled_quote_quantity=filled_quote_quantity,
@@ -841,10 +847,18 @@ async def test_a_fill_with_no_quote_total_books_from_its_summed_fills_with_one_f
     assert [r for r in caplog.records if getattr(r, "event", None) == "exit_book_refused"] == []
 
 
-async def test_a_partial_fill_is_not_booked(caplog: pytest.LogCaptureFixture) -> None:
-    """Row 3 -- today's behaviour, preserved rather than extended.
+async def test_a_partial_fill_on_a_live_leg_is_not_booked(caplog: pytest.LogCaptureFixture) -> None:
+    """Row 3 -- today's behaviour for a leg that may still execute: refused, nothing fetched.
 
-    MUTATION: change the completeness test from `!=` to `<`, or delete it.
+    **THE INPUT CHANGED AT M5o P166 (H5, R-OH) AND THE SUBJECT DID NOT.** This was
+    `test_a_partial_fill_is_not_booked`, driving `_filled_leg("BTCUSDT", filled_quantity=partial)`
+    -- a leg reported `FILLED`, which is TERMINAL and is now booked as a part
+    (`test_a_terminal_partial_fill_books_its_part_and_never_sells`). A leg that is still LIVE
+    (`PARTIALLY_FILLED`) may execute more, so H5's HALT stands for it: it is not booked, and it
+    makes no settlement call.
+
+    MUTATION: change the completeness test from `!=` to `<`, or delete it; drop the terminal
+    test (a live leg's part is then booked).
 
     The position keeps `UNKNOWN`, so the existing `COMMITTED_RISK_UNKNOWN`
     interlock refuses entries portfolio-wide. This commit adds no
@@ -852,7 +866,13 @@ async def test_a_partial_fill_is_not_booked(caplog: pytest.LogCaptureFixture) ->
     """
     portfolio = _portfolio(_booking_position())
     partial = Decimal("0.01000000")
-    client = _StubClient({"BTCUSDT": [_filled_leg("BTCUSDT", filled_quantity=partial)]})
+    client = _StubClient(
+        {
+            "BTCUSDT": [
+                _filled_leg("BTCUSDT", filled_quantity=partial, status=OrderStatus.PARTIALLY_FILLED)
+            ]
+        }
+    )
 
     with caplog.at_level(logging.WARNING):
         await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
@@ -981,11 +1001,19 @@ async def test_a_partial_fill_beats_a_missing_quote_total(
     abstains from the reorder -- the driver fetches for no refusal under either
     order -- and pins instead that a partial fill costs no call.
     """
+    # **OVERTURNED INPUT, M5o P166 (H5), quoted.** Old: `_filled_leg("BTCUSDT",
+    # filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)`, a `FILLED` (terminal) leg,
+    # which is now booked as a part. The LIVE leg keeps the precedence this test pins.
     portfolio = _portfolio(_booking_position())
     client = _StubClient(
         {
             "BTCUSDT": [
-                _filled_leg("BTCUSDT", filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)
+                _filled_leg(
+                    "BTCUSDT",
+                    filled_quantity=BOOK_PARTIAL,
+                    filled_quote_quantity=None,
+                    status=OrderStatus.PARTIALLY_FILLED,
+                )
             ]
         }
     )
@@ -1014,8 +1042,20 @@ async def test_a_partial_fill_beats_an_absent_cost_basis(
     describe a bookkeeping problem to an operator whose position is still
     half open.
     """
+    # OVERTURNED INPUT, M5o P166 (H5), quoted. Old: `_filled_leg("BTCUSDT",
+    # filled_quantity=BOOK_PARTIAL)` (`FILLED`, terminal, now booked as a part).
     portfolio = _portfolio(_booking_position(entry_fill_price=None))
-    client = _StubClient({"BTCUSDT": [_filled_leg("BTCUSDT", filled_quantity=BOOK_PARTIAL)]})
+    client = _StubClient(
+        {
+            "BTCUSDT": [
+                _filled_leg(
+                    "BTCUSDT",
+                    filled_quantity=BOOK_PARTIAL,
+                    status=OrderStatus.PARTIALLY_FILLED,
+                )
+            ]
+        }
+    )
 
     with caplog.at_level(logging.WARNING):
         await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
@@ -1067,11 +1107,18 @@ async def test_all_three_conditions_at_once_report_the_partial_fill(
     transpositions and could leave each pair looking locally right -- still
     fails here. Zero `get_my_trades`, as in the two above.
     """
+    # OVERTURNED INPUT, M5o P166 (H5), quoted. Old: `_filled_leg("BTCUSDT",
+    # filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)` (`FILLED`, terminal).
     portfolio = _portfolio(_booking_position(entry_fill_price=None))
     client = _StubClient(
         {
             "BTCUSDT": [
-                _filled_leg("BTCUSDT", filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)
+                _filled_leg(
+                    "BTCUSDT",
+                    filled_quantity=BOOK_PARTIAL,
+                    filled_quote_quantity=None,
+                    status=OrderStatus.PARTIALLY_FILLED,
+                )
             ]
         }
     )
@@ -1084,6 +1131,176 @@ async def test_all_three_conditions_at_once_report_the_partial_fill(
     assert "no quote total" not in reason
     assert "entry_fill_price" not in reason
     assert client.settled == []
+
+
+class TestATerminalPartialLegIsBookedAsAPart:
+    """M5o P166 (H5, R-OH (1)): U10's shape. The driver BOOKS the executed part and never sells.
+
+    The legs are `EXPIRED` having executed part of the quantity, as order 7022204's did.
+    """
+
+    @staticmethod
+    def _expired(**kwargs: object) -> Order:
+        return _filled_leg("BTCUSDT", status=OrderStatus.EXPIRED, **kwargs)  # type: ignore[arg-type]
+
+    async def test_a_terminal_partial_fill_books_its_part_and_never_sells(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One settlement, the part's cash credited, the quantity reduced, no realised, one write.
+
+        FABRICATED fill prices (the capture holds none for an expired leg). MUTATION: drop the
+        terminal test (a live leg is booked too); refuse as before; book a realised figure;
+        skip the state write (the part is lost to a restart); credit the whole position's total.
+        """
+        portfolio = _portfolio(_booking_position())
+        client = _StubClient(
+            {
+                "BTCUSDT": [
+                    self._expired(filled_quantity=BOOK_PARTIAL, filled_quote_quantity=BOOK_TOTAL)
+                ]
+            }
+        )
+        ledger_writer, state_writes = _RecordingWriter(), []
+
+        with caplog.at_level(logging.WARNING):
+            await _driver(
+                portfolio,
+                client,
+                persist_ledger=ledger_writer,
+                persist_positions=lambda: state_writes.append("w"),
+            )(_candle())
+
+        position = portfolio.positions["BTCUSDT"]
+        assert client.settled == ["777"]
+        assert position.quantity == BOOK_QTY - BOOK_PARTIAL
+        assert position.exited_quantity == BOOK_PARTIAL
+        assert position.exited_net_quote == BOOK_TOTAL
+        assert position.booked_exit_order_ids == ("777",)
+        assert portfolio.free_quote == Decimal("10000") + BOOK_TOTAL
+        assert portfolio.ledger is None
+        assert ledger_writer.calls == []
+        assert state_writes == ["w"]
+        events = [getattr(r, "event", None) for r in caplog.records]
+        assert events.count("exit_part_booked") == 1
+        assert "exit_book_refused" not in events
+
+    async def test_a_terminal_partial_with_no_quote_total_books_from_its_fills(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The 3b ruling at the driver's partial: the total is the sum of the leg's own fills.
+
+        FABRICATED absent total (`M5k-093`). MUTATION: label the source `venue`; refuse.
+        """
+        portfolio = _portfolio(_booking_position())
+        fill = Trade(
+            trade_id="1",
+            order_id="777",
+            symbol="BTCUSDT",
+            side=OrderSide.SELL,
+            quantity=BOOK_PARTIAL,
+            price=STOP,
+            quote_quantity=Decimal("790.00000000"),
+            fee=Fee(amount=Decimal("0.79000000"), asset="USDT"),
+            filled_at=NOW,
+        )
+        client = _StubClient(
+            {"BTCUSDT": [self._expired(filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)]},
+            trades={"777": [fill]},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await _driver(portfolio, client)(_candle())
+
+        booked = [r for r in caplog.records if getattr(r, "event", None) == "exit_part_booked"]
+        assert len(booked) == 1
+        assert vars(booked[0]).get("quote_total") == Decimal("790.00000000")
+        assert vars(booked[0]).get("quote_total_source") == "fills"
+        assert portfolio.positions["BTCUSDT"].exited_net_quote == Decimal("789.21000000")
+
+    async def test_a_terminal_partial_needs_no_cost_basis_to_be_booked_as_cash(self) -> None:
+        """Accumulation: the proceeds are the venue's, so an unpriced entry books its part.
+
+        MUTATION: consult the cost basis before booking a part.
+        """
+        portfolio = _portfolio(_booking_position(entry_fill_price=None))
+        client = _StubClient(
+            {
+                "BTCUSDT": [
+                    self._expired(filled_quantity=BOOK_PARTIAL, filled_quote_quantity=BOOK_TOTAL)
+                ]
+            }
+        )
+
+        await _driver(portfolio, client)(_candle())
+
+        assert portfolio.positions["BTCUSDT"].exited_quantity == BOOK_PARTIAL
+        assert portfolio.free_quote == Decimal("10000") + BOOK_TOTAL
+
+    async def test_a_leg_whose_part_is_booked_is_not_read_again_even_if_it_equals_what_is_left(
+        self,
+    ) -> None:
+        """Half the position executed: after the part is booked, the leg's quantity EQUALS the remainder.
+
+        Without the skip it would classify as a COMPLETE exit and be booked a second time through
+        `close_position`. MUTATION: delete the booked-order skip ahead of the classification.
+        """
+        position = _booking_position()
+        portfolio = _portfolio(position)
+        half = BOOK_QTY / 2
+        portfolio.book_partial_exit(
+            "BTCUSDT",
+            order_id="777",
+            quantity=half,
+            quote_total=BOOK_TOTAL,
+            fee=Fee(amount=Decimal("0"), asset="USDT"),
+        )
+        free = portfolio.free_quote
+        client = _StubClient(
+            {"BTCUSDT": [self._expired(filled_quantity=half, filled_quote_quantity=BOOK_TOTAL)]}
+        )
+
+        await _driver(portfolio, client)(_candle())
+
+        assert client.settled == []
+        assert "BTCUSDT" in portfolio.positions
+        assert portfolio.ledger is None
+        assert portfolio.free_quote == free
+
+    async def test_a_part_the_ledger_refuses_is_a_critical_and_leaves_the_position_as_it_was(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A fee in another asset cannot be subtracted: refused before any write, said at CRITICAL.
+
+        MUTATION: swallow the failure silently (no line), or write before refusing.
+        """
+        portfolio = _portfolio(_booking_position())
+        bnb = Trade(
+            trade_id="1",
+            order_id="777",
+            symbol="BTCUSDT",
+            side=OrderSide.SELL,
+            quantity=BOOK_PARTIAL,
+            price=STOP,
+            quote_quantity=Decimal("790.00000000"),
+            fee=Fee(amount=Decimal("0.001"), asset="USDT"),
+            filled_at=NOW,
+        )
+        # A fee in the QUOTE asset that exceeds the proceeds: `book_partial_exit` refuses it.
+        too_big = bnb.model_copy(update={"fee": Fee(amount=Decimal("900"), asset="USDT")})
+        client = _StubClient(
+            {"BTCUSDT": [self._expired(filled_quantity=BOOK_PARTIAL, filled_quote_quantity=None)]},
+            trades={"777": [too_big]},
+        )
+
+        with caplog.at_level(logging.WARNING):
+            await _driver(portfolio, client)(_candle())
+
+        failed = [r for r in caplog.records if getattr(r, "event", None) == "exit_part_book_failed"]
+        assert len(failed) == 1
+        assert failed[0].levelno == logging.CRITICAL
+        position = portfolio.positions["BTCUSDT"]
+        assert position.exited_quantity == Decimal("0")
+        assert portfolio.free_quote == Decimal("10000")
 
 
 async def test_the_absent_cost_basis_refusal_names_the_cost_basis(
@@ -1142,9 +1359,20 @@ async def test_each_refusal_states_this_callers_consequence(
     dropping row 3's passes; and row 2's clause is asserted absent from both,
     because nothing refuses with it any more.
     """
-    # Row 3 -- a partial fill.
+    # Row 3 -- a partial fill, on a LIVE leg. (OVERTURNED INPUT, M5o P166 (H5), quoted. Old:
+    # `_filled_leg("BTCUSDT", filled_quantity=BOOK_PARTIAL)`, `FILLED` and terminal, now booked.)
     portfolio = _portfolio(_booking_position())
-    client = _StubClient({"BTCUSDT": [_filled_leg("BTCUSDT", filled_quantity=BOOK_PARTIAL)]})
+    client = _StubClient(
+        {
+            "BTCUSDT": [
+                _filled_leg(
+                    "BTCUSDT",
+                    filled_quantity=BOOK_PARTIAL,
+                    status=OrderStatus.PARTIALLY_FILLED,
+                )
+            ]
+        }
+    )
     with caplog.at_level(logging.WARNING):
         await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
     partial = _two_condition_refusal(caplog)

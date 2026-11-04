@@ -3791,6 +3791,12 @@ mechanism.**
 `execution/reconciliation.py`** — the two callers that would have to agree on
 what an absent `ExitFill` means.
 
+> **FIRED AT M5o P166 (C6, R-OH) AND REAFFIRMED.** The commit edits `_book_exits` (a leg whose part is already booked is skipped
+> ahead of the classification, and a PARTIALLY executed leg that is TERMINAL has its part settled once and booked) and adds a
+> `terminal` field to `ExitFill`, set by `_exit_fill`, which both of `reconciliation.py`'s fill sites call. **What the two callers
+> must agree on is untouched:** an ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED` with none still escalates
+> as `exit_unbookable`. The new branch concerns a PRESENT fill, and the live partial leg still refuses as it did.
+
 ### A6. Two adjacent lines read as a booking overriding a refusal — NOT a control defect
 
 A warning and a booking landed one second apart on 2026-09-18. Derived from the
@@ -3832,6 +3838,10 @@ then.
 
 *Arming condition:* **whoever next edits the orphan guard or its caller in
 `_book_exits`.**
+
+> **FIRED AT M5o P166 (C6) AND REAFFIRMED: THE GUARD IS UNTOUCHED.** The commit adds a booked-order skip and a terminal-partial
+> branch to `_book_exits`'s loop, both AFTER the guard, so the guard's text and logic are as C50 left them. It still raises, and
+> still nothing reports it beyond the phase failure.
 
 > **FIRED AT M5l P94 (C50) AND REAFFIRMED: THE GUARD'S TEXT CHANGED, ITS LOGIC
 > DID NOT.** The `ValueError`'s message said *"booking it would silently no-op"*,
