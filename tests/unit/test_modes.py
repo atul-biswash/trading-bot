@@ -6884,17 +6884,20 @@ class TestTheScanWatermark:
         """A save that raises is a WARNING and a retry in 60 s; `last` does not move.
 
         Sleeps: the full interval, then the retry wait, then the full interval again (the
-        successful save moved `last`). MUTATION: let the exception escape (the watermark
-        task dies silently); move `last` on the failure (the retry is skipped and the file
-        looks newer than it is).
+        successful save moved `last`). **THE SECOND ATTEMPT'S TIME IS ASSERTED, and it is the
+        assertion that makes the next mutation visible** (`M5o-161`): a failure that moved
+        `last` produces the SAME sleeps (3600, 60, 3600), because its retry is simply an
+        interval late, so only WHEN each attempt ran tells it from the right loop. MUTATION:
+        let the exception escape (the watermark task dies silently); move `last` on the failure
+        (the retry slips from a minute to an hour and the file looks newer than it is).
         """
         from trading_bot.engine.modes import _watermark_loop
 
         time = _FakeTime(_T0, stop_at=_T0 + timedelta(hours=3))
-        attempts: list[int] = []
+        attempts: list[datetime] = []
 
         def save() -> None:
-            attempts.append(len(attempts))
+            attempts.append(time.now)
             if len(attempts) == 1:
                 raise OSError("disk full")
 
@@ -6908,6 +6911,8 @@ class TestTheScanWatermark:
 
         assert time.sleeps[:3] == [3600.0, 60.0, 3600.0]
         assert len(attempts) >= 2
+        assert attempts[0] == _T0 + timedelta(hours=1)  # the first, which fails
+        assert attempts[1] == _T0 + timedelta(hours=1, minutes=1)  # the retry, a minute later
         failed = [
             r
             for r in caplog.records
