@@ -6213,7 +6213,8 @@ class TestTheBootRestoresASaleOwedToTheBooks:
 
         after = store.load()
         assert after is not None
-        (record,) = after.positions
+        assert len(after.positions) == 1
+        record = after.positions[0]
         assert record.pending_booking == owed.pending_booking
         assert record.sale_settlement_attempts == 0
 
