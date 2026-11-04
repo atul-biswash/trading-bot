@@ -2080,25 +2080,141 @@ async def test_a_get_all_orders_read_is_retried_on_a_connection_error() -> None:
     assert len(orders) == 1
 
 
-async def test_the_port_default_for_get_all_orders_raises_and_never_answers_no_orders() -> None:
-    """M5o-119: the method is non-abstract, so a client without it must fail LOUDLY.
+def test_get_all_orders_is_abstract_on_the_port() -> None:
+    """R-OG-2 (e): the method is abstract, so a client that does not define it cannot be built.
 
-    A default that returned `[]` would make the boot's scan report a clean census over a
-    client that cannot list. FAILS ON: a default of `[]`; making the method abstract (the
-    first assertion; `ReplayClient` would then need an edit).
+    **OVERTURNED BY R-OG-2 (e) (M5o P165), quoted.** The P164 test was
+    `test_the_port_default_for_get_all_orders_raises_and_never_answers_no_orders`, whose first
+    assertion was `assert "get_all_orders" not in ExchangeClient.__abstractmethods__` and whose
+    second called the port's raising default. The ruling makes the method abstract, so the first
+    assertion inverts and the second has no default to call. The subject, that no client ever
+    answers "no orders" for a listing it cannot serve, is kept by the explicit refusal below and
+    by the census. FAILS ON: restoring a default body (the method then leaves
+    `__abstractmethods__`).
     """
-    assert "get_all_orders" not in ExchangeClient.__abstractmethods__
+    assert "get_all_orders" in ExchangeClient.__abstractmethods__
 
-    class _Stand:
-        """Stands in for `self`: an ABC with abstract methods cannot be built to call a default."""
 
-    with pytest.raises(NotImplementedError, match="get_all_orders"):
-        await ExchangeClient.get_all_orders(
-            _Stand(),  # type: ignore[arg-type]
-            "BTCUSDT",
-            start_time=_ALL_ORDERS_START,
-            end_time=_ALL_ORDERS_END,
+def test_a_client_missing_only_get_all_orders_cannot_be_instantiated_and_the_error_names_it() -> (
+    None
+):
+    """The type check catches a missing method: the instance cannot be built, and the error says which.
+
+    The double defines EVERY other abstract method, so `get_all_orders` is the only name the
+    error can carry. FAILS ON: a default body on the port (the instance then builds).
+    """
+
+    async def _stub(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    others = dict.fromkeys(ExchangeClient.__abstractmethods__ - {"get_all_orders"}, _stub)
+    almost = type("AlmostAClient", (ExchangeClient,), others)
+
+    with pytest.raises(TypeError, match="get_all_orders") as caught:
+        almost()  # type: ignore[abstract]
+
+    assert "get_all_order_lists" not in str(caught.value).replace("get_all_orders", "")
+
+
+def test_every_concrete_adapter_defines_get_all_orders_itself() -> None:
+    """A census over every concrete `ExchangeClient` the package ships: none inherits a stub.
+
+    Imported by name so the subclasses exist when `__subclasses__` is read. A subclass of the
+    port in `src` that is concrete and whose `get_all_orders` is the port's own would be a
+    default that answers; the method is abstract, so that cannot be built, and this pins that
+    each real adapter carries its own. FAILS ON: a new adapter that satisfies the port by
+    inheriting a body.
+    """
+    import importlib
+
+    importlib.import_module("trading_bot.backtesting.replay")
+
+    def _walk(cls: type) -> list[type]:
+        found: list[type] = []
+        for sub in cls.__subclasses__():
+            found.append(sub)
+            found.extend(_walk(sub))
+        return found
+
+    concrete = [
+        cls
+        for cls in _walk(ExchangeClient)
+        if cls.__module__.startswith("trading_bot.")
+        and not getattr(cls, "__abstractmethods__", None)
+    ]
+    assert {cls.__name__ for cls in concrete} >= {"BinanceClient", "ReplayClient"}
+    for cls in concrete:
+        assert cls.get_all_orders is not ExchangeClient.get_all_orders, cls.__name__
+
+
+async def test_the_replay_client_refuses_get_all_orders_by_name() -> None:
+    """R-OG-2 (e): an adapter that cannot serve the method implements an explicit refusal.
+
+    FAILS ON: returning `[]`, which would make a backtest's boot scan report a clean census;
+    raising without naming the method.
+    """
+    from trading_bot.backtesting.replay import ReplayClient, ReplayUnsupportedError
+
+    client = ReplayClient.__new__(ReplayClient)
+
+    with pytest.raises(ReplayUnsupportedError, match="get_all_orders"):
+        await client.get_all_orders(
+            "BTCUSDT", start_time=_ALL_ORDERS_START, end_time=_ALL_ORDERS_END
         )
+
+
+async def test_get_all_orders_continues_from_an_order_id_with_no_times() -> None:
+    """R-OG-2 (c): a continuation sends `orderId` as an integer and NO `startTime` or `endTime`.
+
+    The combination with a window is not documented as supported, so the second form carries
+    none. FAILS ON: sending the window beside the id; sending the id as a string.
+    """
+    client = AsyncMock()
+    client.get_all_orders.return_value = [OPEN_ORDER]
+    bc = _make(client)
+
+    orders = await bc.get_all_orders("BTCUSDT", from_order_id="112", limit=1000, timeout_s=3.0)
+
+    client.get_all_orders.assert_awaited_once_with(
+        symbol="BTCUSDT",
+        recvWindow=5000,
+        orderId=112,
+        limit=1000,
+        requests_params={"timeout": 3.0},
+    )
+    assert [order.order_id for order in orders] == ["111"]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "why"),
+    [
+        (
+            {"start_time": _ALL_ORDERS_START, "end_time": _ALL_ORDERS_END, "from_order_id": "5"},
+            "both forms",
+        ),
+        ({"start_time": _ALL_ORDERS_START, "from_order_id": "5"}, "a window end and an id"),
+        ({}, "neither form"),
+        ({"start_time": _ALL_ORDERS_START}, "a window with no end"),
+        ({"end_time": _ALL_ORDERS_END}, "a window with no start"),
+    ],
+    ids=["both", "half_window_and_id", "neither", "no_end", "no_start"],
+)
+async def test_get_all_orders_refuses_any_combination_the_venue_is_not_documented_to_take(
+    kwargs: dict[str, object], why: str
+) -> None:
+    """R-OG-2 (c): exactly one form, checked BEFORE any call (M5o-146).
+
+    MUTATION: drop the combined-form check (the unmeasured request is sent); drop the
+    neither-form check (a call with no bound is sent). The venue's reply to a combination
+    cannot be read here, so the port refuses to ask.
+    """
+    client = AsyncMock()
+    bc = _make(client)
+
+    with pytest.raises(ValueError):
+        await bc.get_all_orders("BTCUSDT", **kwargs)  # type: ignore[arg-type]
+
+    client.get_all_orders.assert_not_awaited(), why
 
 
 #: The BUY leg of order list 171948, copied VERBATIM out of the same capture as

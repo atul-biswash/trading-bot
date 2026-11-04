@@ -246,11 +246,23 @@ class FakeRootClient(ExchangeClient):
         quote_assets: Mapping[str, str] | None = None,
         all_orders: Mapping[str, list[Order]] | None = None,
         all_orders_error: Exception | None = None,
+        all_orders_error_on_call: int | None = None,
+        all_orders_pages: list[list[Order]] | None = None,
     ) -> None:
         #: R-OG-1 (b): what the boot's listing of recent orders returns, by symbol.
         self._all_orders = dict(all_orders) if all_orders is not None else {}
         self._all_orders_error = all_orders_error
+        #: R-OG-2 (c): the 1-based call number the error is raised on (`None` is every call),
+        #: so a test can let page one through and fail page two.
+        self._all_orders_error_on_call = all_orders_error_on_call
+        #: Pages answered in call order INSTEAD of the scripted listing, for a venue that
+        #: misbehaves (a page that does not advance, ids that descend).
+        self._all_orders_pages = all_orders_pages
         self.all_orders_calls: list[tuple[str, datetime, datetime, int | None]] = []
+        self.all_orders_continuations: list[tuple[str, str, int | None]] = []
+        self.all_orders_log: list[
+            tuple[str, datetime | None, datetime | None, str | None, int | None]
+        ] = []
         self._balances = (
             balances
             if balances is not None
@@ -397,28 +409,62 @@ class FakeRootClient(ExchangeClient):
         self,
         symbol: str,
         *,
-        start_time: datetime,
-        end_time: datetime,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        from_order_id: str | None = None,
         limit: int | None = None,
         timeout_s: float | None = None,
         attempts: int | None = None,
     ) -> list[Order]:
         """The boot's listing of its own recent orders. Empty by default: the ordinary boot.
 
-        R-OG-1 (b). Every boot over a file that holds a save time reaches it, so a raise
-        here would make the fixture, not the code, decide the result. It answers by symbol,
-        returns only the orders created inside the window it was asked about, and records
-        every call so a test can read the windows.
+        R-OG-1 (b), R-OG-2 (c). Every boot over a file that holds a save time reaches it, so
+        a raise here would make the fixture, not the code, decide the result. It answers by
+        symbol in ASCENDING order id, as the venue is DOCUMENTED to, in the port's two forms
+        and no other: a window returns the orders created inside it, a continuation the
+        orders whose id is at least ``from_order_id``; either form returns at most ``limit``
+        (the venue's default of 500 when none is stated). Windowed calls are recorded in
+        ``all_orders_calls`` (so a test can read the windows), continuations in
+        ``all_orders_continuations``, and every call in ``all_orders_log``. A scripted
+        ``all_orders_pages`` answers calls in order instead, for a venue that misbehaves.
         """
-        self.all_orders_calls.append((symbol, start_time, end_time, limit))
+        if (from_order_id is None) == (start_time is None or end_time is None) or (
+            from_order_id is not None and (start_time is not None or end_time is not None)
+        ):
+            raise ValueError("the fake serves a window or a continuation, never both or neither")
+        self.all_orders_log.append((symbol, start_time, end_time, from_order_id, limit))
         self._journal.append(f"all_orders:{symbol}")
-        if self._all_orders_error is not None:
+        if from_order_id is None:
+            self.all_orders_calls.append((symbol, start_time, end_time, limit))  # type: ignore[arg-type]
+        else:
+            self.all_orders_continuations.append((symbol, from_order_id, limit))
+        call_number = len(self.all_orders_log)
+        if self._all_orders_error is not None and (
+            self._all_orders_error_on_call is None or self._all_orders_error_on_call == call_number
+        ):
             raise self._all_orders_error
-        return [
-            order
-            for order in self._all_orders.get(symbol, [])
-            if order.created_at is None or start_time <= order.created_at <= end_time
-        ]
+        if self._all_orders_pages is not None:
+            return list(self._all_orders_pages[call_number - 1])
+        # Numeric ids ascend; a test's non-numeric id (`SELL-9`) sorts after them and is never
+        # reached by a continuation, which is a numeric cursor.
+        everything = sorted(
+            self._all_orders.get(symbol, []),
+            key=lambda order: (0, int(order.order_id)) if order.order_id.isdigit() else (1, 0),
+        )
+        if from_order_id is not None:
+            chosen = [
+                order
+                for order in everything
+                if order.order_id.isdigit() and int(order.order_id) >= int(from_order_id)
+            ]
+        else:
+            assert start_time is not None and end_time is not None
+            chosen = [
+                order
+                for order in everything
+                if order.created_at is None or start_time <= order.created_at <= end_time
+            ]
+        return chosen[: 500 if limit is None else limit]
 
     async def create_otoco_order_list(  # pragma: no cover
         self,

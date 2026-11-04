@@ -693,28 +693,42 @@ class BinanceClient(BaseExchangeClient):
         self,
         symbol: str,
         *,
-        start_time: datetime,
-        end_time: datetime,
+        start_time: datetime | None = None,
+        end_time: datetime | None = None,
+        from_order_id: str | None = None,
         limit: int | None = None,
         timeout_s: float | None = None,
         attempts: int | None = None,
     ) -> list[Order]:
-        """Every order on ``symbol`` created in ``[start_time, end_time]``. See the port. R-OG-1 (b).
+        """Orders on ``symbol``: a window, or a continuation from an order id. See the port. R-OG-2.
 
         ``GET /api/v3/allOrders``, IP weight 20 (DOCUMENTED), the window at most 24 hours.
-        ``startTime`` and ``endTime`` are sent as integer milliseconds and a naive
-        ``datetime`` is refused, for :meth:`get_klines`' reason. **NOTHING IS FILTERED HERE**:
+        **EXACTLY ONE FORM, checked before any call:** ``start_time`` with ``end_time``, sent
+        as integer milliseconds (a naive ``datetime`` is refused, for :meth:`get_klines`'
+        reason), or ``from_order_id``, sent as an integer ``orderId`` with NO times. The
+        combination is not documented as supported and cannot be measured without a venue
+        call, so it raises ``ValueError`` and is never sent. **NOTHING IS FILTERED HERE**:
         foreign orders are returned with ours, because the one caller recognises ours by
         parsing an identifier and needs the rest to be able to say it ignored them. Each row
         goes through ``to_order``, so a negative ``cummulativeQuoteQty`` reads as absent
         (Decision 3). Idempotent: a read, so ``_call``'s default policy applies.
         """
-        params: dict[str, Any] = {
-            "symbol": symbol,
-            "startTime": _epoch_ms(start_time, "start_time"),
-            "endTime": _epoch_ms(end_time, "end_time"),
-            "recvWindow": self._recv_window,
-        }
+        has_window = start_time is not None or end_time is not None
+        if has_window and from_order_id is not None:
+            raise ValueError(
+                "get_all_orders takes a window or an order id to continue from, never both: "
+                "the combination is not documented as supported"
+            )
+        if from_order_id is None and (start_time is None or end_time is None):
+            raise ValueError(
+                "get_all_orders needs a window (start_time and end_time) or from_order_id"
+            )
+        params: dict[str, Any] = {"symbol": symbol, "recvWindow": self._recv_window}
+        if from_order_id is not None:
+            params["orderId"] = int(from_order_id)
+        elif start_time is not None and end_time is not None:  # the checks above leave no other
+            params["startTime"] = _epoch_ms(start_time, "start_time")
+            params["endTime"] = _epoch_ms(end_time, "end_time")
         if limit is not None:
             params["limit"] = limit
         raw = await self._call(

@@ -128,6 +128,10 @@ class ReadOnlyClient(ExchangeClient):
         self.calls.append("get_all_order_lists")
         return list(self._lists)
 
+    async def get_all_orders(self, symbol: str, **_kwargs: Any) -> list[Order]:
+        # R-OG-2 (e): abstract on the port, and the release tool's preview never lists orders.
+        raise NotImplementedError("the release tool's preview does not list recent orders")
+
     async def get_order(
         self,
         symbol: str,

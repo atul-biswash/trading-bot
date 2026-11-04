@@ -194,6 +194,12 @@ class FakeExchangeClient(ExchangeClient):
     ) -> list[OrderList]:
         raise NotImplementedError
 
+    async def get_all_orders(  # pragma: no cover
+        self, symbol: str, **_kwargs: object
+    ) -> list[Order]:
+        # R-OG-2 (e): the port method is abstract, so a double that is not asked for it refuses.
+        raise NotImplementedError
+
     async def create_otoco_order_list(  # pragma: no cover
         self,
         request: OtocoOrderListRequest,

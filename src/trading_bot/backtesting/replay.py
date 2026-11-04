@@ -180,6 +180,11 @@ class ReplayClient(ExchangeClient):
     async def get_all_order_lists(self, *args: Any, **kwargs: Any) -> list[OrderList]:
         raise _unsupported("get_all_order_lists")
 
+    async def get_all_orders(self, *args: Any, **kwargs: Any) -> list[Order]:
+        # R-OG-2 (e): the port method is abstract, and an adapter that cannot serve it
+        # refuses by name. A backtest places no order, so it has no recent orders to list.
+        raise _unsupported("get_all_orders")
+
     async def create_otoco_order_list(
         self, request: OtocoOrderListRequest, *args: Any, **kwargs: Any
     ) -> OrderList:
