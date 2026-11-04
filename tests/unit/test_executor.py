@@ -2963,6 +2963,32 @@ class TestTheCloseExecutes:
         assert portfolio.ledger is not None
         assert portfolio.ledger.realised_pnl == D("2.25000000")
 
+    async def test_a_sale_that_executed_nothing_still_goes_naked_as_it_always_did(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A first sale with NOTHING executed is not a partial execution: R-OH does not reach it.
+
+        It answered `PARTIAL_FILL` before M5o P166 only because `0 != position.quantity`, and went
+        naked with `close_partial_fill`; the guard above `_handle_sale` keeps exactly that. No
+        part is booked, no settlement is read, and the position keeps its whole quantity.
+        MUTATION: remove the guard (the zero sale reaches `_handle_sale`, tries to settle and
+        books or defers something that never happened).
+        """
+        client = _selling_client(sell_answer=sell_fill(executed=D("0"), total=None))
+        executor, _, portfolio = build(client=client, portfolio=_held())
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert client.venue_calls == FULL_CLOSE
+        naked = _records(caplog, "close_position_naked")
+        assert len(naked) == 1
+        assert vars(naked[0]).get("reason") == "close_partial_fill"
+        assert _records(caplog, "exit_part_booked") == []
+        assert portfolio.positions[SYMBOL].quantity == CLOSE_QTY
+        assert portfolio.positions[SYMBOL].exited_quantity == D("0")
+        assert portfolio.ledger is None
+
     async def test_a_partial_fill_books_its_part_and_keeps_the_rest(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
