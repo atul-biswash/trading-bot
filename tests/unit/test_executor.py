@@ -67,6 +67,7 @@ from trading_bot.execution.executor import (
     PendingClose,
     PendingPlacement,
 )
+from trading_bot.execution.reconciliation_driver import ReconciliationBudget, ReconciliationDriver
 from trading_bot.execution.resolution import PlacementOutcome, PlacementVerdict
 
 D = Decimal
@@ -6439,6 +6440,56 @@ class TestNoSaleEndsUnbooked:
         assert position.entry_settlement_attempts == attempts
         assert orphans == []
         assert portfolio.positions.get(SYMBOL) is position
+
+    async def test_g1_end_to_end_the_bound_records_the_sale_and_the_driver_books_it_later(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """G1 whole: the sale's fills are unreadable for five bars, then read, and the trade books.
+
+        The executor test and the driver test each cover one half and neither covers the SEAM:
+        the position the executor leaves is the one the driver's fixture assumes. This drives
+        the executor to the bound on one portfolio and hands that very portfolio to a real
+        driver on the next bar. Six reads fail (Site A's and five bars'), the seventh answers
+        with the sell's fills. 51.25 - (98 x 0.5) = 2.25, credited once: the balance rises by
+        the sale's 51.25 and the ledger by 2.25. MUTATION: any of the C4/C5 mutations that
+        sever the recorded booking from the driver's reader (the sale's order id, its
+        quantity, or the unmeasured shape) leaves the position unbooked.
+        """
+        down = self._timeout()
+        client = _settling_client([], down, down, down, down, down, [sell_trade()])
+        portfolio = _held()
+        executor, _, _ = build(client=client, portfolio=portfolio)
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+        for minute in range(1, 6):
+            await executor(_bar(minute))
+
+        left = portfolio.positions.get(SYMBOL)
+        assert left is not None
+        assert left.pending_booking is not None and not left.pending_booking.measured
+        assert portfolio.ledger is None
+        free_before = portfolio.free_quote
+
+        driver = ReconciliationDriver(
+            portfolio=portfolio,
+            client=client,  # type: ignore[arg-type]
+            budget=ReconciliationBudget(
+                dedup_interval=timedelta(minutes=1), max_calls=3, timeout_s=3.0, attempts=1
+            ),
+            clock=lambda: BAR + timedelta(minutes=6),
+        )
+        with caplog.at_level(logging.INFO):
+            await driver(_bar(6))
+
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.free_quote == free_before + SELL_TOTAL
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("2.25")
+        assert portfolio.ledger.trades_count == 1
+        # By event across every logger: `_records` selects the executor's logger, and this line
+        # is the DRIVER's (logger name is the selector, not position -- CLAUDE.md).
+        lines = [r for r in caplog.records if vars(r).get("event") == "close_booked"]
+        assert len(lines) == 1
+        assert vars(lines[0]).get("booked_after_pending") is True
 
     async def test_the_bound_records_a_sale_with_no_cost_basis_as_owing_both_legs(self) -> None:
         """No basis: the entry leg is owed too, and starts from zero attempts.
