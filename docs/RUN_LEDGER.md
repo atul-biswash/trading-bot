@@ -9461,3 +9461,70 @@ Each row is the outcome section 101 predicted and the test that now holds it at 
 - `M5o-141`: two reach errors, both extra kills: p07's (the timeout-line test reads a text that depends on whether the basis was known) and q01's (a P163 test asserts the recorded order id). Both predicted from the mutated state rather than from what the tests read. MEASURED.
 - `M5o-142`: the two defensive orphan branches in `_resolve_close` (a `NO_COST_BASIS` verdict with no position, and a refused guard with no position) are unreachable under the ladder, route to `_hold_orphan_sale`, and are exercised by no test and no mutation. UNMEASURED.
 - `M5o-143`: G2's order differs from section 101's prediction: the driver reads the sale leg first and the entry second inside one pass, so pass 1 attempts both. The outcome (booked once, after both) is as predicted. MEASURED.
+
+## 104. M5o P165 H2c (R-OG-2): the design, the fixtures and their predicted outcomes, the boot's calls for a three-day gap, and the existing tests that change, committed before any code (P165 C2, R-T, R-DQ)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **No code has been written when this section is committed.** HEAD at the survey was `6f43388`; the charter's section 15 is `710bae9`. No venue call is made in P165, so every venue-behaviour claim below is DOCUMENTED or UNMEASURED and says so.
+
+### 1. The design the predictions are of
+
+1. **(e) `get_all_orders` is abstract.** `ExchangeClient.get_all_orders` loses its raising default and gains `@abstractmethod`. Its signature becomes `(symbol, *, start_time=None, end_time=None, from_order_id=None, limit=None, timeout_s=None, attempts=None)`, and the contract is: **a window (both times) or an order id to continue from, never both and never neither**; the adapter raises `ValueError` on any other combination, so the unmeasured combination cannot be sent. The implementers are `BinanceClient` (real), `ReplayClient` (the explicit refusal, in its existing `_unsupported` pattern, naming `get_all_orders`), and the test doubles `FakeRootClient` (real, scripted), `FakeExchangeClient` in `test_market_data.py` and `ReadOnlyClient` in `test_release_position.py` (each an explicit refusal). `BaseExchangeClient` stays abstract. A subclass without the method cannot be instantiated, which is how "the type check catches a missing method" is held at run time; `mypy` holds it at the call sites.
+2. **(c) The scan pages by `orderId` and refuses only if paging fails.** Per pair per window: the first page is the windowed query at `limit=1000`. A full page continues with `from_order_id` set to the last id plus one and **no times** (DOCUMENTED form: *"If orderId is set, it will get orders >= that orderId"*), collecting until a short page or the first order created after the window's end. A **paging failure** is a failed call, a page whose last id does not exceed the id it was asked from, ids that do not ascend within a page, or more than 50 pages for one window; it raises the boot-refusing `ConfigError` naming the pair and window, as a failed listing does. The full-page refusal of P164 is **removed**.
+3. **(d) Accounting is by sale order id.** The ids that claim a sale outright: held orphans and pending bookings, as now. The (symbol, entry bar) key is **removed**. In its place each position record and each pending record holds three **slots**, the ids it derives (the close sell and the two protective legs, `close_client_order_id` and `client_order_id(..., SL|TP, generation)`), and each slot absorbs **one** filled SELL: the lowest order id carrying that client id. A filled SELL of ours that no id claims and no free slot absorbs is an orphan. Every filled SELL of ours therefore maps to one record or is an orphan; a second sale carrying an already-absorbed id is flagged **by its order id**.
+4. **(b) The watermark is `saved_at`, written hourly.** `_WatermarkWriter` is a candle subscriber in `live_system`, registered after the executor, that calls the existing pending writer (so the ledger, history, positions and orphan sales are read live as on every save) whenever the clock is an hour past its last save. Its `last` starts at the file's `saved_at` (or the epoch if there is none), so the first candle after a long gap saves at once. It never raises: a failed save is a WARNING, retried on the next candle. `OrderExecutor` gains a read-only `pending_records()` returning a tuple. No schema change.
+5. **(a) The derivation pin.** One test asserts `client_order_id(symbol, entry_bar_time, WORKING, generation)` for a fixed position against literal strings, and that `_retry_one_entry` queries exactly that string for a position whose `order_list_id` carries a generation. No `src` change.
+6. **The P163 unpack.** `test_f7_the_restored_sale_survives_the_boot_save_exactly`'s `(record,) = after.positions` becomes a length assertion and an index.
+
+### 2. Fixtures, and the outcome each will show
+
+| # | Fixture | Predicted outcome |
+|---|---|---|
+| F1 | a quiet three-day run, then a restart | the writer saves once per hour of simulated candles (72 or 73 saves over 72 hours, none more than 3,660 s after the last); the file's `saved_at` is within an hour of the end; the restart's scan is **one window and one call per pair** |
+| F1b | the same restart with the writer absent (the P164 behaviour, a file three days and a few minutes old) | **four windows per pair**, the first three of 24 hours and the last of the remainder: the watermark is what shortens the scan |
+| F2 | a 1,000-order page followed by a second page of 5 | no refusal; the second call carries `from_order_id` = last id + 1 and **no times**; the 1,005 orders are all seen; **two calls** for that pair and window; an orphan on the second page is found |
+| F3a | the second page's call fails | the boot refuses, naming the pair and window, and the file is byte-identical afterwards |
+| F3b | a second page that does not advance (its last id is not above the id it was asked from) | the same refusal |
+| F3c | ids that descend within a page | the same refusal |
+| F4 | a recorded position (its pending booking carries sale `7001`) with a second filled SELL `7002` carrying the same close id | `7001` is accounted for by its id, `7002` is flagged as an orphan **by its order id**; one CRITICAL, one record; and a position record with no sale and two filled SELLs carrying its close id absorbs the lower and flags the higher |
+| F5 | an adapter without `get_all_orders` | `ReplayClient.get_all_orders` raises `ReplayUnsupportedError` naming the method; a subclass of `ExchangeClient` lacking it raises `TypeError` on instantiation; a census over every concrete subclass found by import finds the method defined on each |
+| F6 | the derivation pin | the literal ids match; the entry read addresses the derived id and the generation parsed from `order_list_id` |
+| F7 | the P163 unpack | the test asserts the length and reads by index |
+
+### 3. The boot's calls for a three-day quiet gap
+
+DOCUMENTED weight 20 per `allOrders` call. Two enabled pairs, as the tests use. A full page adds one call per extra page.
+
+| Case | Windows per pair | Calls | Weight |
+|---|---|---|---|
+| a **quiet three-day RUN** then a restart, with the hourly watermark | 1 (the gap is at most an hour plus one candle) | 2 | **40** |
+| the same with no writer, the file 72 hours and a few minutes old (P164) | 4 (24 + 24 + 24 + the remainder) | 8 | **160** |
+| the bot **stopped** for three days, the last watermark an hour or less before the stop | 4 (the gap is 72 hours plus at most an hour) | 8 | **160** |
+| a stop of exactly 72 hours with a watermark at the stop | 3 | 6 | 120 |
+
+**The watermark shortens a quiet run and cannot shorten downtime** (`M5o-148`, REASONED): the scan has to cover the time the bot was not writing, and downtime is that time.
+
+### 4. Existing tests that change, predicted before they are written
+
+By the ruled-overturn authority, the ruling being R-OG-2 (c) and (e), each keeping its subject:
+- `test_g9_a_full_page_refuses_the_boot` (P164): a full page no longer refuses. It is **replaced** by F2 and F3, and its old assertion, `pytest.raises(ConfigError, match="page limit")` over a page of 1,000 foreign orders, is quoted in the commit.
+- `test_the_port_default_for_get_all_orders_raises_and_never_answers_no_orders` (P164): its first assertion, `"get_all_orders" not in ExchangeClient.__abstractmethods__`, is inverted. Its subject, that a client without the method never answers "no orders", is kept by F5.
+- Helpers, no assertion: `FakeRootClient.get_all_orders` (the new parameter and paging), `FakeExchangeClient` and `ReadOnlyClient` (a refusal each).
+- `test_a_sale_a_record_accounts_for_is_not_an_orphan` is expected **unchanged**: its ETH record absorbs its own close id, its booking and held orphan claim by id.
+- The `BinanceClient` request tests are expected unchanged: they send a window, which is still sent as before.
+- **Predicted: 2 changed assertions and 3 helpers.**
+
+**Predicted new tests: about 22 (range 16 to 28).** **Gate: about 5780 passed (range 5774 to 5786), 4 skipped**, from 5758 at `6f43388`. `ruff format` and `mypy` file counts do not move (no new file in `src`, `tests` or `scripts`).
+
+### 5. Not measurable here, and said so
+
+No venue call is made, so these are UNMEASURED and the design chooses the reading whose wrong answer is cheap: whether `allOrders` returns ascending by `orderId` (a descending answer trips the ascending check and refuses the boot); whether `orderId` ignores a window (so the continuation sends no times); and what `allOrders` returns for orders older than the venue's retention (the page carried no note, `M5o-117`).
+
+### 6. Arming audit
+
+The register is run before each code commit and the result is recorded in that commit's message, so the rule's cheaper form is used this time. Conditions expected to fire: those naming `live_system`, `_persist_pending` and `_persist_ledger`, the `ExchangeClient` port, and the executor. The survey's mutations and predicted kills are committed in a later section, before the survey runs.
+
+### 7. Findings recorded by this section
+
+- `M5o-146`: after its first page the scan sends `orderId` alone, because the combination of `orderId` with `startTime` and `endTime` is not documented as supported and cannot be measured here; the port refuses the combination. DOCUMENTED, UNMEASURED.
+- `M5o-147`: a record that holds a slot absorbs the lowest-numbered filled SELL carrying its derived id, and the second is an orphan; the listing cannot say which of two is the record's own, so the choice is by order id and the operator is given both. REASONED.
+- `M5o-148`: the hourly watermark shortens a quiet run's scan to one window per pair (weight 40 for two pairs) and cannot shorten downtime, which is 4 windows per pair (weight 160) after three days. REASONED.
