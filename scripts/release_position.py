@@ -51,6 +51,7 @@ from trading_bot.exchange.ids import list_client_order_id
 from trading_bot.execution.executor import PendingClose, PendingPlacement
 from trading_bot.execution.restoration import (
     BookExit,
+    BookPart,
     Decision,
     DropExpired,
     DropNotPlaced,
@@ -147,6 +148,12 @@ def _describe(decision: Decision) -> str:
             return (
                 "RestoreAndClose: protection is gone and the base is held, so the boot would "
                 "restore the position and the BOT would then SELL it on its first candle."
+            )
+        case BookPart():
+            return (
+                f"BookPart: the {decision.leg.value} leg executed {decision.executed} and expired "
+                "while down, so the boot would book that part ledger-only, restore the position "
+                "with the rest, and the BOT would then sell the remainder on its candles."
             )
         case Gone():
             return "Gone: protection is gone and so is the base; the boot would drop it unbooked."

@@ -23,7 +23,8 @@ here even when exactly one is live, where ``resolve_placement`` would answer
 refusal outright, and at boot a refusal costs a restart rather than a trade.
 
 **EVERY LEG IS READ, NOT ONLY THE WORKING LEG.** The owner's Q11 refuses the
-boot on a partial execution of ANY leg, and a live list's protective leg can
+boot on a partial execution of ANY leg (**ANNOTATED AT M5o P166, H5: except one
+terminal protective leg whose part can be booked, the table's annotation below**), and a live list's protective leg can
 only be seen partly filled by reading it. So a live record costs one GET per
 leg, not the one the P77 specification's boot table (S3) listed
 (``M5l-123``).
@@ -52,8 +53,28 @@ ALL_DONE; working FILLED; protective  base total below the ``LOT_SIZE`` step:
 all CANCELED, 0 executed              ``Gone``; else base free at least the
                                       quantity: ``RestoreAndClose``; else
                                       ``RefuseBoot`` (Q4(b), Q11)
-any leg partly executed               ``RefuseBoot`` (Q11)
+any leg partly executed               ``RefuseBoot`` (Q11), except as below
 ====================================  ========================================
+
+**ANNOTATED AT M5o P166 (H5, R-OA and R-OH): THE PARTIAL ROW IS NO LONGER ABSOLUTE.**
+For a position record whose list is ``ALL_DONE`` with the working leg FILLED, exactly ONE
+protective leg TERMINAL and partly executed (``EXPIRED`` or ``CANCELED`` with ``0 < executed
+< quantity``), and the other protective leg terminal with nothing executed:
+
+====================================  ========================================
+the partial leg's order id            decision
+====================================  ========================================
+not in the record's booked ids        :class:`BookPart` when the free base covers the remainder
+                                      (the quantity less the parts already sold, less this
+                                      one); else ``RefuseBoot``
+in the record's booked ids            ``Restore`` when the free base covers what is left
+                                      (``quantity - exited``); else ``RefuseBoot``
+====================================  ========================================
+
+A partly executed leg that is still LIVE, two partly executed legs, a sibling that executed
+anything, and a record beside a pending close (whose sale quantity no longer matches the
+record's once a part is sold) all still refuse. ``Requested`` carries no parts, so
+``exited_quantity`` and ``booked_exit_order_ids`` are read off the record when it has them.
 
 **A PENDING PLACEMENT TAKES THE SAME TABLE** (the owner's Q3(a)), except that
 no match means it never placed. A terminal list whose working leg FILLED is
@@ -122,6 +143,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DECISION_TYPES",
     "BookExit",
+    "BookPart",
     "Decision",
     "DropExpired",
     "DropNotPlaced",
@@ -258,6 +280,31 @@ class RestoreAndClose:
 
 
 @dataclass(frozen=True, slots=True)
+class BookPart:
+    """A protective leg executed only PART of the position and expired while the bot was down. R-OH.
+
+    **M5o P166 (H5): THE BOOT'S ANSWER TO U10.** Before it this shape refused the boot (Q11). The
+    leg is TERMINAL and its order id is not yet among the record's booked ids, so its executed
+    part has not been booked: the boot settles that leg's own fills (``get_my_trades``), books the
+    part LEDGER-ONLY (``free_quote`` was seeded after the fill, so crediting it would count it
+    twice), restores the position with the reduced quantity, ``UNKNOWN``, and leaves the
+    remainder to the executor, which sells it on the symbol's own candles (R-OH (2) to (4)).
+    ``base_free`` is the free base this was decided on, at least the remainder. **No venue write
+    is implied here**: the sale is the executor's, on a candle, after it re-reads the legs.
+    """
+
+    writes_to_venue: ClassVar[bool] = False
+    record: Requested
+    order_list: OrderList
+    leg: OrderListLeg
+    order_id: str
+    executed: Decimal
+    entry_fill_price: Decimal | None
+    entry_quote_total: Decimal | None
+    base_free: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class Gone:
     """Protection is gone and so is the base: nothing to restore, nothing to sell.
 
@@ -297,12 +344,22 @@ class RefuseBoot:
     reason: str
 
 
-Decision = Restore | BookExit | RestoreAndClose | Gone | DropExpired | DropNotPlaced | RefuseBoot
+Decision = (
+    Restore
+    | BookExit
+    | RestoreAndClose
+    | BookPart
+    | Gone
+    | DropExpired
+    | DropNotPlaced
+    | RefuseBoot
+)
 #: Every decision class, for a caller or a test that must enumerate them.
 DECISION_TYPES: tuple[type[Decision], ...] = (
     Restore,
     BookExit,
     RestoreAndClose,
+    BookPart,
     Gone,
     DropExpired,
     DropNotPlaced,
@@ -564,12 +621,99 @@ def _decide(
                 order.status is OrderStatus.CANCELED and _unexecuted(order) for order in protective
             ):
                 return _unprotected(record, order_list, working, balances, filters, shape)
+            partial = _partly_executed_exit(
+                record, order_list, legs, working, balances, filters, shape
+            )
+            if partial is not None:
+                return partial
 
     if any(0 < order.filled_quantity < order.quantity for order in legs.values()):
         return _refuse(record, f"a leg is partly executed; {shape}")
     if status in _LIVE_STATUSES and not _filled(working, quantity):
         return _refuse(record, f"the list is live and its working leg is not FILLED; {shape}")
     return _refuse(record, f"no decision covers this shape; {shape}")
+
+
+def _exited(record: Requested) -> Decimal:
+    """What the record has already sold in parts (M5o P166), or zero for a record that has none.
+
+    ``Requested`` is a Protocol both the store's record and the executor's ``PendingPlacement``
+    satisfy, and only the first has parts, so it is read when present.
+    """
+    return Decimal(getattr(record, "exited_quantity", Decimal(0)))
+
+
+def _booked_ids(record: Requested) -> tuple[str, ...]:
+    """The venue orders the record has already booked as parts, or ``()``."""
+    return tuple(getattr(record, "booked_exit_order_ids", ()))
+
+
+def _partly_executed_exit(
+    record: Requested,
+    order_list: OrderList,
+    legs: Mapping[OrderListLeg, Order],
+    working: Order,
+    balances: Mapping[str, Balance],
+    filters: Mapping[str, SymbolInfo],
+    shape: str,
+) -> Decision | None:
+    """R-OH at boot: ONE terminal, partly executed protective leg. ``None`` when the shape is not that.
+
+    ``None`` falls through to the table's refusals, so a live partial leg, two partial legs and a
+    sibling that executed anything refuse exactly as before. Both answers need the free base to
+    cover what is left, because a position whose base the account no longer holds is the operator's
+    (the release tool), not a sale the bot may attempt.
+    """
+    quantity = record.quantity
+    partial = [
+        leg
+        for leg in _PROTECTIVE
+        if leg in legs and 0 < legs[leg].filled_quantity < quantity and legs[leg].status.is_closed
+    ]
+    others = [legs[leg] for leg in _PROTECTIVE if leg in legs and leg not in partial]
+    if len(partial) != 1 or not all(
+        order.status in (OrderStatus.EXPIRED, OrderStatus.CANCELED) and _unexecuted(order)
+        for order in others
+    ):
+        return None
+    leg_order = legs[partial[0]]
+    info = filters.get(record.symbol)
+    if info is None:
+        return _refuse(record, f"no symbol filters to judge the base against; {shape}")
+    balance = balances.get(info.base_asset)
+    free = balance.free if balance is not None else Decimal(0)
+    exited = _exited(record)
+    booked = leg_order.order_id in _booked_ids(record)
+    remaining = quantity - exited - (Decimal(0) if booked else leg_order.filled_quantity)
+    if remaining <= 0:
+        return _refuse(
+            record,
+            f"the record has sold {exited} and the partly executed leg {leg_order.order_id} "
+            f"{leg_order.filled_quantity}, leaving nothing of {quantity}; {shape}",
+        )
+    if free < remaining:
+        return _refuse(
+            record,
+            f"{info.base_asset} free {free}, below the {remaining} the position still holds "
+            f"after the partly executed leg {leg_order.order_id}; {shape}",
+        )
+    if booked:
+        return Restore(
+            record=record,
+            order_list=order_list,
+            entry_fill_price=working.average_price,
+            entry_quote_total=working.filled_quote_quantity,
+        )
+    return BookPart(
+        record=record,
+        order_list=order_list,
+        leg=partial[0],
+        order_id=leg_order.order_id,
+        executed=leg_order.filled_quantity,
+        entry_fill_price=working.average_price,
+        entry_quote_total=working.filled_quote_quantity,
+        base_free=free,
+    )
 
 
 def _unprotected(
@@ -580,16 +724,32 @@ def _unprotected(
     filters: Mapping[str, SymbolInfo],
     shape: str,
 ) -> Decision:
-    """Both protective legs cancelled unexecuted: what the base says (R3, Q4(b))."""
+    """Both protective legs cancelled unexecuted: what the base says (R3, Q4(b)).
+
+    **ANNOTATED AT M5o P166 (H5): THE BASE REQUIRED IS WHAT IS LEFT**, ``quantity - exited``, for a
+    record that has sold a part; a record that has not is unchanged. And such a record is
+    ``Restore``d and not ``RestoreAndClose``d: its remainder is sold by the executor on the
+    symbol's own candles (R-OH (2)), and ``_BootCloser``'s synthetic ``CLOSE`` would be refused as
+    ``close_exit_in_progress``.
+    """
     info = filters.get(record.symbol)
     if info is None:
         return _refuse(record, f"no symbol filters to judge the base against; {shape}")
     balance = balances.get(info.base_asset)
     total = balance.total if balance is not None else Decimal(0)
     free = balance.free if balance is not None else Decimal(0)
+    exited = _exited(record)
+    needed = record.quantity - exited
     if total < info.step_size:
         return Gone(record=record, order_list=order_list)
-    if free >= record.quantity:
+    if free >= needed:
+        if exited > 0:
+            return Restore(
+                record=record,
+                order_list=order_list,
+                entry_fill_price=working.average_price,
+                entry_quote_total=working.filled_quote_quantity,
+            )
         return RestoreAndClose(
             record=record,
             order_list=order_list,
@@ -600,7 +760,7 @@ def _unprotected(
     return _refuse(
         record,
         f"{info.base_asset} total {total}, free {free}: held, but below the quantity "
-        f"{record.quantity}; {shape}",
+        f"{needed}; {shape}",
     )
 
 

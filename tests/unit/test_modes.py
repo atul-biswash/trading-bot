@@ -7201,3 +7201,252 @@ class TestAPartExitedPositionCrossesTheRoot:
         assert position.pending_booking is not None
         assert position.pending_booking.quantity == position.quantity
         assert position.exited_net_quote == D("222.50000000")
+
+
+#: Chosen so what is LEFT of the record's `_QTY` (0.0231) is 0.0130, which sits on the fake's lot
+#: step of 0.001: the end-to-end test then sells the remainder whole, with no tail to close as dust.
+_PART = D("0.01010000")
+_PART_QUOTE = D("580.25000000")
+_PART_FEE = D("0.58025000")
+
+
+def _partly_executed_legs(symbol: str = SYMBOL) -> list[Order]:
+    """An ALL_DONE list whose stop leg EXPIRED having executed part of it, and whose target expired."""
+    return [
+        _leg(_W, OrderStatus.FILLED, _QTY, symbol=symbol),
+        _leg(_SL, OrderStatus.EXPIRED, _PART, symbol=symbol, quote=_PART_QUOTE),
+        _leg(_TP, OrderStatus.EXPIRED, symbol=symbol),
+    ]
+
+
+def _part_trade(symbol: str = SYMBOL, quantity: Decimal = _PART) -> Trade:
+    return Trade(
+        trade_id=f"{symbol}-p1",
+        order_id=_leg_id(symbol, _SL),
+        symbol=symbol,
+        side=OrderSide.SELL,
+        quantity=quantity,
+        price=D("58025.00000000"),
+        quote_quantity=_PART_QUOTE,
+        fee=Fee(amount=_PART_FEE, asset="USDT"),
+        filled_at=_EXIT_AT,
+    )
+
+
+def _balances_with_base(free: Decimal) -> list[Balance]:
+    return [
+        Balance(asset="USDT", free=D("5000"), locked=D("0")),
+        Balance(asset="BTC", free=free, locked=D("0")),
+    ]
+
+
+class TestTheBootBooksAPartlyExecutedLeg:
+    """M5o P166 (H5, R-OH, C7): U10's shape found by a boot. It refused the boot (Q11) until now."""
+
+    async def test_the_executed_part_is_booked_ledger_only_and_the_rest_restored(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The balance was read after the fill, so the part credits nothing; the rest is held UNKNOWN.
+
+        The position keeps `_QTY - _PART`, the parts beside it, and the persisted record keeps the
+        whole entry as its quantity with the parts recorded. No realised figure is booked and no
+        sale is sent at boot (the executor sells on the symbol's candles). MUTATION: credit
+        `free_quote`; refuse the boot as before; restore the whole quantity; book a realised figure.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        client = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[_part_trade()],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                position = system.portfolio.positions[SYMBOL]
+                assert position.quantity == _QTY - _PART
+                assert position.exited_quantity == _PART
+                assert position.exited_net_quote == _PART_QUOTE - _PART_FEE
+                assert position.booked_exit_order_ids == (_leg_id(SYMBOL, _SL),)
+                assert position.protection is ProtectionState.UNKNOWN
+                assert system.portfolio.free_quote == D("5000")
+                assert system.portfolio.ledger is None
+
+        lines = [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "boot_part_booked"
+        ]
+        assert len(lines) == 1
+        assert vars(lines[0]).get("quote_total_source") == "venue"
+        assert vars(lines[0]).get("remaining_quantity") == _QTY - _PART
+        after = store.load()
+        assert after is not None
+        assert after.positions[0].quantity == _QTY
+        assert after.positions[0].exited_quantity == _PART
+        assert after.positions[0].booked_exit_order_ids == (_leg_id(SYMBOL, _SL),)
+
+    async def test_a_leg_whose_part_is_already_in_the_record_is_not_booked_twice(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A restart after the part was booked and persisted: `Restore`, no fetch, no second booking.
+
+        MUTATION: book it again (the cash would be counted twice by a later credit, and
+        `book_partial_exit` would refuse it as already booked and refuse the boot).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        booked = _record().model_copy(
+            update={
+                "exited_quantity": _PART,
+                "exited_net_quote": _PART_QUOTE - _PART_FEE,
+                "booked_exit_order_ids": (_leg_id(SYMBOL, _SL),),
+            }
+        )
+        store.save(store.PersistedState(positions=(booked,)))
+        client = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[_part_trade()],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                position = system.portfolio.positions[SYMBOL]
+                assert position.quantity == _QTY - _PART
+                assert position.exited_net_quote == _PART_QUOTE - _PART_FEE
+
+        assert "get_my_trades" not in client._journal
+        assert [r for r in caplog.records if vars(r).get("event") == "boot_part_booked"] == []
+
+    async def test_fills_that_do_not_account_for_the_part_refuse_the_boot(
+        self, tmp_path: Path
+    ) -> None:
+        """A part whose fills have not finished indexing is not booked on a guess.
+
+        MUTATION: book the leg's executed quantity without checking the fills sum to it.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        before = store.DEFAULT_STORE_PATH.read_bytes()
+        client = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[_part_trade(quantity=D("0.00400000"))],
+        )
+
+        with pytest.raises(ConfigError, match="do not yet account"):
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass  # pragma: no cover - the boot refuses before the body runs
+
+        assert store.DEFAULT_STORE_PATH.read_bytes() == before
+
+    async def test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books(
+        self, tmp_path: Path
+    ) -> None:
+        """F6 end to end: boot books the part, the executor's first candle re-reads the legs and sells.
+
+        The venue answers the boot's leg GETs by order id and the executor's by client id (both
+        legs terminal, the stop having executed `_PART`), one MARKET sell fills the remainder, and
+        the fills list carries both orders. The whole trade is booked once, by addition: the
+        sale's net plus the part's net less the entry total the boot read. MUTATION: `_BootCloser`
+        and the scan both sell (two sales); the scan never runs after a boot; the part is credited
+        twice.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        remainder = _QTY - _PART
+        sale_total = D("760.00000000")
+        sale = Order(
+            order_id="S1",
+            symbol=SYMBOL,
+            side=OrderSide.SELL,
+            type=OrderType.MARKET,
+            status=OrderStatus.FILLED,
+            quantity=remainder,
+            filled_quantity=remainder,
+            filled_quote_quantity=sale_total,
+        )
+        sale_trade = Trade(
+            trade_id="S1-t",
+            order_id="S1",
+            symbol=SYMBOL,
+            side=OrderSide.SELL,
+            quantity=remainder,
+            price=D("58015.26717557"),
+            quote_quantity=sale_total,
+            fee=Fee(amount=D("0.76000000"), asset="USDT"),
+            filled_at=_EXIT_AT,
+        )
+
+        class _PartClient(_ResolvingRootClient):
+            def __init__(self, **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                self.sold: list[OrderRequest] = []
+
+            async def get_order(  # type: ignore[override]
+                self,
+                symbol: str,
+                *,
+                order_id: str | None = None,
+                client_order_id: str | None = None,
+                timeout_s: float | None = None,
+                attempts: int | None = None,
+            ) -> Order:
+                if order_id is not None:
+                    return await super().get_order(
+                        symbol, order_id=order_id, timeout_s=timeout_s, attempts=attempts
+                    )
+                for leg in (_SL, _TP):
+                    if client_order_id == client_order_id_for(symbol, leg):
+                        return next(
+                            o for o in _partly_executed_legs() if o.order_id == _leg_id(symbol, leg)
+                        )
+                raise OrderNotFoundError("Order does not exist.")
+
+            async def create_order(self, request: OrderRequest) -> Order:
+                self._journal.append("create_order")
+                self.sold.append(request)
+                return sale
+
+        client = _PartClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(remainder),
+            my_trades=[_part_trade(), sale_trade],
+        )
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert SYMBOL in system.portfolio.positions
+            closers = [h for h in system.provider._handlers if isinstance(h, _BootCloser)]  # type: ignore[attr-defined]
+            assert closers == []  # a part-exited restore is the scan's, not R3's synthetic CLOSE
+            bar = candle().model_copy(update={"close": D("58000")})
+            await system.executor(bar)
+
+            assert len(client.sold) == 1
+            assert client.sold[0].quantity == remainder
+            assert SYMBOL not in system.portfolio.positions
+            ledger = system.portfolio.ledger
+            assert ledger is not None
+            expected = (sale_total - D("0.76000000")) + (_PART_QUOTE - _PART_FEE) - _RESTORE_TOTAL
+            assert ledger.realised_pnl == expected
+            assert system.portfolio.free_quote == D("5000") + (sale_total - D("0.76000000"))
+
+    async def test_a_base_short_of_the_remainder_refuses_the_boot(self, tmp_path: Path) -> None:
+        """The operator sold the rest by hand while down: release the record, do not sell again.
+
+        MUTATION: drop the base test (a sale of base the account no longer holds is attempted).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        client = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(D("0")),
+            my_trades=[_part_trade()],
+        )
+
+        with pytest.raises(ConfigError, match="free"):
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass  # pragma: no cover - the boot refuses before the body runs

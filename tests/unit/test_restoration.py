@@ -16,6 +16,8 @@ import itertools
 from datetime import datetime, timezone
 from decimal import Decimal
 
+import pytest
+
 from trading_bot.core.enums import OrderSide, OrderStatus, OrderType
 from trading_bot.core.models import Balance, Order, OrderList, OrderListEntry, SymbolInfo
 from trading_bot.exchange.ids import OrderListLeg, client_order_id, list_client_order_id
@@ -24,6 +26,7 @@ from trading_bot.execution.executor import PendingClose, PendingPlacement
 from trading_bot.execution.restoration import (
     DECISION_TYPES,
     BookExit,
+    BookPart,
     Decision,
     DropExpired,
     DropNotPlaced,
@@ -641,10 +644,146 @@ class TestACloseBeside:
         assert plan.sell_reads == ((SYMBOL, close_sell_id(close())),)
 
 
+class TestAPartlyExecutedLegFoundAtBoot:
+    """M5o P166 (H5, R-OH): U10's shape found by a boot, with the part booked or not yet booked.
+
+    The legs are `EXPIRED` having executed `PART` of `QTY`, as the S4 stop legs did. The remainder
+    is `QTY - PART` (0.01310000).
+    """
+
+    REMAINDER = QTY - PART
+
+    def _legs(self, *, status: OrderStatus = OrderStatus.EXPIRED) -> list[Order]:
+        return [_FILLED_W, leg(SL, status, PART), leg(TP, OrderStatus.EXPIRED)]
+
+    def test_a_terminal_unbooked_partial_leg_is_a_book_part_when_the_base_covers_the_rest(
+        self,
+    ) -> None:
+        """MUTATION: refuse as before (Q11); read the leg's executed quantity as the position's."""
+        decision = decide(self._legs(), balances=base(self.REMAINDER))
+
+        assert isinstance(decision, BookPart)
+        assert decision.leg is SL
+        assert decision.order_id == venue_id(SYMBOL, SL)
+        assert decision.executed == PART
+        assert decision.base_free == self.REMAINDER
+        assert decision.entry_fill_price == FILL
+        assert decision.writes_to_venue is False
+
+    def test_a_canceled_partial_leg_is_admitted_too(self) -> None:
+        """MUTATION: admit EXPIRED only."""
+        decision = decide(self._legs(status=OrderStatus.CANCELED), balances=base(self.REMAINDER))
+
+        assert isinstance(decision, BookPart)
+
+    def test_the_base_must_cover_the_remainder_and_not_the_whole_quantity(self) -> None:
+        """Exactly the remainder is enough; a hair under refuses. MUTATION: require `QTY`, or nothing."""
+        enough = decide(self._legs(), balances=base(self.REMAINDER))
+        short = decide(self._legs(), balances=base(self.REMAINDER - D("0.00000001")))
+
+        assert isinstance(enough, BookPart)
+        assert isinstance(short, RefuseBoot)
+        assert "below the" in short.reason
+
+    def test_a_booked_leg_restores_with_what_is_left_and_books_nothing_twice(self) -> None:
+        """The record already carries the part: `Restore`, base-checked against `quantity - exited`.
+
+        MUTATION: book it again (a `BookPart`); require the whole quantity.
+        """
+        subject = record().model_copy(
+            update={
+                "exited_quantity": PART,
+                "exited_net_quote": D("100"),
+                "booked_exit_order_ids": (venue_id(SYMBOL, SL),),
+            }
+        )
+
+        decision = decide(self._legs(), balances=base(self.REMAINDER), subject=subject)
+        short = decide(self._legs(), balances=base(self.REMAINDER / 2), subject=subject)
+
+        assert isinstance(decision, Restore)
+        assert isinstance(short, RefuseBoot)
+
+    @pytest.mark.parametrize(
+        "orders",
+        [
+            [_FILLED_W, leg(SL, OrderStatus.PARTIALLY_FILLED, PART), leg(TP, OrderStatus.EXPIRED)],
+            [_FILLED_W, leg(SL, OrderStatus.EXPIRED, PART), leg(TP, OrderStatus.EXPIRED, PART)],
+            [_FILLED_W, leg(SL, OrderStatus.EXPIRED, PART), leg(TP, OrderStatus.NEW)],
+            [_FILLED_W, leg(SL, OrderStatus.EXPIRED, PART), leg(TP, OrderStatus.FILLED, QTY)],
+        ],
+        ids=["still-live", "both-partial", "sibling-live", "sibling-filled"],
+    )
+    def test_every_other_partial_shape_still_refuses(self, orders: list[Order]) -> None:
+        """H5's HALT at boot: a leg that may execute more, two partial legs, a working sibling.
+
+        MUTATION: drop the terminal test, the one-leg test or the sibling test.
+        """
+        decision = decide(orders, balances=base(QTY))
+
+        assert isinstance(decision, RefuseBoot)
+
+    def test_cancelled_protection_beside_a_part_already_sold_restores_and_does_not_sell_at_boot(
+        self,
+    ) -> None:
+        """Site A's own partial sale, then a crash: the legs are CANCELED and the record has sold a part.
+
+        The base needed is what is LEFT, and the answer is `Restore` (the executor's candle scan
+        sells the remainder), not `RestoreAndClose` (whose synthetic CLOSE would be refused as
+        `close_exit_in_progress`). MUTATION: require the whole quantity; keep `RestoreAndClose`.
+        """
+        subject = record().model_copy(
+            update={
+                "exited_quantity": PART,
+                "exited_net_quote": D("100"),
+                "booked_exit_order_ids": ("S1",),
+            }
+        )
+
+        decision = decide([_FILLED_W, *_CANCELLED], balances=base(self.REMAINDER), subject=subject)
+
+        assert isinstance(decision, Restore)
+
+    def test_a_record_that_sold_a_part_beside_a_pending_close_refuses(self) -> None:
+        """A remainder sale was in flight when the bot died: its quantity no longer matches the record's.
+
+        Fail closed, and the release tool is the way out. MUTATION: compare against the quantity
+        less the parts and let it through.
+        """
+        subject = record().model_copy(
+            update={
+                "exited_quantity": PART,
+                "exited_net_quote": D("100"),
+                "booked_exit_order_ids": ("S1",),
+            }
+        )
+        in_flight = PendingClose(
+            symbol=SYMBOL, entry_bar_time=BAR, generation=1, quantity=self.REMAINDER
+        )
+
+        decision = one(
+            classify(
+                [subject],
+                [],
+                [order_list()],
+                [_FILLED_W, *_CANCELLED],
+                base(self.REMAINDER),
+                FILTERS,
+                closes=[in_flight],
+                sells={close_sell_id(in_flight): None},
+            )
+        )
+
+        assert isinstance(decision, RefuseBoot)
+        assert "does not match" in decision.reason
+
+
 class TestTheWriteFlag:
     def test_only_restore_and_close_writes_to_the_venue(self) -> None:
         assert [t for t in DECISION_TYPES if t.writes_to_venue] == [RestoreAndClose]
-        assert len(DECISION_TYPES) == 7
+        # **OVERTURNED BY M5o P166 (H5), quoted.** Old: `len(DECISION_TYPES) == 7`. `BookPart` is
+        # the eighth decision, and it implies no venue write (the sale is the executor's).
+        assert len(DECISION_TYPES) == 8
 
 
 def test_the_live_statuses_agree_with_resolution() -> None:

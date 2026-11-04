@@ -2811,6 +2811,15 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 - ***"Only a restart forgets"*** in `executor.py` under U2's Reading A is still true: the
   unconfirmed placement's durable record is dropped on purpose.
 
+> **RE-READ AT M5o P166 (C7), AS C4'S ANNOTATION ABOVE SAID IT WOULD BE: ALL THREE BULLETS STAND.** The boot commit adds a
+> decision, `BookPart`, for a terminal, partly executed protective leg whose part is not yet booked, and routes a record that
+> has already sold a part to `Restore` rather than `RestoreAndClose` (the executor's candle scan sells its remainder, so R3's
+> synthetic `CLOSE`, which would be refused as `close_exit_in_progress`, is not used for it). **What it adds to the second
+> bullet:** the free base is read from the account balance for a part-exited record too, against what is LEFT
+> (`quantity - exited_quantity`), so the same limitation applies -- a human holding that much of the asset is read as the
+> position's base. **What it adds to the first:** the remainder is not "once per symbol": the scan makes one attempt per bar up
+> to `REMAINDER_ATTEMPT_LIMIT`, in memory only, so a restart is a retry.
+
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
 
 > **ANNOTATED AT M5o P166 (C4, R-OH): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit changes what `PersistedState` persists: a

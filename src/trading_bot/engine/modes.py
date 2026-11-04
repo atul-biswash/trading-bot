@@ -210,6 +210,7 @@ from trading_bot.execution.reconciliation_driver import (
 )
 from trading_bot.execution.restoration import (
     BookExit,
+    BookPart,
     DropExpired,
     DropNotPlaced,
     Gone,
@@ -287,6 +288,10 @@ _EVENT_POSITIONS_RESOLVED = "boot_positions_resolved"
 _EVENT_EXIT_BOOKED = "boot_exit_booked"
 #: A restored position whose protection is gone and whose base is held (R3).
 _EVENT_POSITION_UNPROTECTED = "boot_position_unprotected"
+#: M5o H5 (R-OH): a protective leg executed only PART of the position and expired while the
+#: bot was down; the boot booked the part ledger-only and restored the rest. WARNING, once per
+#: record per boot.
+_EVENT_BOOT_PART_BOOKED = "boot_part_booked"
 #: R-OG: a record carrying a PENDING BOOKING was restored. The sale happened; only its
 #: booking is owed. WARNING, once per record per boot.
 _EVENT_BOOKING_RESTORED = "boot_booking_restored"
@@ -1975,7 +1980,7 @@ def _refuse_disabled_records(records: Sequence[store.PositionRecord], settings: 
 
 def _restored_position(
     source: store.PositionRecord | PendingPlacement,
-    decision: Restore | BookExit | RestoreAndClose,
+    decision: Restore | BookExit | RestoreAndClose | BookPart,
 ) -> Position:
     """The ``Position`` a decision rebuilds: requested values, venue economics.
 
@@ -2122,6 +2127,18 @@ class _Booking:
     #: The close sell's client id, when the exit is the bot's own close sell
     #: rather than a leg (C32b-3); ``None`` for a leg.
     sell_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _BootPart:
+    """One executed part of a protective leg that expired while the bot was down, settled. R-OH."""
+
+    source: store.PositionRecord | PendingPlacement
+    decision: BookPart
+    leg: Order
+    settlement: ExitSettlement
+    total: Money
+    total_source: TotalSource
 
 
 @dataclass(frozen=True, slots=True)
@@ -2307,6 +2324,75 @@ async def _settle_boot_exit(
     )
 
 
+async def _settle_boot_part(
+    client: ExchangeClient,
+    source: store.PositionRecord | PendingPlacement,
+    decision: BookPart,
+    leg: Order,
+    *,
+    quote_asset: str,
+    deadline_s: float,
+) -> _BootPart | str:
+    """Settle one ``BookPart``: the part, or the reason the boot refuses. R-OH.
+
+    One ``get_my_trades`` for the partly executed leg's order, bounded like every boot read, then
+    ``settle_exit`` over the quantity the leg executed. **EVERY FAILURE REFUSES THE BOOT**, a
+    fee the ledger cannot subtract included: Q5(b)'s hold is for an exit that FILLED and leaves a
+    position with nothing to sell, where here a remainder is still held and the operator's
+    release tool is the way out. The total is the venue's when it gave one and the sum of the
+    leg's own fills otherwise, and one ``WARNING`` names both when they differ.
+    """
+    symbol, list_id = source.symbol, decision.order_list.list_client_order_id
+    prefix = (
+        f"{symbol}, order list {list_id}: the {decision.leg.value} leg executed "
+        f"{decision.executed} and expired while down"
+    )
+    try:
+        trades = await client.get_my_trades(
+            symbol, order_id=decision.order_id, timeout_s=deadline_s, attempts=1
+        )
+    except TradingBotError as exc:
+        return f"{prefix}, and its fills could not be read ({type(exc).__name__}: {exc})"
+    try:
+        settlement = settle_exit(
+            trades,
+            order_id=decision.order_id,
+            quote_asset=quote_asset,
+            executed_quantity=leg.filled_quantity,
+        )
+    except FeeFillsIncompleteError as exc:
+        return f"{prefix}, and its fills do not yet account for it ({exc})"
+    except FeeUnresolvableError as exc:
+        return f"{prefix}, and it cannot be booked ({type(exc).__name__}: {exc})"
+    venue_total = leg.filled_quote_quantity
+    total = settlement.quote_quantity if venue_total is None else venue_total
+    total_source: TotalSource = "fills" if venue_total is None else "venue"
+    if venue_total is not None and settlement.quote_quantity != venue_total:
+        _log.warning(
+            DISAGREE_MESSAGE,
+            symbol,
+            extra={
+                "event": EVENT_QUOTE_TOTALS_DISAGREE,
+                "symbol": symbol,
+                **disagreement_fields(
+                    order_id=settlement.order_id,
+                    venue_total=venue_total,
+                    fills_total=settlement.quote_quantity,
+                    quote_asset=quote_asset,
+                    site="boot",
+                ),
+            },
+        )
+    return _BootPart(
+        source=source,
+        decision=decision,
+        leg=leg,
+        settlement=settlement,
+        total=total,
+        total_source=total_source,
+    )
+
+
 async def _resolve_restored(
     client: ExchangeClient,
     *,
@@ -2450,9 +2536,23 @@ async def _resolve_restored(
     refusals: list[str] = []
     bookings: list[_Booking] = []
     holds: list[_Hold] = []
+    boot_parts: dict[int, _BootPart] = {}
     for source, decision in zip(sources, decisions, strict=True):
         if isinstance(decision, RefuseBoot):
             refusals.append(decision.reason)
+        elif isinstance(decision, BookPart):
+            part_outcome = await _settle_boot_part(
+                client,
+                source,
+                decision,
+                by_order_id[decision.order_id],
+                quote_asset=portfolio.quote_asset,
+                deadline_s=deadline_s,
+            )
+            if isinstance(part_outcome, _BootPart):
+                boot_parts[id(source)] = part_outcome
+            else:
+                refusals.append(part_outcome)
         elif isinstance(decision, BookExit):
             outcome = await _settle_boot_exit(
                 client,
@@ -2564,6 +2664,45 @@ async def _resolve_restored(
                         "list_client_order_id": decision.order_list.list_client_order_id,
                         "order_list_id": decision.order_list.order_list_id,
                         "quantity": source.quantity,
+                        "base_free": decision.base_free,
+                    },
+                )
+            case BookPart():
+                # M5o H5 (R-OH): the position is restored with what the record holds and the
+                # leg's executed part is booked LEDGER-ONLY -- `free_quote` was seeded after the
+                # fill -- which reduces the quantity, accumulates the proceeds and records the
+                # order id. The remainder is the executor's, on this symbol's own candles; no
+                # `closes` entry, because `_BootCloser`'s CLOSE would be refused as
+                # `close_exit_in_progress`.
+                part = boot_parts[id(source)]
+                position = _restored_position(source, decision)
+                portfolio.restore_position(position)
+                net = portfolio.book_partial_exit(
+                    source.symbol,
+                    order_id=decision.order_id,
+                    quantity=decision.executed,
+                    quote_total=part.total,
+                    fee=part.settlement.fee,
+                    credit=False,
+                )
+                settled.add(id(source))
+                restored_count += 1
+                _log.warning(
+                    "%s: restored a position whose %s leg executed only part of it and expired "
+                    "while the bot was down. The part is BOOKED ledger-only; the remainder is "
+                    "sold by the bot on this symbol's candles",
+                    source.symbol,
+                    decision.leg.value,
+                    extra={
+                        "event": _EVENT_BOOT_PART_BOOKED,
+                        "symbol": source.symbol,
+                        "list_client_order_id": decision.order_list.list_client_order_id,
+                        "leg": decision.leg.value,
+                        "executed_quantity": decision.executed,
+                        "remaining_quantity": position.quantity,
+                        "net_proceeds": net,
+                        **quote_total_fields(part.total, part.total_source),
+                        **settlement_fields(part.settlement, order_created_at=part.leg.created_at),
                         "base_free": decision.base_free,
                     },
                 )
