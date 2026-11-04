@@ -3571,6 +3571,15 @@ restored placements it does not write them back (`M5l-128`). The carry itself,
 `_persist_ledger` writes in `engine/modes.py`.** A docstring correction is not
 that.
 
+> **FIRED AT M5o P164 (C5, `f4eff5b`) AND RECORDED AT ITS CLOSING AUDIT (`docs/RUN_LEDGER.md` section 102); REAFFIRMED BY
+> CONTENT.** Both closures now name `orphan_sales=tuple(orphan_records)`, a list the root holds, seeds from the file and
+> reads LIVE at serialisation time, so a held orphan sale (R-OG-1 (b)) rides every save as the held records do. That
+> changes what `_persist_pending` and `_persist_ledger` write, which is this condition's subject. **What survives:** the
+> carry `pending=persisted.pending` is untouched, and the orphan list is not a pending placement. The same audit
+> REAFFIRMED four neighbours it fired: the release-tool item (`store.save` and `PersistedState`, C3), K2 (what
+> `PersistedState` persists, C3), the held-then-released item (`_persist_pending`, C5) and A6 (the booking line,
+> `execution/booking_line.py`, C3), each on content and none contradicted.
+
 ### U1. `NOT_PLACED`: re-place, or drop? — `M5f-061`, `M5f-064`
 
 Carried, unfired.

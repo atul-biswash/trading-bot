@@ -9309,3 +9309,84 @@ Rows 1 to 5 are the whole of `_drop_position_unbooked`'s callers. **Rows 6 to 9 
 - `M5o-117`: `GET /api/v3/allOrders` is IP weight 20, limited to 24 hours between `startTime` and `endTime`, `limit` up to 1000, and the page carries no expired-order retention note; the order query is weight 4 and `myTrades` with an `orderId` is weight 5. DOCUMENTED (the page, read at P164, not a venue call).
 - `M5o-118`: R-OG-1 (b)'s "our client-id prefix" is implemented as parsing with the `exchange/ids` parsers, because the module states that a raw `startswith("tb1-")` admits `tb1-garbage`. REASONED.
 - `M5o-119`: `get_all_orders` is added to the port as a non-abstract method with a raising default so that `ReplayClient` is not edited; the cost is a weaker port, and abstract-plus-an-edit is the owner's alternative. REASONED.
+
+## 102. M5o P164 H2b: the code as built, the census read, the arming audit, and the survey's predicted kills, committed before the survey runs (P164 C8, R-T, R-DQ)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. HEAD at this section is `bf20a5e`, the commit after the last code: nothing is mutated or run in the survey until this section is committed.
+
+### 1. What was built, against section 101's predictions
+
+| Commit | Subject | Gate (credentials blanked) | Numstat |
+|---|---|---|---|
+| `efd92ce` C3 | reshaped `PendingBooking`, `SaleSettlement`, `Portfolio.complete_sale_settlement`, schema 5 | 5725 passed, 4 skipped | 1072 |
+| `7c01be7` C4 | the driver settles the sale by its own order id and books when both legs are read | 5733 passed, 4 skipped | 524 |
+| `f4eff5b` C5 | the bound records the sale; a positionless sale is an orphan; the root carries orphans across saves | 5741 passed, 4 skipped | 777 |
+| `552438f` C6 | `get_all_orders`, the boot scan, release-tool support | 5757 passed, 4 skipped | 814 |
+| `bf20a5e` C7 | one test unpack corrected | 5757 passed, 4 skipped | 3 |
+
+**Section 101 predicted about 40 new tests (range 30 to 50) and a gate of about 5737 (range 5727 to 5747). Observed: 60 new tests (28 + 8 + 8 + 16) and 5757**, ten above the top of the range (`M5o-134`, MEASURED). The excess is in the store and the boot scan: the schema-5 refusals were each given a test, and the scan took seven. **Existing tests changed by the ruled-overturn authority**: predicted about 4 in `test_executor.py`, observed 7 node ids in 6 functions (three outcome labels, the bar-six pair, the timeout-text test and the genuine-read-failure test), `test_booking_line.py` 0 as predicted, and the store, model, portfolio and driver counts are in the C3 and C4 messages and are not recounted here. The `ReplayClient` was not edited and no frozen S4 or M5n file changed: `git diff --name-only 17a8ef2..HEAD` lists no `scripts/trade_census.py`, no `scripts/s4_*` and no `backtesting/` file. MEASURED.
+
+### 2. Step 5: the frozen `scripts/trade_census.py` over a fixture log
+
+**Instrument.** `scripts/trade_census.py`, SHA-256 `926bdd4674d7fe9fa418fb5e8b67f3d089012255ba8f478492a043fbbe35d9bb`, identical before and after the run, repository clean after. The fixture was written by `gen_fixture.py` from the bot's OWN emitters through the project's `PlainFormatter`, not typed by hand: the driver's `_book_pending` for the `close_booked` line with `booked_after_pending`, the executor's `_hold_orphan_sale` for `close_record_resolved` with outcome `filled_and_orphaned`, and the boot's `_scan_orphan_sales` for `boot_orphan_sale`. **The one hand-laid line is `order_placed`**, in the census tests' own builder format, because driving a real placement needs a whole dispatch fixture. The capture is 6 lines, 2,927 bytes, SHA-256 `57be489601ec7f280ec5d1946eb8b97aa84af0557e4b246e491f771926797016`, outside `logs/`. No venue call was made.
+
+**Result, exit 0, anomalies 0.** One booking, matched to its placement (`bookings matched to a placement : 1 of 1`), counted as a close by the strategy path (`closes by CLOSE: 1`), realised gross `0.5100 USDT`, return `1.0853%` (0.51 / 46.99, the line's own `entry_quote_total`), net mean `0.8853%`, attributed to the day `2026-11-04` by its stamp.
+
+| Question | Answer |
+|---|---|
+| Is `close_booked ... booked_after_pending` counted as a booking? | **Yes, once, correctly.** The census reads the event and its `quote_total`, `realised` and `entry_quote_total`; the extra `booked_after_pending`, `fee`, `fills` and `filled_at` keys change nothing it computes |
+| Is the hold duration known? | **No: `held n/a`.** `_book_pending`'s line carries no `candle_time`, which the census takes a duration from (`M5o-135`, MEASURED) |
+| Is the orphan sale counted, flagged or listed? | **No, and silently.** `boot_orphan_sale` and `close_record_resolved` are not among the four events it parses, so a capture holding an unbooked sale reports 0 anomalies and no sign of one (`M5o-136`, MEASURED) |
+| Is `sale_settled_late` or `close_booking_pending` miscounted as a booking? | No: neither is parsed |
+
+Nothing was changed. Whether the census, or a companion that does not touch the frozen tool, should list orphan sales is the owner's.
+
+### 3. Step 6: the arming audit
+
+`scripts/check_arming_conditions.py` run on `CLAUDE.md`, `docs/NEXT_MILESTONE.md`, `docs/QB_ESCALATION.md` and `docs/QC_PROTECTIVE_ORDERS.md` (exits 0, 1, 1, 0; the two exit-1 runs each report one UNPARSED condition, the same count as the audit of `milestone/M5n..HEAD` before this prompt, and QB's is the halt-flag condition accepted unparsed by ruling at M5k). **Every condition naming a site P164 edited, and what became of it.** `CLAUDE.md` and the two contracts hold no condition naming one.
+
+| `NEXT_MILESTONE.md` item | Condition names | Fired by | Outcome |
+|---|---|---|---|
+| line 2787, release tool and normaliser | `store.save`, `PersistedState` in `persistence/store.py` | C3 (`save` stamps `saved_at`; `PersistedState` gains two fields) | **FIRED, REAFFIRMED.** Both tools still load, save and lock as the item says; `save` still writes the current schema and the normaliser still refuses another one. The release tool gained orphan-sale support at C6 |
+| line 2806, K2 | what `PersistedState` persists | C3 | **FIRED, REAFFIRMED.** K2's claims are about R3's synthetic close, the base-held read and the unconfirmed placement; none is touched |
+| line 3101, the held-then-released item | `_persist_pending` in `engine/modes.py` | C5 | **FIRED, REAFFIRMED.** The item's headline was answered at C33; the closure now also writes `orphan_sales` |
+| line 3570, the persistence closures | what `_persist_pending` or `_persist_ledger` writes | C5 | **FIRED, REAFFIRMED.** Both closures name `orphan_sales`, read LIVE from the root's list and not from `persisted`; the carry `pending=persisted.pending` is untouched |
+| line 3772, A6 | `_report`'s warning text, `_log_booked`, `execution/booking_line.py` | C3 (`pending_booking_fields` omits settlement keys while unmeasured) | **FIRED, REAFFIRMED.** The item's claim, that none of the four bookability facts is a fill price, is untouched; `_log_booked` and `_report` were not edited |
+| line 3822, `M5i-095` | a test asserting over `Portfolio` state to distinguish two booking outcomes | C4 | **REAFFIRMED, not fired in kind.** The new driver tests assert `close_booked` as well as `free_quote`, so a booking that never ran is told from one that failed by the label |
+| line 3840, `M5i-104` | a single-element unpack of `_records` in `test_executor.py` or `test_reconciliation_driver.py` | none | **NOT FIRED**; but the sweep found a different unpack, `(record,) = after.positions` in `test_modes.py`, added at C3, fixed at `bf20a5e` (`M5o-133`) |
+| lines 382, 451, 2830, 2941, 3004, 3117, 3135, 3403, 3420, 3497, 3578, 3585, 3604, 3616, 3758, 3802 | the event constants; `get_klines`; `_snapshot_live_order_lists`; `ReconciliationBudget`; the call cap and `_report`; `_settle` and `_defer_settlement`; the halt field; `ReconciliationDriver.__call__`; `_record_gap_if_any`; `_open_position` and `_book_resolved_close`; `resolve_placement`; `dispatch`'s except chain; the placement site; `bounds_for_next_call`; `_book_exits` and its orphan guard | none | **NOT FIRED.** Each names a function or constant that no P164 commit edited; `core/interfaces.py` gained `get_all_orders` and not `get_klines` |
+
+**This audit ran after the code commits, not before each.** The rule is that a commit touching a condition's named site resolves or REAFFIRMS it in that commit; C3 to C6 did not, and the five firings above were recorded here, at the closing audit (`M5o-137`, MEASURED). Nothing was lost, because every condition was REAFFIRMED on its content, but the rule's cheaper form was not used.
+
+### 4. Step 6: the survey, predicted before it runs
+
+**Procedure.** `scripts/worktree_survey.py` in a detached worktree of HEAD outside the repository, the spec `p164_spec.json` built by `make_p164_spec.py`, which asserts every anchor occurs EXACTLY ONCE in the formatted file at HEAD (it did, for all 16). `ruff format` ran over `src tests scripts` before the first mutation and changed no file. The harness proves `trading_bot` and `tests` resolve inside the worktree, takes an unmutated baseline (expected green over the 11 test files the spec names), restores each file from an out-of-tree snapshot shown SHA-equal, and HALTS on any mutation that kills fewer than predicted; more is recorded. Nothing in the primary working tree is mutated.
+
+| # | Label | File | What the mutated code now does | Predicted kills |
+|---|---|---|---|---|
+| p01 | the-booking-guard-is-off | `reconciliation_driver.py` | `_book_pending` attempts every booking whatever its legs | **1**: the sale-ceiling test |
+| p02 | the-sale-leg-is-never-read | `reconciliation_driver.py` | the sale leg's branch can never run | **8**: G1, G2, no-venue-total, disagree, ceiling, foreign fee, spare calls, cadence |
+| p03 | a-failed-sale-read-is-counted-on-the-entry-counter | `reconciliation_driver.py` | a failed sale read bumps the entry counter, never the sale's | **3**: G1, G2, ceiling |
+| p04 | the-totals-disagreement-is-not-reported | `reconciliation_driver.py` | no `exit_quote_totals_disagree` | **1**: the disagree test |
+| p05 | a-foreign-fee-on-the-sale-is-not-held | `reconciliation_driver.py` | the terminal branch logs but does not hold | **1**: the foreign-fee test |
+| p06 | the-sale-completion-takes-the-fills-total-over-the-venues | `core/portfolio.py` | `complete_sale_settlement` always takes the fills' sum | **3**: the portfolio test that the venue's total is kept, G1, the disagree test |
+| p07 | the-bound-flips-the-entry-leg-when-the-basis-is-known | `executor.py` | the bound always treats the entry as owed | **1**: the known-basis bound test |
+| p08 | an-orphan-is-never-handed-to-the-root | `executor.py` | `_hold_orphan_sale` skips the hook | **2**: the orphan test and the failing-writer test |
+| p09 | a-partial-fill-is-taken-for-an-orphan | `executor.py` | every unbookable fill is an orphan | **at least 1**: the partial pin; MORE is recorded, since pre-existing partial tests with a held position may also move |
+| p10 | the-pending-writer-forgets-the-orphan-sales | `engine/modes.py` | `_persist_pending` omits `orphan_sales` | **2**: the survives-both-writers test and the once-per-order-id test |
+| p11 | the-ledger-writer-forgets-the-orphan-sales | `engine/modes.py` | `_persist_ledger` omits `orphan_sales` | **1**: the survives-both-writers test |
+| p12 | a-record-of-the-same-position-does-not-account-for-its-sale | `engine/modes.py` | the (symbol, entry bar) key never matches | **1**: the accounted-for test |
+| p13 | the-side-test-is-dropped | `engine/modes.py` | a BUY with our id is a candidate | **1**: G4 |
+| p14 | a-failed-listing-does-not-refuse-the-boot | `engine/modes.py` | failures and full pages are collected and ignored | **2**: the failed-listing test and the full-page test |
+| p15 | the-window-is-two-days | `engine/modes.py` | windows of 48 hours | **1**: the fifty-hour test |
+| p16 | a-found-orphan-is-not-written-at-once | `engine/modes.py` | the immediate `store.save` is removed | **1**: G3 |
+
+**Total predicted: 29 kills over 16 mutations (p09 counted at its floor).** Every abstention the spec states is on its `abstain` list and is repeated in the results section after the run. **The 60 new tests are not all expected to be hit**, and the ones no mutation names are listed in the results: the schema-5 store tests (C3's own refusals), the `SaleSettlement` model tests and the `BinanceClient` request tests are not surveyed here (`M5o-138`, REASONED: the owner's prompt asks for the arming audit's predicted kills, and C3's store guards were pinned by their own tests at C3). **Not surveyed and stated so:** recognition by parsing (`tb1-garbage`) has no clean one-anchor mutation, because the parsed value is read on the next line; G4 asserts it, and no mutation checks that G4 would notice.
+
+### 5. Findings recorded by this section
+
+- `M5o-134`: 60 new tests against a predicted 30 to 50, and 5757 against a predicted 5727 to 5747. MEASURED.
+- `M5o-135`: `_book_pending`'s `close_booked` line carries no `candle_time`, so the frozen census reports its hold duration as n/a. MEASURED.
+- `M5o-136`: orphan sales are invisible to `scripts/trade_census.py`: a capture holding one reports zero anomalies. MEASURED.
+- `M5o-137`: the arming audit ran after C3 to C6 and not in each, and five firings were recorded here. MEASURED.
+- `M5o-138`: the survey does not cover the schema-5 store, the models or the `BinanceClient` request, and recognition by parsing has no mutation. REASONED.
