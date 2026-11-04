@@ -3249,6 +3249,10 @@ async def live_system(
                     ),
                     persist_pending=_persist_pending,
                     record_orphan=_record_orphan,
+                    # M5o H5 (R-OH (3)): each symbol's venue filters, which decide whether the
+                    # unsold remainder of a partly executed exit is sold or is dust -- the
+                    # same objects the risk manager's pair contexts hold.
+                    symbol_infos={symbol: ctx.symbol_info for symbol, ctx in pairs.items()},
                     # RESTORED, NOT RESOLVED. These are questions the previous
                     # process could not answer, handed straight to the existing
                     # first-candle path: `__call__` runs `resolve_placement` on

@@ -47,9 +47,14 @@ EXPECTED_PREDICATES = {
 #: `classify_bookability`. So a set of one is reachable by rewiring and equally
 #: by deleting the checks and routing them nowhere, and only this pins which
 #: happened.
+#:
+#: **OVERTURNED BY THE FACTORING OF `_handle_sale`, M5o P166, quoted.** Old: the set held
+#: `"_sell_and_book"`. That method's tail, which called the predicate, is now `_handle_sale`
+#: (so the remainder's sale takes the same road as the first); `_sell_and_book` sends the sale
+#: and hands the order over. The consumer is the same code under its new name.
 EXPECTED_CONSUMERS = {
     "_bookability",
-    "_sell_and_book",
+    "_handle_sale",
     "_book_exits",
 }
 EXPECTED_ENFORCERS = {

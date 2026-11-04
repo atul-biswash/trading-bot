@@ -3131,6 +3131,13 @@ decides how often Site A defers a settlement it could have read a moment later.
 
 *Arming condition:* **whoever next edits `_settle` or `_defer_settlement` in `execution/executor.py`.**
 
+> **ANNOTATED AT M5o P166 (C5): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit edits `_defer_settlement` (it takes the
+> symbol where it took a signal, and names the remainder's attempt in its close id) and reads `_settle` from two new places: a
+> partial sale's executed part is settled once at Site A and Site B and booked, and the remainder's own sale is settled the same
+> way. **What it adds to the question:** the delay between a fill and its appearance in `myTrades` now also decides how often a
+> PARTIAL sale's part is deferred, so the measurement this item asks for bears on H5 as well. Nothing in the item is made false;
+> the delay is still UNMEASURED.
+
 ### N4. `_dec` launders a float past `Money` (`M5k-025`)
 
 `_dec` is `Decimal(str(value))`, so a float routed through it reaches a

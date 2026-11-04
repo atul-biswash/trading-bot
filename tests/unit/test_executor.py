@@ -2764,25 +2764,28 @@ class TestTheCloseExecutes:
         assert _records(caplog, "close_sold_unbooked") == []
         assert _records(caplog, "dispatch_refused") == []
 
-    async def test_an_unpriced_partial_sell_goes_naked_with_zero_calls_after_the_sell(
+    async def test_an_unpriced_partial_sell_books_its_part_from_its_fills_with_one_settlement_and_no_requery(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """**DECISION 1 AT SITE A: P is decided before any requery.**
+        """**DECISION 1 AT SITE A, KEPT: P is decided before any requery. What P DOES changed.**
 
-        MUTATION: restore `A > Q > P > C`; or move the requery back ahead of
-        the classification.
+        **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_an_unpriced_partial_sell_goes_naked_with_zero_calls_after_the_sell`, and asserted
+        `client.venue_calls == FULL_CLOSE` (zero calls after the sell) and one
+        `close_position_naked` record with `reason == "close_partial_fill"`. A partial is now
+        SETTLED once, and the one fetch is also what supplies a missing total (the 3b ruling),
+        so the sequence is `FULL_CLOSE` plus ONE `get_my_trades` -- and still no requery by close
+        id, which is what Decision 1's order preserves.
 
-        FABRICATED: the sell's response carries no total, which no capture
-        holds (`M5k-093`). **THE FAKE WOULD RECORD A REQUERY**: `get_order`
-        appends to `venue_calls` before it answers, and the `"CL"` answer is
-        configured -- priced, so a requery made here would even succeed -- so
-        `venue_calls == FULL_CLOSE` fails on the one extra call either mutation
-        spends. Until 3b-2a this input was re-read and reached `_sold_unpriced`,
-        whose line says the sell FILLED IN FULL. That event no longer exists
-        (Decision 2, 3b-2b), so its absence is no longer asserted: nothing can
-        emit it.
+        FABRICATED: the sell's response carries no total (`M5k-093`), and the `"CL"` answer is
+        configured, priced, so a requery made here would succeed and show as an extra
+        `get_order`. MUTATION: restore `A > Q > P > C`, or move the requery back ahead of the
+        classification (the extra `get_order`); go naked; book a total other than the fills'.
         """
-        client = _selling_client(sell_answer=sell_fill(executed=D("0.2"), total=None))
+        client = _selling_client(
+            sell_answer=sell_fill(executed=D("0.2"), total=None),
+            trades_answers=[[sell_trade(quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
         client._leg_answers = {  # type: ignore[assignment]
             "SL": _leg("0"),
             "TP": _leg("0"),
@@ -2793,13 +2796,14 @@ class TestTheCloseExecutes:
         with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        assert client.venue_calls == FULL_CLOSE
-        naked = _records(caplog, "close_position_naked")
-        assert len(naked) == 1, "the partial did not go naked"
-        assert vars(naked[0]).get("reason") == "close_partial_fill"
-        # Base remains at the venue, so the position is KEPT, untrusted.
-        assert SYMBOL in portfolio.positions
-        assert portfolio.positions[SYMBOL].protection is ProtectionState.UNKNOWN
+        assert client.venue_calls == [*FULL_CLOSE, "get_my_trades"]
+        assert _records(caplog, "close_position_naked") == []
+        booked = _records(caplog, "exit_part_booked")
+        assert len(booked) == 1
+        assert vars(booked[0]).get("quote_total") == D("20.50000000")
+        assert vars(booked[0]).get("quote_total_source") == "fills"
+        assert portfolio.positions[SYMBOL].quantity == D("0.3")
+        assert portfolio.free_quote == D("10000") + D("20.50000000")
         assert portfolio.ledger is None
 
     async def test_an_unpriced_cost_basis_less_sell_is_recorded_after_one_settlement_and_no_requery(
@@ -2959,35 +2963,48 @@ class TestTheCloseExecutes:
         assert portfolio.ledger is not None
         assert portfolio.ledger.realised_pnl == D("2.25000000")
 
-    async def test_a_partial_fill_books_nothing_and_goes_naked(
+    async def test_a_partial_fill_books_its_part_and_keeps_the_rest(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """**RULING 5, and it must fail closed because a partial CANNOT BE
-        REPRESENTED.**
+        """**R-OH (1) AT SITE A: a partial sale's executed part is BOOKED, and the position is kept.**
 
-        MUTATION: book the partial's total.
+        **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_a_partial_fill_books_nothing_and_goes_naked`, whose docstring said *"RULING 5, and
+        it must fail closed because a partial CANNOT BE REPRESENTED"* and *"DECLARED RESIDUAL:
+        `Position.quantity` is now OVERSTATED"*, and whose assertions were `portfolio.ledger is
+        None`, `free_quote == D("10000")` and `quantity == CLOSE_QTY`. `Portfolio.book_partial_exit`
+        represents it now: the part's cash is credited, the quantity falls by exactly the part,
+        no realised figure is booked (the cost basis is accumulated), the close record is
+        released and nothing goes naked.
 
-        `close_position` deletes the whole entry and credits one total; there is
-        no partial-close path and no way to say "0.3 of 0.5 sold". Booking it
-        would delete a position that still exists at the venue and credit
-        proceeds for base still held -- a corrupted ledger, in the direction
-        nobody notices.
-
-        DECLARED RESIDUAL: `Position.quantity` is now OVERSTATED, and this
-        design cannot close that. It is asserted here so the defect is pinned
-        rather than merely described.
+        FABRICATED: no capture holds a bot-own partial sale. MUTATION: book nothing and go
+        naked (the old behaviour); credit the sale's whole total; leave the quantity whole;
+        keep the record.
         """
-        client = _selling_client(sell_answer=sell_fill(executed=D("0.2")))
+        client = _selling_client(
+            sell_answer=sell_fill(executed=D("0.2"), total=D("20.50000000")),
+            trades_answers=[[sell_trade(quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
         executor, _, portfolio = build(client=client, portfolio=_held())
 
         with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        assert portfolio.ledger is None
-        assert portfolio.free_quote == D("10000")
-        assert portfolio.positions[SYMBOL].protection is ProtectionState.UNKNOWN
-        # THE RESIDUAL, pinned: the position still claims the whole size.
-        assert portfolio.positions[SYMBOL].quantity == CLOSE_QTY
+        position = portfolio.positions[SYMBOL]
+        assert client.venue_calls == [*FULL_CLOSE, "get_my_trades"]
+        assert position.quantity == D("0.3")
+        assert position.exited_quantity == D("0.2")
+        assert position.exited_net_quote == D("20.50000000")
+        assert position.booked_exit_order_ids == ("777",)
+        assert position.protection is ProtectionState.UNKNOWN
+        assert portfolio.free_quote == D("10000") + D("20.50000000")
+        assert portfolio.ledger is None  # realised waits for the last exit
+        assert _records(caplog, "close_position_naked") == []
+        booked = _records(caplog, "exit_part_booked")
+        assert len(booked) == 1
+        assert vars(booked[0]).get("site") == "sell"
+        assert vars(booked[0]).get("remaining_quantity") == D("0.3")
+        assert executor._pending == {}
 
     async def test_a_client_refused_sell_leaves_the_position_naked_and_says_so(
         self, caplog: pytest.LogCaptureFixture
@@ -3255,49 +3272,41 @@ class TestASellWithNoCostBasisIsRecorded:
         assert "DROPPED" not in message
         assert "enter it by hand" not in resolution
 
-    async def test_a_partial_fill_with_no_cost_basis_still_goes_naked(
+    async def test_a_partial_fill_with_no_cost_basis_books_its_part_and_records_no_pending_booking(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """**THE ORDERING TEST. `M5i-043`, and nothing else in the tree pins it.**
+        """**THE ORDERING TEST, KEPT (`M5i-043`): a partial is a partial before it is a missing basis.**
 
-        MUTATION: move B-i's branch ABOVE the `:1789` guard.
+        **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_a_partial_fill_with_no_cost_basis_still_goes_naked`; it asserted one
+        `close_position_naked` record with `reason == "close_partial_fill"`, *"still open"* in its
+        message and *"selling the base manually"* in its resolution. A partial's part needs no
+        cost basis to be booked as CASH (the proceeds are the venue's), so it is booked, and the
+        position is KEPT with the rest. What `M5i-043` pinned is unchanged: B-i's branch did NOT
+        fire, so the PARTIAL sale is not recorded as a pending booking of the whole position
+        (`close_booking_pending` is absent and `pending_booking` is `None`), which would claim
+        base already sold that is still held.
 
-        The architect's Phase 1 specified that placement, and a three-state
-        probe falsified it. A partial fill with no cost basis is REACHABLE, and
-        for it `_go_naked` is CORRECT: `0.3` of the base is still at the venue,
-        so *"still open"* is TRUE and the manual sale it instructs is the right
-        action for the remainder. B-i's branch placed above the guard captures
-        this state and tells the operator the base was fully sold and released
-        -- a fresh falsehood in `M5i-035`'s family, pointing the other way.
-
-        **THE FIXTURE VARIES THE ONE AXIS THE ORDERING TURNS ON.** It is the
-        sibling of the test above with `executed` changed and nothing else, so a
-        pass here and there together say the branch discriminates on whole-fill
-        rather than on cost basis alone. Either test alone would be satisfied by
-        a check in the wrong place.
+        MUTATION: move B-i's branch ABOVE the partial branch (the partial is recorded as a
+        pending booking); go naked; book nothing.
         """
         portfolio = _held(entry_fill=None)
-        client = _selling_client(sell_answer=sell_fill(executed=D("0.2")))
+        client = _selling_client(
+            sell_answer=sell_fill(executed=D("0.2"), total=D("20.50000000")),
+            trades_answers=[[sell_trade(quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
         executor, _, _ = build(client=client, portfolio=portfolio)
 
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
-        # ASSERTED, NEVER UNPACKED (`M5i-104`): a tuple unpack of the wrong
-        # count raises `ValueError`, which is a crash rather than a kill.
-        records = _records(caplog, "close_position_naked")
-        assert len(records) == 1, "the partial fill with no cost basis did not go naked"
-        naked = records[0]
-        assert naked.reason == "close_partial_fill"  # type: ignore[attr-defined]
-        assert "still open" in naked.getMessage()
-        assert "selling the base manually" in naked.resolution  # type: ignore[attr-defined]
-
-        # B-i did NOT fire, and the position is KEPT because base remains. (The line this
-        # asserted absent was `close_sold_unbooked` until R-OG, M5o P163, replaced B-i's
-        # drop with a recorded pending booking; the subject, that B-i did not fire, is
-        # unchanged, and nothing was recorded either.)
+        assert _records(caplog, "close_position_naked") == []
+        assert len(_records(caplog, "exit_part_booked")) == 1
         assert _records(caplog, "close_booking_pending") == []
-        assert portfolio.positions[SYMBOL].pending_booking is None
+        position = portfolio.positions[SYMBOL]
+        assert position.pending_booking is None
+        assert position.quantity == D("0.3")
+        assert portfolio.free_quote == D("10000") + D("20.50000000")
         assert portfolio.ledger is None
 
 
@@ -4238,33 +4247,30 @@ class TestAResolvedFillIsBooked:
         assert executor._pending == {}
         assert executor._settlement_deferrals == {}
 
-    async def test_a_partial_fill_books_nothing_here_as_it_does_on_the_live_path(
-        self,
-    ) -> None:
-        """**5c. FAIL CLOSED, and for the reason ruling 5 fails closed.**
+    async def test_a_partial_fill_books_its_part_here_as_on_the_live_path(self) -> None:
+        """**5c. R-OH (1) AT SITE B: the same part is booked, and the position is no longer dropped.**
 
-        MUTATION: book the partial's total.
+        **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_a_partial_fill_books_nothing_here_as_it_does_on_the_live_path` (*"5c. FAIL CLOSED,
+        and for the reason ruling 5 fails closed"*, *"The DROP is unchanged and pre-existing"*),
+        asserting `portfolio.ledger is None` and `free_quote == D("10000")`. The live path now
+        books a partial's part, and the resolution path agrees with it.
 
-        `close_position` deletes the WHOLE entry and credits one total; there is
-        no partial-close path and no way to express "0.2 of 0.5 sold". Booking
-        it would delete a position whose base is still at the venue and credit
-        proceeds for it -- a corrupted ledger in the direction nobody notices.
-        `_sell_and_book` already fails closed on exactly this and the resolution
-        path now agrees with it rather than having its own opinion.
-
-        The DROP is unchanged and pre-existing: a partial has counted as
-        `filled` since `M5h-321a` and went to `_drop_position_unbooked` then
-        too. This commit does not touch that; it only refuses to BOOK it.
+        MUTATION: book nothing; credit the sale's whole total; drop the position.
         """
         portfolio = _held()
-        client = _resolving_client(_sold(executed="0.2"))
+        client = FakeClient(
+            leg_answers={"CL": _sold(executed="0.2", quote="20.50000000")},
+            trades_answers=[[sell_trade(order_id="77", quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
         executor, _, _ = build(client=client, portfolio=portfolio)
         executor._pending[SYMBOL] = _close()
 
         await executor(candle())
 
         assert portfolio.ledger is None
-        assert portfolio.free_quote == D("10000")
+        assert portfolio.free_quote == D("10000") + D("20.50000000")
+        assert portfolio.positions[SYMBOL].quantity == D("0.3")
 
     async def test_a_resolved_fill_with_no_quote_total_books_from_its_fills(
         self, caplog: pytest.LogCaptureFixture
@@ -4301,24 +4307,40 @@ class TestAResolvedFillIsBooked:
         assert SYMBOL not in portfolio.positions
         assert executor._pending == {}
 
-    async def test_a_resolved_unpriced_partial_makes_no_fetch_and_releases(self) -> None:
-        """P at Site B is decided with ZERO fetches, priced or not (Decision 1).
+    async def test_a_resolved_unpriced_partial_books_its_part_from_one_fetch_and_releases(
+        self,
+    ) -> None:
+        """P at Site B: ONE settlement fetch books the part; the record is released and the position kept.
 
-        MUTATION: fetch on every filled answer; or put Q ahead of P.
+        **PIN 2 OF `M5o-116`, OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_a_resolved_unpriced_partial_makes_no_fetch_and_releases` (*"P at Site B is decided
+        with ZERO fetches, priced or not (Decision 1)"*), asserting `client.venue_calls ==
+        ["get_order"]`, `portfolio.ledger is None` and `SYMBOL not in portfolio.positions`. The
+        part must be settled to be booked, so there is one `get_my_trades` (still no requery by
+        close id: P is still decided before Q), the total is the fills' sum, the position stays
+        and the record is released.
 
-        FABRICATED: an unpriced partial. `get_my_trades` is RECORDED by the fake
-        before it answers, so a fetch would show here.
+        FABRICATED: an unpriced partial. MUTATION: put Q ahead of P (a requery appears); skip
+        the fetch; drop the position (the old behaviour).
         """
         partial = self._unpriced_sold().model_copy(update={"filled_quantity": D("0.2")})
         portfolio = _held()
-        executor, client, _ = build(client=_resolving_client(partial), portfolio=portfolio)
+        client = FakeClient(
+            leg_answers={"CL": partial},
+            trades_answers=[[sell_trade(order_id="78", quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio)
         executor._pending[SYMBOL] = _close()
 
         await executor(candle())
 
-        assert client.venue_calls == ["get_order"]
+        # The resolution's own calls come first; the remainder's attempt (R-OH (2)) follows on
+        # the same bar and begins by re-reading the legs, which this fake does not serve.
+        assert client.venue_calls[:2] == ["get_order", "get_my_trades"]
         assert portfolio.ledger is None
-        assert SYMBOL not in portfolio.positions
+        position = portfolio.positions[SYMBOL]
+        assert position.quantity == D("0.3")
+        assert position.exited_net_quote == D("20.50000000")
         assert executor._pending == {}
 
     async def test_a_resolved_unpriced_fill_whose_fills_cannot_be_read_is_retained(
@@ -5576,8 +5598,11 @@ class TestAnAbsentPositionIsNeverReportedBooked:
         assert SYMBOL not in portfolio.positions
 
         with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            # OVERTURNED BY THE FACTORING OF `_handle_sale`, M5o P166, quoted. Old: the first
+            # argument was `close_signal()`; the method only ever read `signal.symbol`, and now
+            # takes the symbol, so the remainder's sale (which has no signal) can use it.
             booked = executor._book_close(
-                close_signal(),
+                SYMBOL,
                 orphan,
                 candle(),
                 total=D("2.25"),
@@ -6038,6 +6063,30 @@ class TestARecordedSale:
         assert len(client.sold) == 1
         assert [r.reason for r in _records(caplog, "dispatch_refused")] == ["close_booking_owed"]
         assert _kept(portfolio).pending_booking is not None
+
+    async def test_a_close_for_a_position_that_has_sold_a_part_is_refused_before_any_read(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """R-OH: a part-sold position is already being exited, so a strategy `CLOSE` is refused.
+
+        Its remainder is sold by `_complete_exit`, one attempt per bar; a second sell beside it
+        would race for the same base. Refused as `close_exit_in_progress` with ZERO venue calls.
+        MUTATION: delete the guard (the CLOSE plans and sells a second time).
+        """
+        client = _selling_client()
+        portfolio = _held()
+        portfolio.book_partial_exit(
+            SYMBOL, order_id="55", quantity=D("0.2"), quote_total=D("20.5"), fee=USDT_ZERO_FEE
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert client.venue_calls == []
+        assert [r.reason for r in _records(caplog, "dispatch_refused")] == [
+            "close_exit_in_progress"
+        ]
 
     async def test_a_stale_close_record_beside_a_recorded_sale_is_released_unread(
         self, caplog: pytest.LogCaptureFixture
@@ -6612,32 +6661,46 @@ class TestNoSaleEndsUnbooked:
         assert vars(failed[0]).get("error_type") == "OSError"
         assert len(_records(caplog, "close_record_resolved")) == 1
 
-    async def test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan(
+    async def test_a_partial_sale_is_booked_and_kept_and_is_not_an_orphan_or_dropped(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """G6, PINNED FOR H5 (R-OG-1 (c)): a PARTIAL fill keeps its current handling.
+        """G6, PIN 1 OF `M5o-116`: no record is dropped and the remainder is kept for completion.
 
-        U10's shape. The position is dropped though base remains, nothing is recorded as an
-        orphan or a pending booking, and no fetch is made. R-OG-1 (c) says R-OA applies at H5
-        and that until then this stands; a later commit that changes this assertion is doing
-        H5's work. MUTATION: route the partial to the orphan list; record it as a pending
-        booking; keep the position.
+        **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
+        `test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan` (*"PINNED FOR H5
+        (R-OG-1 (c)): a PARTIAL fill keeps its current handling. U10's shape. The position is
+        dropped though base remains, nothing is recorded as an orphan or a pending booking, and
+        no fetch is made ... a later commit that changes this assertion is doing H5's work"*),
+        asserting `"get_my_trades" not in client.venue_calls`, `SYMBOL not in portfolio.positions`
+        and a `close_record_resolved` outcome of `filled_and_released`. This commit is H5's work.
+        What survives of the subject: it is still NOT an orphan and NOT a pending booking. Now the
+        part is booked, the position stays, and the resolution says `filled_part_booked`.
+
+        MUTATION: route the partial to the orphan list; record it as a pending booking; drop the
+        position (the old behaviour); label it released.
         """
         orphans: list[OrphanSale] = []
-        partial = _sold(executed="0.2")
-        client = _resolving_client(partial)
+        partial = _sold(executed="0.2", quote="20.50000000")
+        client = FakeClient(
+            leg_answers={"CL": partial},
+            trades_answers=[[sell_trade(order_id="77", quantity=D("0.2"), quote=D("20.50000000"))]],
+        )
         executor, _, portfolio = build(
             client=client, portfolio=_held(), record_orphan=orphans.append
         )
         executor._pending[SYMBOL] = _close()
 
-        with caplog.at_level(logging.CRITICAL):
+        with caplog.at_level(logging.WARNING):
             await executor(candle())
 
         assert orphans == []
-        assert "get_my_trades" not in client.venue_calls
-        assert SYMBOL not in portfolio.positions
+        # The resolution's own two calls come first; the remainder's attempt follows on the same
+        # bar and begins by re-reading the legs (R-OH (2)), which this fake does not serve.
+        assert client.venue_calls[:2] == ["get_order", "get_my_trades"]
+        position = portfolio.positions[SYMBOL]
+        assert position.quantity == D("0.3")
+        assert position.pending_booking is None
         assert executor._pending == {}
         resolved = _records(caplog, "close_record_resolved")
         assert len(resolved) == 1
-        assert vars(resolved[0]).get("outcome") == "filled_and_released"
+        assert vars(resolved[0]).get("outcome") == "filled_part_booked"

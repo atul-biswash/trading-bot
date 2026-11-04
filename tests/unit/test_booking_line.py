@@ -134,7 +134,10 @@ def test_all_three_booking_lines_consume_the_helper() -> None:
         driver_module, "settlement_fields"
     )
 
-    assert callers == {"_log_booked", "_book_close", "_book_resolved_close"}
+    # **OVERTURNED BY M5o P166 (H5), quoted.** Old: `{"_log_booked", "_book_close",
+    # "_book_resolved_close"}`. `_book_settled_part` is a FOURTH emitter: it books an executed
+    # PART of an exit and writes the same settlement fields, through the same helper.
+    assert callers == {"_log_booked", "_book_close", "_book_resolved_close", "_book_settled_part"}
     for module in (executor_module, driver_module):
         written = _dict_keys(module) & set(_SETTLEMENT_ONLY_KEYS)
         assert written == set(), f"{module.__name__} writes {sorted(written)} itself"
@@ -147,7 +150,17 @@ _QUOTE_TOTAL_KEYS = ("quote_total", "quote_total_source")
 #: the entry total like the other three. The ruling is the prompt's: a pending booking later
 #: books. The two lines that only DESCRIBE an owed sale (`_record_pending_booking`, the
 #: abandonment CRITICAL in `_retry_one_entry`) are not emitters and say `owed_quote_total`.
-_BOOKING_EMITTERS = {"_log_booked", "_book_close", "_book_resolved_close", "_book_pending"}
+#: **A FIFTH FROM M5o P166 (H5, R-OH (1))**: `_book_settled_part` books an executed PART of a
+#: partly executed exit through `Portfolio.book_partial_exit`, and writes the booked total and its
+#: source beside the settlement's fields like the others (the entry total is not on it: a part
+#: books no realised figure, so there is no entry term to show).
+_BOOKING_EMITTERS = {
+    "_log_booked",
+    "_book_close",
+    "_book_resolved_close",
+    "_book_pending",
+    "_book_settled_part",
+}
 
 
 def _literal_keys_in(module: ModuleType, function: str) -> set[str]:
@@ -239,15 +252,20 @@ def test_all_four_booking_lines_carry_the_entry_total_through_the_helper() -> No
     keeps the LAST of two equal keys silently. MUTATION: drop the call at one
     site, or write `"entry_quote_total": ...` literally at one.
     """
+    # **CHANGED BY M5o P166 (H5), quoted.** Old: the runtime set was `_BOOKING_EMITTERS` itself.
+    # `_book_settled_part` books a PART and so has no realised figure to set an entry total beside,
+    # and `_close_dust` books the realised figure of a position whose remainder was written off and
+    # names the entry total it was measured against; the set is therefore the realised bookings.
+    entry_total_emitters = (_BOOKING_EMITTERS - {"_book_settled_part"}) | {"_close_dust"}
     runtime = _functions_calling(executor_module, "entry_total_fields") | _functions_calling(
         driver_module, "entry_total_fields"
     )
-    assert runtime == _BOOKING_EMITTERS
+    assert runtime == entry_total_emitters
     assert _functions_calling(modes_module, "entry_total_fields") == {"_book_boot_exit"}
 
     for module, functions in (
-        (executor_module, _BOOKING_EMITTERS),
-        (driver_module, _BOOKING_EMITTERS),
+        (executor_module, entry_total_emitters),
+        (driver_module, entry_total_emitters),
         (modes_module, {"_book_boot_exit"}),
     ):
         for function in functions:

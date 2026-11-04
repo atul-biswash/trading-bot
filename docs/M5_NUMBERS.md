@@ -1034,6 +1034,35 @@ first candle; the count is not persisted and does not need to be.
 > (the symbol's own bars), the stalled-feed limit, the in-memory-only count, and
 > the status: still PLACEHOLDER, still not measured. A PARTIAL fill keeps its
 > current handling until H5 (R-OG-1 (c)).
+>
+> **ANNOTATED AT M5o P166 (C5), under R-OH: *"A PARTIAL fill keeps its current handling until H5"* IS NO LONGER TRUE AT THE
+> EXECUTOR.** At Site A and at Site B a partial sale's own fills are now settled ONCE and its executed part is booked
+> (`Portfolio.book_partial_exit`), the position is kept and the remainder is sold one attempt per bar (section 8 below). The
+> settlement is the same read as a whole sale's and defers through the same path and the same five-bar bound. **What survives:**
+> the unit, the stalled-feed limit, the in-memory-only count and the placeholder status; and the driver and the boot meet a
+> partial leg as before until P166's C6 and C7.
+
+---
+
+## 8. `REMAINDER_ATTEMPT_LIMIT` -- the attempts to sell a partly executed exit's remainder
+
+**Status: PLACEHOLDER -- NOT MEASURED.** Added at M5o P166 (C5), for the owner's R-OH (2) and (4).
+
+**Type:** a module constant, `REMAINDER_ATTEMPT_LIMIT: Final = 5` in `execution/remainder.py`; not a config field. **What it
+bounds:** after an executed part of an exit is booked, the executor sells the remainder with `MARKET` orders, ONE attempt per bar of
+the symbol's own candles (`OrderExecutor._complete_exit`), every attempt counting -- a failed one, one that executed nothing, an
+unknown outcome and a partial one alike. After the fifth the position is HELD, once, at `CRITICAL` (`remainder_unsold_held`), the
+executed parts already booked, and entries stay refused.
+
+**Why five, and it is reasoning and not a sample.** An extra attempt is the intended exit again, so it costs a fee and slippage the
+exit was always going to pay; each partial attempt shrinks the remainder, so the bound is on stalling and not on progress; five
+matches `bookability.SETTLEMENT_RETRY_LIMIT` and `_SETTLEMENT_RETRY_BARS`, so an operator reads one number, "five bars"; and the
+S4 cost of failing closed was 43 hours of refused entries (order 5431129), which argues against a bound below the settlement one.
+
+**Too tight costs** a held position and a manual sale where one more bar would have filled it. **Too loose costs** more bars of an
+unprotected position and refused entries while a thin book is retried. **The count is IN MEMORY ONLY**: a restart is the
+operator's retry, as for `failed_settlement_passes`. **UNMEASURED:** how many attempts a thin Testnet book needs; nothing has
+sold a remainder at a venue. The owner's to change.
 
 ---
 

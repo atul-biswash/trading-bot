@@ -44,6 +44,11 @@ differently and the numbers were never the same fact twice.
   credits one total; there is no partial-close path and no way to express
   "0.3 of 0.5 sold". Booking a partial would delete a position whose base is
   still at the venue.
+  **ANNOTATED AT M5o P166 (H5, R-OH): "THERE IS NO PARTIAL-CLOSE PATH" IS NO LONGER TRUE.**
+  ``Portfolio.book_partial_exit`` books one executed part and leaves the rest held, and
+  ``Portfolio.close_dust`` closes what cannot be sold. ``close_position`` still deletes the
+  whole entry, so a partial fill still cannot be booked THROUGH IT and this predicate still
+  answers ``PARTIAL_FILL`` for it; what changed is what each caller does with the answer.
 * **C** -- ``NO_COST_BASIS``. The position is present and carries no
   ``entry_fill_price``, which is a SEPARATE fact from being absent: a
   ``Position`` is constructed with ``entry_fill_price=None`` whenever the
@@ -60,6 +65,12 @@ words, the reason: *"Evaluating A -> P -> C before invoking the trade query
 strictly preserves the invariant that `PARTIAL_FILL` makes zero venue calls."*
 **Q is last because it is the only rung a caller may later CURE** with a venue
 call, so nothing that makes zero calls may sit behind it.
+**ANNOTATED AT M5o P166 (H5, R-OH): "``PARTIAL_FILL`` makes zero venue calls" IS NO LONGER
+TRUE OF THE EXECUTOR.** Site A and Site B settle a partial sale's own fills ONCE to book its
+executed part, so a partial spends the one ``get_my_trades`` a priced or unpriced whole fill
+spends. The ladder's ORDER is unchanged: P is still decided before Q's requery, so no
+requery by close id is made for a partial. The driver's partial still makes none until the
+driver commit of P166 (C6) says otherwise.
 
 **FROM 3b-2b Q IS CURABLE.** Each of the three callers spends that one call --
 ``get_my_trades`` for the order, whose settlement it needs anyway -- and

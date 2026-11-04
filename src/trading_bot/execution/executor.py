@@ -88,6 +88,7 @@ from trading_bot.execution.booking_line import (
 from trading_bot.execution.close_plan import CloseAction, LegReport, plan_close
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.placement import build_placement
+from trading_bot.execution.remainder import REMAINDER_ATTEMPT_LIMIT, RemainderKind, plan_remainder
 from trading_bot.execution.resolution import (
     _LIVE_STATUSES as _LIVE_LIST_STATUSES,
 )
@@ -109,12 +110,12 @@ from trading_bot.utils.helpers import utc_now
 from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from datetime import datetime
 
     from trading_bot.core.assessment import RiskAssessment
     from trading_bot.core.interfaces import ExchangeClient
-    from trading_bot.core.models import Candle, OrderList, Signal
+    from trading_bot.core.models import Candle, OrderList, Signal, SymbolInfo
     from trading_bot.core.portfolio import Portfolio
     from trading_bot.execution.bookability import TotalSource
 
@@ -327,6 +328,20 @@ _EVENT_CLOSE_SETTLEMENT_DEFERRED = "close_settlement_deferred"
 #: R-OG-1 (b): handing an orphan sale to the composition root raised. CRITICAL; the
 #: resolution line that follows carries every figure, so nothing is silent.
 _EVENT_ORPHAN_RECORD_FAILED = "orphan_sale_record_failed"
+#: M5o H5 (R-OH). One executed part of an exit was booked against a position that keeps the rest
+#: (WARNING), or the ledger refused to book it (CRITICAL).
+_EVENT_EXIT_PART_BOOKED = "exit_part_booked"
+_EVENT_EXIT_PART_BOOK_FAILED = "exit_part_book_failed"
+#: The remainder's sale: sent (WARNING), waiting because the legs do not plan SELL (WARNING), executed
+#: nothing (WARNING), held after the bound (CRITICAL).
+_EVENT_REMAINDER_SENT = "remainder_sale_sent"
+_EVENT_REMAINDER_WAITING = "remainder_sale_waiting"
+_EVENT_REMAINDER_UNFILLED = "remainder_sale_unfilled"
+_EVENT_REMAINDER_HELD = "remainder_unsold_held"
+#: A remainder below the venue's filters closed the position with nothing sold (WARNING), or could
+#: not be closed and the position is held (CRITICAL).
+_EVENT_CLOSE_DUST_BOOKED = "close_dust_booked"
+_EVENT_CLOSE_DUST_FAILED = "close_dust_failed"
 
 #: The working leg expired: the venue ANSWERED and said nothing filled, so no
 #: trade happened. Its own reason rather than reusing an existing one, because
@@ -417,6 +432,10 @@ _REASON_CLOSE_HELD = "close_settlement_held"
 #: (`_REASON_CLOSE_PENDING`: the record is released once the sale is recorded). A second
 #: sell would sell base already gone.
 _REASON_CLOSE_BOOKING_OWED = "close_booking_owed"
+#: A CLOSE for a symbol whose position has ALREADY SOLD A PART (R-OH): its remainder is being
+#: sold, one attempt per bar, by `_complete_exit`. ITS OWN REASON, because the position is not
+#: held, not mid-close and not owed a booking: it is being exited, and a second sell would race it.
+_REASON_CLOSE_EXIT_IN_PROGRESS = "close_exit_in_progress"
 _REASON_CLIENT_REFUSAL = "client_refusal"
 #: ITS OWN REASON, never the budget's and never the pending guard's. An
 #: operator reading this must be sent to the DISK; reusing another string here
@@ -462,6 +481,23 @@ _RESOLVED_BOOKED: Final = _CloseResolutionText(
     message=(
         "%s: a pending close record was resolved -- the sell FILLED and the trade is "
         "BOOKED; the venue's figures are recorded below"
+    ),
+)
+
+#: M5o P166 (H5, R-OH): the sell filled IN PART and this bot has booked the part. The position is
+#: kept with what is left and the remainder is sold one attempt per bar, so nothing was dropped.
+_RESOLVED_PART_BOOKED: Final = _CloseResolutionText(
+    outcome="filled_part_booked",
+    resolution=(
+        "THE SELL FILLED IN PART and THIS BOT HAS BOOKED THAT PART: its proceeds are credited "
+        "and its quantity is out of the position, which is KEPT with the rest. The remainder is "
+        "sold on this symbol's next candles, one attempt per bar, and booked when it fills; "
+        "after the bound it is held at CRITICAL. DO NOT sell the remainder by hand unless that "
+        "CRITICAL says so, and do not enter this part by hand -- the ledger carries it."
+    ),
+    message=(
+        "%s: a pending close record was resolved -- the sell FILLED IN PART, the part is BOOKED "
+        "and the rest of the position is kept"
     ),
 )
 
@@ -836,8 +872,14 @@ class OrderExecutor:
         restored_pending: Sequence[Pending] = (),
         entry_retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        symbol_infos: Mapping[str, SymbolInfo] | None = None,
     ) -> None:
         """Build the executor, optionally seeded with records from a prior process.
+
+        ``symbol_infos`` is M5o H5's (R-OH (3)): each symbol's venue filters, which decide whether
+        the unsold remainder of a partly executed exit can be sold or is dust. The composition root
+        supplies the pair contexts' own; ``None`` means none are held, and then a remainder is
+        always attempted and the client's own guard decides (``execution/remainder.py``).
 
         ``entry_retry`` and ``sleep`` are M5o H1's: the bounded retry of the entry
         settlement (three attempts and waits of 0.25 s and 0.5 s unless stated) and
@@ -890,6 +932,9 @@ class OrderExecutor:
         self._settlement_bounds = settlement_bounds
         self._entry_retry = DEFAULT_RETRY if entry_retry is None else entry_retry
         self._sleep = sleep
+        self._symbol_infos: dict[str, SymbolInfo] = (
+            {} if symbol_infos is None else dict(symbol_infos)
+        )
         #: ``None`` means DO NOT PERSIST, and that default is what keeps every
         #: existing test and any caller not yet updated byte-for-byte
         #: unchanged. The composition root supplies the real writer.
@@ -962,6 +1007,9 @@ class OrderExecutor:
         A ``CandleHandler``; never raises.
         """
         if not self._pending:
+            # Nothing to resolve; the only work a bar can still owe is the remainder of a
+            # position that has sold a part (R-OH (2)), which needs no record to be due.
+            await self._complete_exits(candle, started_at=utc_now())
             return
         # THE RETENTION COUNT ADVANCES ON THE SYMBOL'S OWN CANDLE, and ahead of
         # the budget's `break` below, so a bar with no budget still counts.
@@ -1195,6 +1243,9 @@ class OrderExecutor:
                     "candle_time": candle.close_time.isoformat(),
                 },
             )
+        # R-OH (2): AFTER every record has been resolved, so a sale that resolved this bar is
+        # booked before the remainder is considered, and out of the same budget.
+        await self._complete_exits(candle, started_at=started_at)
 
     # -- dispatch, on the signal chain --------------------------------------
     async def dispatch(self, signal: Signal, assessment: RiskAssessment, candle: Candle) -> None:
@@ -1253,6 +1304,16 @@ class OrderExecutor:
             # booking completes and the position leaves the portfolio.
             if self._booking_owed(signal.symbol):
                 self._refuse(signal, _REASON_CLOSE_BOOKING_OWED, candle)
+                return
+            # R-OH: A POSITION THAT HAS SOLD A PART IS ALREADY BEING EXITED. Its remainder is
+            # sold by `_complete_exit`, one attempt per bar and bounded; a strategy `CLOSE`
+            # beside it would race that sale for the same base, and the legs are terminal so
+            # there is nothing for `_execute_close` to cancel. This refuses a double-sell,
+            # not an exit, for the reason the guards above give; it lifts when the remainder
+            # is sold, closed as dust, or held (the hold's guard above then answers).
+            held_part = self._portfolio.positions.get(signal.symbol)
+            if held_part is not None and held_part.exited_quantity > 0:
+                self._refuse(signal, _REASON_CLOSE_EXIT_IN_PROGRESS, candle)
                 return
             await self._plan_close(signal, candle)
             return
@@ -1925,7 +1986,7 @@ class OrderExecutor:
         legs, failures = await self._confirm_protective_legs(position, started_at=started_at)
         elapsed_s = (utc_now() - started_at).total_seconds()
 
-        plan = plan_close(legs)
+        plan = plan_close(legs, booked=position.booked_exit_order_ids)
         reason = _CLOSE_REFUSALS[plan.action]
 
         extra: dict[str, object] = {
@@ -2074,7 +2135,7 @@ class OrderExecutor:
         # this, and `-2011` cannot distinguish already-cancelled from
         # already-filled, so the cancel's own response can never serve.
         legs, _failures = await self._confirm_protective_legs(position, started_at=started_at)
-        confirmed = plan_close(legs)
+        confirmed = plan_close(legs, booked=position.booked_exit_order_ids)
         if confirmed.action is not CloseAction.SELL:
             _log.warning(
                 "Close abandoned after cancel for %s: %s",
@@ -2261,7 +2322,12 @@ class OrderExecutor:
         **THE TAIL'S ORDER IS THE LADDER'S -- `A > P > C > Q`, the project
         owner's Decision 1.** The sell is classified FIRST, on its own
         response's total. A PARTIAL fill fails closed into `_go_naked` with
-        ZERO calls after the sell. A COMPLETE fill against a position carrying
+        ZERO calls after the sell. **ANNOTATED AT M5o P166 (H5, R-OH): THAT
+        SENTENCE IS NO LONGER TRUE.** The tail is `_handle_sale` now; a partial
+        sale is SETTLED once and its executed part BOOKED, the position is kept
+        and the remainder is sold one attempt per bar by `_complete_exit`.
+        `_go_naked` is reached by a sale that executed NOTHING (the guard above
+        `_handle_sale`). A COMPLETE fill against a position carrying
         no `entry_fill_price` was dropped UNBOOKED by `_sold_unbooked`, priced
         or not -- the owner's PIN-1 -- until M5o P163, and is RECORDED now: it is
         SETTLED once like any other, and `_record_pending_booking` carries its
@@ -2388,6 +2454,31 @@ class OrderExecutor:
         # below with ZERO calls after the sell. Until 3b-2a the requery ran
         # first and the predicate was fed its answer; an unpriced partial then
         # classified `NO_QUOTE_TOTAL` and reached `_sold_unpriced`.
+        if order.filled_quantity <= 0:
+            # THE SELL EXECUTED NOTHING (an `EXPIRED` or `CANCELED` answer). This is not a
+            # partial execution, so R-OH does not reach it: protection is cancelled, the whole
+            # position is still held and unprotected, and `_go_naked` is exactly right -- as it
+            # was when this branch was the partial's (ANNOTATED AT M5o P166: it answered
+            # `PARTIAL_FILL` for zero executed because `0 != position.quantity`).
+            self._go_naked(signal, position, candle, _REASON_CLOSE_PARTIAL_FILL)
+            return
+        await self._handle_sale(position, candle, order=order, bounds=bounds)
+
+    async def _handle_sale(
+        self, position: Position, candle: Candle, *, order: Order, bounds: CallBounds
+    ) -> None:
+        """What a sale of ``position``'s base that EXECUTED something does to the books. Never raises.
+
+        **THE TAIL OF** :meth:`_sell_and_book`, **FACTORED OUT AT M5o P166 (H5)** so the
+        remainder's sale (:meth:`_complete_exit`) takes the same road as the first: classify
+        on the sale's own response (``A > P > C > Q``), settle its fills once, then book a
+        complete sale through ``close_position``, record one whose cost basis is unknown as a
+        pending booking, hold what the ledger cannot subtract, defer what waiting may cure --
+        and, new, BOOK A PARTIAL SALE'S EXECUTED PART (R-OH (1)). Nothing about the other rows
+        changed; ``signal`` became ``position.symbol``, which is all the tail ever read of it.
+
+        ``order.filled_quantity`` is positive: the caller handles an unexecuted sale.
+        """
         total = order.filled_quote_quantity
         verdict = classify_bookability(
             position=position,
@@ -2396,31 +2487,37 @@ class OrderExecutor:
         )
 
         if verdict.outcome is BookabilityOutcome.PARTIAL_FILL:
-            # P. RULING 5: A PARTIAL FILL FAILS CLOSED, and it must, because it
-            # CANNOT BE REPRESENTED. `close_position` deletes the whole entry
-            # and credits one total; there is no partial-close path and no way
-            # to express "0.3 of 0.5 sold". Booking it would delete a position
-            # that still exists at the venue and credit proceeds for base still
-            # held -- a corrupted ledger, in the direction that cannot be
-            # noticed.
-            #
-            # **`_go_naked` IS CORRECT HERE AND ONLY HERE.** Base remains at the
-            # venue, so "still open" is TRUE and the manual sale it instructs is
-            # the right action for the remainder -- priced or not, since
-            # 3b-2a decides P before any requery. `M5i-043` measured the same
-            # distinction against the cost-basis branch below.
-            #
-            # `POSITION_ABSENT` cannot arrive: `position` is a non-optional
-            # parameter. It reaches neither branch rather than being given one
-            # nothing can enter, which is the lazy-default shape `CLAUDE.md`
-            # locks against for enums.
-            #
-            # **THE RESIDUAL, NAMED: `Position.quantity` IS NOW OVERSTATED.**
-            # It says what was held before the partial sell, and nothing in this
-            # design corrects it -- correcting it would need the partial-close
-            # path that does not exist. The operator path in `_go_naked` is what
-            # resolves it.
-            self._go_naked(signal, position, candle, _REASON_CLOSE_PARTIAL_FILL)
+            # P. R-OH (1), WHICH SUPERSEDES RULING 5. This branch FAILED CLOSED into
+            # `_go_naked` until M5o P166 because a partial fill "CANNOT BE REPRESENTED":
+            # `close_position` deletes the whole entry. `Portfolio.book_partial_exit` is the
+            # representation: the part's own fills are settled once (the one call P may spend,
+            # as Q's was), booked as cash against an accumulated cost basis, and the position
+            # keeps the rest. The record is RELEASED -- this sale is accounted -- and the
+            # remainder is sold on the symbol's next bar by `_complete_exit`. A settlement
+            # that cannot be read is deferred exactly as a complete sale's is, and a fee this
+            # ledger cannot subtract holds the position (R2).
+            settled = await self._settle(
+                position.symbol, order_id=order.order_id, executed_quantity=order.filled_quantity
+            )
+            if isinstance(settled, HeldExit):
+                self._hold_close(
+                    position,
+                    settled,
+                    candle,
+                    site="sell",
+                    quantity=order.filled_quantity,
+                    quote_total=total,
+                )
+                return
+            if not isinstance(settled, ExitSettlement):
+                self._defer_settlement(
+                    position.symbol, position, candle, order=order, total=total, failure=settled
+                )
+                return
+            if self._book_settled_part(
+                position, order=order, settlement=settled, candle=candle, site="sell"
+            ):
+                self._release_close(position.symbol)
             return
 
         # B-i. A COMPLETE sell against a position with NO COST BASIS (`NO_COST_BASIS`)
@@ -2495,7 +2592,7 @@ class OrderExecutor:
             # bar retention ceiling."* `total` is then `None` and the deferral
             # line omits it.
             self._defer_settlement(
-                signal, position, candle, order=order, total=total, failure=settled
+                position.symbol, position, candle, order=order, total=total, failure=settled
             )
             return
         if verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
@@ -2515,7 +2612,7 @@ class OrderExecutor:
                 site="sell",
                 basis_known=False,
             ):
-                self._release_close(signal.symbol)
+                self._release_close(position.symbol)
             return
         if verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL:
             # THE 3b RULING: *"sum an order's fills' quote_quantity to supply a
@@ -2552,7 +2649,7 @@ class OrderExecutor:
             )
             return
         self._book_close(
-            signal,
+            position.symbol,
             position,
             candle,
             total=booked_total,
@@ -2560,7 +2657,7 @@ class OrderExecutor:
             order=order,
             settlement=settled,
         )
-        self._release_close(signal.symbol)
+        self._release_close(position.symbol)
 
     async def _settle(
         self, symbol: str, *, order_id: str, executed_quantity: Money
@@ -2706,7 +2803,7 @@ class OrderExecutor:
 
     def _defer_settlement(
         self,
-        signal: Signal,
+        symbol: str,
         position: Position,
         candle: Candle,
         *,
@@ -2715,6 +2812,10 @@ class OrderExecutor:
         failure: Exception | None,
     ) -> None:
         """The sell FILLED and its settlement is not readable yet: keep, mark, say so.
+
+        ``symbol`` replaced ``signal`` at M5o P166 (H5), when :meth:`_handle_sale` was factored
+        out so the remainder's sale, which has no signal, takes the same road; the method only
+        ever read ``signal.symbol``.
 
         Nothing is booked and nothing is dropped. The ``PendingClose`` written
         before the cancel stays in memory and on disk, so the next candle's
@@ -2734,15 +2835,18 @@ class OrderExecutor:
         line, never written null.
         """
         position.protection = ProtectionState.UNKNOWN
-        self._settlement_deferrals.setdefault(signal.symbol, 0)
+        self._settlement_deferrals.setdefault(symbol, 0)
+        held_record = self._pending.get(symbol)
         extra: dict[str, object] = {
             "event": _EVENT_CLOSE_SETTLEMENT_DEFERRED,
-            "symbol": signal.symbol,
+            "symbol": symbol,
             "site": "sell",
             "order_id": order.order_id,
             "executed_qty": order.filled_quantity,
             "close_client_order_id": close_client_order_id(
-                position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
+                position.symbol,
+                position.entry_bar_time,
+                generation=_CLOSE_GENERATION if held_record is None else held_record.generation,
             ),
             "error_type": None if failure is None else type(failure).__name__,
             "error": None if failure is None else str(failure),
@@ -2754,7 +2858,7 @@ class OrderExecutor:
         _log.warning(
             "%s close sell FILLED and its fee is not yet settled; the record is kept and "
             "settlement is retried at resolution",
-            signal.symbol,
+            symbol,
             extra=extra,
         )
 
@@ -2800,11 +2904,16 @@ class OrderExecutor:
         a reader can see that the total is never invented -- it is either the
         venue's or absent.
         """
+        # The id of the sale in hand: the record's generation (a remainder's attempt number),
+        # `_CLOSE_GENERATION` for the first sale, which has the same record.
+        sold_record = self._pending.get(position.symbol)
         try:
             sold = await self._client.get_order(
                 position.symbol,
                 client_order_id=close_client_order_id(
-                    position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
+                    position.symbol,
+                    position.entry_bar_time,
+                    generation=_CLOSE_GENERATION if sold_record is None else sold_record.generation,
                 ),
                 timeout_s=bounds.timeout_s,
                 attempts=bounds.attempts,
@@ -2816,7 +2925,7 @@ class OrderExecutor:
 
     def _book_close(
         self,
-        signal: Signal,
+        symbol: str,
         position: Position,
         candle: Candle,
         *,
@@ -2887,10 +2996,10 @@ class OrderExecutor:
             # raised `PositionNotHeldError` before writing anything (P-3e).
             _log.critical(
                 "Booking the close of %s failed after the sell landed",
-                signal.symbol,
+                symbol,
                 extra={
                     "event": _EVENT_CLOSE_BOOK_FAILED,
-                    "symbol": signal.symbol,
+                    "symbol": symbol,
                     **quote_total_fields(total, source),
                     "error_type": type(exc).__name__,
                     "error": str(exc),
@@ -2900,10 +3009,10 @@ class OrderExecutor:
 
         _log.info(
             "Closed %s",
-            signal.symbol,
+            symbol,
             extra={
                 "event": _EVENT_CLOSE_BOOKED,
-                "symbol": signal.symbol,
+                "symbol": symbol,
                 **quote_total_fields(total, source),
                 **entry_total_fields(position.entry_quote_total),
                 "realised": realised,
@@ -3056,6 +3165,295 @@ class OrderExecutor:
         )
         return True
 
+    # -- R-OH: a partly executed exit ---------------------------------------
+    def _book_settled_part(
+        self,
+        position: Position,
+        *,
+        order: Order,
+        settlement: ExitSettlement,
+        candle: Candle,
+        site: str,
+    ) -> bool:
+        """R-OH (1): book ONE executed part of ``order`` against ``position``. Never raises. ``True`` if booked.
+
+        **THE EXECUTOR'S CALLER OF** ``Portfolio.book_partial_exit`` **(the driver and the boot are
+        the others).** The part's own fills were settled by the caller, so ``settlement`` carries
+        the fee and, when the venue priced nothing, the total. The booked total is the VENUE's when
+        it gave one and the sum of the order's own fills otherwise, as for a whole sale, and one
+        ``WARNING`` names both when they differ. **Idempotent by order id**: a part already booked
+        returns ``True`` and writes nothing, because the same order may be read again.
+
+        A raise from the ledger is a ``CRITICAL`` and ``False``, with the position as it was: the
+        operation refuses before it writes. The state is then retried by whatever read the order
+        (Site B's next bar, the driver's next pass), which is the same retry a whole sale gets.
+        """
+        symbol = position.symbol
+        if order.order_id in position.booked_exit_order_ids:
+            return True
+        venue_total = order.filled_quote_quantity
+        total = settlement.quote_quantity if venue_total is None else venue_total
+        source: TotalSource = "fills" if venue_total is None else "venue"
+        self._warn_if_totals_disagree(symbol, venue_total, settlement, candle, site=site)
+        try:
+            net = self._portfolio.book_partial_exit(
+                symbol,
+                order_id=order.order_id,
+                quantity=order.filled_quantity,
+                quote_total=total,
+                fee=settlement.fee,
+            )
+        except Exception as exc:
+            _log.critical(
+                "Booking an executed part of the exit of %s failed",
+                symbol,
+                extra={
+                    "event": _EVENT_EXIT_PART_BOOK_FAILED,
+                    "symbol": symbol,
+                    "site": site,
+                    "order_id": order.order_id,
+                    "executed_qty": order.filled_quantity,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            return False
+        _log.warning(
+            "%s: booked an executed part of its exit; the rest is sold one attempt per bar",
+            symbol,
+            extra={
+                "event": _EVENT_EXIT_PART_BOOKED,
+                "site": site,
+                "symbol": symbol,
+                "remaining_quantity": position.quantity,
+                "exited_quantity": position.exited_quantity,
+                "net_proceeds": net,
+                "exited_net_quote": position.exited_net_quote,
+                **quote_total_fields(total, source),
+                **settlement_fields(settlement, order_created_at=order.created_at),
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+        self._persist_quietly(tuple(self._pending.values()), symbol)
+        return True
+
+    async def _complete_exits(self, candle: Candle, *, started_at: datetime) -> None:
+        """R-OH (2): on a symbol's own candle, sell the remainder of its position if a part was sold. Never raises.
+
+        **ONE ATTEMPT PER BAR OF THE SYMBOL**, which is what makes the bound a count of bars and
+        keeps a thin book from being hit again inside the minute it just failed. A position is due
+        when it has sold a part, is not held, owes no booking and has no record in flight (a
+        sale in flight is resolved by ``_resolve_close``, which books it and leaves the rest to
+        the next bar).
+        """
+        position = self._portfolio.positions.get(candle.symbol)
+        if position is None or position.exited_quantity <= 0:
+            return
+        if position.settlement_hold or position.pending_booking is not None:
+            return
+        if candle.symbol in self._pending:
+            return
+        try:
+            await self._complete_exit(position, candle, started_at=started_at)
+        except Exception as exc:  # a candle handler: never raises
+            self._log_failure("complete-exit", candle.symbol, exc)
+
+    async def _complete_exit(
+        self, position: Position, candle: Candle, *, started_at: datetime
+    ) -> None:
+        """One attempt to finish an exit whose executed part is booked. R-OH (2), (3) and (4).
+
+        In order: the bound (spent attempts hold the position, once, at ``CRITICAL``); the dust
+        test (a remainder the venue would refuse closes the position, no trade invented); on the
+        FIRST attempt only, a re-read of the protective legs, which must plan ``SELL`` so the bot
+        never sells against a leg that may still execute (H5's HALT); then the sale itself under a
+        derivable client id (generation = the attempt number), recorded durably BEFORE it is sent
+        like every close, counted when it is sent so an attempt of unknown outcome still counts,
+        and handled by :meth:`_handle_sale` exactly as the first sale is. A sale that executed
+        nothing is a spent attempt. Nothing here re-sends blind: an attempt whose outcome is
+        unknown keeps its record, and ``_resolve_close`` asks the venue by the id.
+        """
+        symbol = position.symbol
+        if position.remainder_attempts >= REMAINDER_ATTEMPT_LIMIT:
+            self._hold_remainder(position, candle)
+            return
+        decision = plan_remainder(
+            position.quantity, price=candle.close, symbol_info=self._symbol_infos.get(symbol)
+        )
+        if decision.kind is RemainderKind.DUST:
+            self._close_dust(position, candle, reason=decision.reason)
+            return
+        if position.remainder_attempts == 0:
+            legs, _failures = await self._confirm_protective_legs(position, started_at=started_at)
+            confirmed = plan_close(legs, booked=position.booked_exit_order_ids)
+            if confirmed.action is not CloseAction.SELL:
+                # NOT an attempt: nothing was sent. Said once per bar at WARNING, so an
+                # operator sees why a position that sold a part is still held.
+                _log.warning(
+                    "%s: the remainder is not sold yet, the protective legs do not plan SELL: %s",
+                    symbol,
+                    confirmed.reason,
+                    extra={
+                        "event": _EVENT_REMAINDER_WAITING,
+                        "symbol": symbol,
+                        "decision": confirmed.action.value,
+                        "detail": confirmed.reason,
+                        "candle_time": candle.close_time.isoformat(),
+                    },
+                )
+                return
+        bounds = self._budget.bounds_for_next_call(started_at=started_at, now=utc_now())
+        if bounds is None:
+            return  # refused to BEGIN, and not an attempt
+        attempt = position.remainder_attempts + 1
+        record = PendingClose(
+            symbol=symbol,
+            entry_bar_time=position.entry_bar_time,
+            generation=attempt,
+            quantity=decision.quantity,
+        )
+        if self._persist_pending is not None:
+            try:
+                self._persist_pending((*self._pending.values(), record))
+            except Exception as exc:
+                self._log_failure("persist-remainder", symbol, exc)
+                return  # nothing was sent, so nothing was spent
+        self._pending[symbol] = record
+        position.record_remainder_attempt()
+        request = OrderRequest(
+            symbol=symbol,
+            side=OrderSide.SELL,
+            type=OrderType.MARKET,
+            quantity=decision.quantity,
+            client_order_id=close_client_order_id(
+                symbol, position.entry_bar_time, generation=attempt
+            ),
+        )
+        _log.warning(
+            "%s: selling the remainder, attempt %d of %d",
+            symbol,
+            attempt,
+            REMAINDER_ATTEMPT_LIMIT,
+            extra={
+                "event": _EVENT_REMAINDER_SENT,
+                "symbol": symbol,
+                "attempt": attempt,
+                "limit": REMAINDER_ATTEMPT_LIMIT,
+                "quantity": decision.quantity,
+                "remaining_quantity": position.quantity,
+                "exited_quantity": position.exited_quantity,
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+        try:
+            order = await self._client.create_order(request)
+        except Exception as exc:
+            self._log_failure("remainder-sell", symbol, exc)
+            if isinstance(exc, ClientRefusalError):
+                # Nothing left this process, so the attempt is spent and the record goes.
+                self._release_close(symbol)
+            # Anything else may have reached the venue: the record is KEPT and
+            # `_resolve_close` asks for the sale by its id next bar. It never re-sends.
+            return
+        if order.filled_quantity <= 0:
+            self._release_close(symbol)
+            _log.warning(
+                "%s: the remainder's sale executed nothing (%s); the attempt is spent",
+                symbol,
+                order.status.value,
+                extra={
+                    "event": _EVENT_REMAINDER_UNFILLED,
+                    "symbol": symbol,
+                    "attempt": attempt,
+                    "status": order.status.value,
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+            return
+        await self._handle_sale(position, candle, order=order, bounds=bounds)
+
+    def _hold_remainder(self, position: Position, candle: Candle) -> None:
+        """R-OH (4): the attempts are spent. HOLD the position, once, at ``CRITICAL``. Never dropped.
+
+        The executed parts are already booked, so the ledger is exactly right for everything that
+        happened; what is left is base the bot could not sell. ``hold_settlement`` marks the
+        position and writes ``UNKNOWN`` protection: the reconciler stops visiting it (ruling A),
+        a ``CLOSE`` is refused (ruling B), and entries stay refused portfolio-wide. The scan skips a
+        held position, so this line is said ONCE.
+        """
+        position.hold_settlement()
+        _log.critical(
+            "%s: the remainder could not be sold in %d attempts. The executed part is booked; "
+            "the rest is HELD and entries are refused until an operator acts",
+            position.symbol,
+            position.remainder_attempts,
+            extra={
+                "event": _EVENT_REMAINDER_HELD,
+                "symbol": position.symbol,
+                "attempts": position.remainder_attempts,
+                "limit": REMAINDER_ATTEMPT_LIMIT,
+                "exited_quantity": position.exited_quantity,
+                "remaining_quantity": position.quantity,
+                "exited_net_quote": position.exited_net_quote,
+                "resolution": (
+                    "SELL THE REMAINING BASE BY HAND, enter the trade's realised figure by hand "
+                    "(the parts' proceeds are already in the balance and the ledger carries no "
+                    "realised figure for this trade yet), then release the record with "
+                    "scripts/release_position.py. A restart is a retry: the attempts are counted "
+                    "in memory only."
+                ),
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+
+    def _close_dust(self, position: Position, candle: Candle, *, reason: str) -> None:
+        """R-OH (3): the remainder cannot be sold. Close the position, send nothing, invent no trade.
+
+        The realised figure is the parts' net proceeds less the whole entry cost
+        (``Portfolio.close_dust``), so the dust's cost is a loss the ledger carries. It is
+        recorded on the ``close_dust_booked`` line, which is the durable record: the store keeps no
+        trade history and the position is deleted. A position whose cost basis is unknown cannot be
+        closed against it, and is HELD with a ``CRITICAL`` (once: the scan skips a held position).
+        """
+        symbol = position.symbol
+        dust = position.quantity
+        try:
+            realised = self._portfolio.close_dust(symbol, now=utc_now())
+        except Exception as exc:
+            position.hold_settlement()
+            _log.critical(
+                "%s: the dust remainder could not be closed and the position is HELD",
+                symbol,
+                extra={
+                    "event": _EVENT_CLOSE_DUST_FAILED,
+                    "symbol": symbol,
+                    "dust_quantity": dust,
+                    "reason": reason,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+            return
+        _log.warning(
+            "%s: closed with %s of dust left unsold: %s",
+            symbol,
+            dust,
+            reason,
+            extra={
+                "event": _EVENT_CLOSE_DUST_BOOKED,
+                "symbol": symbol,
+                "dust_quantity": dust,
+                "reason": reason,
+                "realised": realised,
+                "exited_quantity": position.exited_quantity,
+                "exited_net_quote": position.exited_net_quote,
+                **entry_total_fields(position.entry_quote_total),
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+        self._persist_quietly(tuple(self._pending.values()), symbol)
+
     def _go_naked(self, signal: Signal, position: Position, candle: Candle, reason: str) -> None:
         """Protection is cancelled and the position is not closed. RULING 6.
 
@@ -3071,7 +3469,10 @@ class OrderExecutor:
         The sell's `except` routes on `ClientRefusalError`: marked comes here,
         unmarked goes to the sibling. Every OTHER caller of this method -- the
         exhausted budget, the abandoned plan, the partial fill -- is unchanged
-        and correctly described below.
+        and correctly described below. **ANNOTATED AT M5o P166 (H5, R-OH): "the
+        partial fill" LEFT THAT LIST.** A partial sale books its part and keeps
+        the position (`_handle_sale`); the caller that stays is a sale that
+        executed NOTHING, whose `reason` is still `close_partial_fill`.
 
         **THE OTHER WRITER OF `protection` IN THIS CLASS IS
         `_retain_position_unprotected`**, which reaches the same state from the
@@ -3378,6 +3779,8 @@ class OrderExecutor:
         # cost basis, carried to the `finally` to be RECORDED as a pending booking.
         # `None` is every path that settled nothing for that case, which records nothing.
         owed: ExitSettlement | None = None
+        # M5o P166 (H5): the settled fills of a sale that executed only PART of the position.
+        part: ExitSettlement | None = None
         recorded = False
         # R-OG-1, bound here for the same reason: the verdict's outcome, read in the `finally`
         # by the two branches that must tell a sale with no position (an orphan) from one
@@ -3411,25 +3814,34 @@ class OrderExecutor:
                 # the settlement is read for it too. A, P stay unfetched. R6 forbids a
                 # query made to search for an explanation, and settling a fill the
                 # venue has CONFIRMED is not one.
+                #
+                # **M5o P166 (H5, R-OH (1)) ADDS `PARTIAL_FILL` TO THE FETCH.** It was decided with
+                # zero fetches and the position dropped though base remained (`M5o-116`); the
+                # part's own fills are now settled once and BOOKED, as a whole sale's are, and the
+                # position is kept for the remainder's attempts.
                 if verdict.outcome in (
                     BookabilityOutcome.BOOKABLE,
                     BookabilityOutcome.NO_QUOTE_TOTAL,
                     BookabilityOutcome.NO_COST_BASIS,
+                    BookabilityOutcome.PARTIAL_FILL,
                 ):
                     fetched = True
-                    # A `NO_COST_BASIS` verdict carries no total of its own (the ladder
-                    # returns it before the total is read), so the venue's own is taken
-                    # off the order; `None` when the venue gave none.
+                    # A `NO_COST_BASIS` or `PARTIAL_FILL` verdict carries no total of its own
+                    # (the ladder returns it before the total is read), so the venue's own is
+                    # taken off the order; `None` when the venue gave none.
                     total = (
                         order.filled_quote_quantity
-                        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS
+                        if verdict.outcome
+                        in (BookabilityOutcome.NO_COST_BASIS, BookabilityOutcome.PARTIAL_FILL)
                         else verdict.total
                     )
                     settled = await self._settle(
                         symbol, order_id=order.order_id, executed_quantity=order.filled_quantity
                     )
                     if isinstance(settled, ExitSettlement):
-                        if verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
+                        if verdict.outcome is BookabilityOutcome.PARTIAL_FILL:
+                            part = settled
+                        elif verdict.outcome is BookabilityOutcome.NO_COST_BASIS:
                             # R-OG: nothing to guard and nothing to book yet. The
                             # settled sale is carried to the `finally`, which records it.
                             self._warn_if_totals_disagree(
@@ -3519,6 +3931,30 @@ class OrderExecutor:
                     recorded = True
                 else:
                     kept_held = True
+            elif part is not None and order is not None:
+                # M5o P166 (H5, R-OH (1)): the sale executed only PART of the position. The part
+                # is BOOKED against it and the position is KEPT; the record is released because
+                # this sale is accounted, and the remainder is `_complete_exit`'s next bar. A
+                # refused booking keeps the record (the CRITICAL is `exit_part_book_failed`) and
+                # this resolution is retried next bar. With no position there is nothing to
+                # book against: an ORPHAN SALE, recorded like every sale with no position.
+                part_position = self._portfolio.positions.get(symbol)
+                if part_position is None:
+                    texts = (
+                        _RESOLVED_ORPHANED
+                        if self._hold_orphan_sale(record, candle, order)
+                        else _RESOLVED_RELEASED
+                    )
+                elif self._book_settled_part(
+                    part_position,
+                    order=order,
+                    settlement=part,
+                    candle=candle,
+                    site="resolution",
+                ):
+                    texts = _RESOLVED_PART_BOOKED
+                else:
+                    kept_held = True
             elif refused is not None:
                 # P-3c AT SITE B (`M5l-240`): the guard refused a FILLED sell. Not a
                 # read failure and never counted: `_settlement_deferrals` is not
@@ -3599,14 +4035,17 @@ class OrderExecutor:
                     deferred = True
             elif filled:
                 # Confirmed flat but not bookable -- no position to price it
-                # against (A) or a partial (P), each decided with zero fetches. A
-                # fill with no quote total is FETCHED above and never reaches
-                # here, and from M5o P163 (R-OG) neither does one with no cost
-                # basis (C): it is fetched and RECORDED as a pending booking.
+                # against (A), decided with zero fetches. A fill with no quote
+                # total is FETCHED above and never reaches here, and from M5o P163
+                # (R-OG) neither does one with no cost basis (C): it is fetched and
+                # RECORDED as a pending booking.
                 #
                 # R-OG-1: A has no position, so the sale is an ORPHAN and is RECORDED (b).
-                # P is U10's shape and stays as it was -- the position is dropped though
-                # base remains -- until H5 rules on it (c); `test_executor` pins that.
+                # ANNOTATED AT M5o P166 (H5, R-OH): "P is U10's shape and stays as it was --
+                # the position is dropped though base remains" IS NO LONGER TRUE. A partial
+                # sale is FETCHED above and its part BOOKED, and the position is kept; the
+                # drop below is reached by no outcome today and stays as the conservative
+                # answer to one the ladder has not named.
                 if outcome is BookabilityOutcome.POSITION_ABSENT:
                     texts = (
                         _RESOLVED_ORPHANED
@@ -4035,7 +4474,9 @@ class OrderExecutor:
         * no `Position` in memory -- the RESTART case, where the cost basis is
           unreconstructable and the old argument holds exactly as written;
         * a PARTIAL fill -- `close_position` deletes the whole entry and credits
-          one total, so booking it would credit proceeds for base still held;
+          one total, so booking it would credit proceeds for base still held
+          (ANNOTATED AT M5o P166, H5: UNTIL P166 -- a partial sale's part is now
+          booked and the position kept, so no caller drops one here);
         * the position is present and carries NO `entry_fill_price`, so it is in
           memory and still unpriceable -- two facts, `M5i-001` (UNTIL M5o P163:
           R-OG records that sale as a pending booking and keeps the position);
@@ -4210,6 +4651,10 @@ class OrderExecutor:
         ]
         reports: list[LegReport] = []
         failures: dict[str, str] = {}
+        # **THE QUANTITY THE LEGS WERE PLACED FOR, NOT THE QUANTITY LEFT** (M5o P166, R-OH): a
+        # position that has booked a part holds less than its legs protected, and comparing a
+        # leg's executed quantity with the remainder would read an executed part as a full fill.
+        opened = position.quantity + position.exited_quantity
 
         for leg, level in requested:
             if level is None:
@@ -4225,7 +4670,7 @@ class OrderExecutor:
                 # mid-flight -- and the leg is reported unreadable rather than
                 # skipped, so the decision sees a hole instead of a clean set.
                 failures[leg.value] = "budget_exhausted"
-                reports.append(LegReport(leg=leg.value, executed=None, requested=position.quantity))
+                reports.append(LegReport(leg=leg.value, executed=None, requested=opened))
                 continue
 
             try:
@@ -4243,15 +4688,16 @@ class OrderExecutor:
             except Exception as exc:  # dispatch must never raise; see the module docstring
                 self._log_failure("close-confirm", position.symbol, exc)
                 failures[leg.value] = type(exc).__name__
-                reports.append(LegReport(leg=leg.value, executed=None, requested=position.quantity))
+                reports.append(LegReport(leg=leg.value, executed=None, requested=opened))
                 continue
 
             reports.append(
                 LegReport(
                     leg=leg.value,
                     executed=order.filled_quantity,
-                    requested=position.quantity,
+                    requested=opened,
                     status=order.status.value,
+                    order_id=order.order_id,
                 )
             )
 
