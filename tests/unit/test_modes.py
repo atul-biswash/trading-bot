@@ -6506,21 +6506,197 @@ class TestTheBootScansForOrphanSales:
         assert "Refusing" in str(caught.value)
         assert store.DEFAULT_STORE_PATH.read_bytes() == before
 
-    async def test_g9_a_full_page_refuses_the_boot(self, tmp_path: Path) -> None:
-        """A page at the venue's limit may be truncated, so it is not trusted.
+    async def test_f2_a_full_page_is_continued_by_order_id_and_does_not_refuse(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """R-OG-2 (c): 1,000 orders and then a second page. No refusal; an orphan on page two is found.
 
-        MUTATION: trust a full page.
+        **OVERTURNED BY R-OG-2 (c) (M5o P165), quoted.** This was
+        `test_g9_a_full_page_refuses_the_boot`, which gave the boot a page of 1,000 foreign
+        orders and asserted `pytest.raises(ConfigError, match="page limit")`. A full page is
+        now continued, so the same input must NOT refuse; the refusals moved to F3, where
+        PAGING fails. The second call carries the last id plus one and NO times; the page's
+        last order was created after the window's end and is not read. MUTATION: refuse a full
+        page again; continue with the window as well (the unmeasured combination); continue
+        from the last id and not the last id plus one; read past the window's end.
         """
         settings = write_settings(tmp_path)
         store.save(store.PersistedState())
         _backdate_store(1)
-        page = [_sale(str(8000 + n), f"x-{n}") for n in range(1000)]
+        first = [_sale(str(8000 + n), f"x-{n}") for n in range(1000)]
+        later = datetime.now(timezone.utc) + timedelta(hours=2)
+        second = [
+            _sale("9000", "x-a"),
+            _sale("9001", "x-b"),
+            _sale("9002", "x-c"),
+            _sale("9003", _OUR_CLOSE),
+            _sale("9004", _OUR_STOP, created_at=later),
+        ]
+        client = FakeRootClient(all_orders={SYMBOL: [*first, *second]})
 
-        with pytest.raises(ConfigError, match="page limit"):
-            async with live_system(
-                settings, client=FakeRootClient(all_orders={SYMBOL: page}), stream=FakeStream()
-            ):
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()):
                 pass
+
+        assert len(client.all_orders_calls) == 1
+        assert client.all_orders_continuations == [(SYMBOL, "9000", 1000)]
+        assert len(client.all_orders_log) == 2
+        found = _scan_lines(caplog, "boot_orphan_sale")
+        assert len(found) == 1
+        assert vars(found[0]).get("order_id") == "9003"
+        summary = _scan_lines(caplog, "boot_orphan_scan")
+        assert len(summary) == 1
+        assert vars(summary[0]).get("calls") == 2
+        assert vars(summary[0]).get("pages") == 1
+        assert (
+            vars(summary[0]).get("orders") == 1004
+        )  # 1,000 and 9000 to 9003; 9004 is past the end
+
+    @staticmethod
+    def _full_page(start: int) -> list[Order]:
+        return [_sale(str(start + n), f"x-{start + n}") for n in range(1000)]
+
+    async def test_f3a_a_failed_second_page_refuses_the_boot_and_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """R-OG-2 (c): paging FAILS when a call does, and then the boot refuses.
+
+        MUTATION: swallow a failed continuation (the window is trusted at 1,000 orders).
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        before = store.DEFAULT_STORE_PATH.read_bytes()
+        client = FakeRootClient(
+            all_orders={SYMBOL: [*self._full_page(8000), _sale("9000", "x")]},
+            all_orders_error=ExchangeAPIError("Internal error"),
+            all_orders_error_on_call=2,
+        )
+
+        with pytest.raises(ConfigError, match=r"page 2 failed") as caught:
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        assert SYMBOL in str(caught.value)
+        assert store.DEFAULT_STORE_PATH.read_bytes() == before
+
+    @pytest.mark.parametrize(
+        ("name", "pages", "reason"),
+        [
+            ("stale", "stale", "did not advance"),
+            ("descending", "descending", "does not ascend"),
+            ("non_numeric", "non_numeric", "non-numeric"),
+        ],
+    )
+    async def test_f3b_a_venue_that_misbehaves_while_paging_refuses_the_boot(
+        self, tmp_path: Path, name: str, pages: str, reason: str
+    ) -> None:
+        """A continuation that does not advance, ids that descend, an id that is not a number.
+
+        Each is a window whose completeness cannot be vouched for. MUTATION: drop the
+        advance check (the same page is read for ever or trusted); drop the ascending check;
+        drop the numeric check (the cursor is built from garbage).
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        full = self._full_page(100)
+        scripted = {
+            "stale": [full, [_sale("500", "x-stale")]],
+            "descending": [list(reversed(full))],
+            "non_numeric": [[*full[:-1], _sale("not-a-number", "x-bad")]],
+        }[pages]
+        client = FakeRootClient(all_orders_pages=scripted)
+
+        with pytest.raises(ConfigError, match=reason):
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+    async def test_f3c_a_window_that_never_ends_is_cut_off_at_the_page_cap(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A venue that never returns a short page must not loop the boot for ever.
+
+        The cap is lowered to 2 so three scripted pages of 1,000 orders reach it. MUTATION:
+        remove the cap (the third call is made and the scripted list is exhausted).
+        """
+        monkeypatch.setattr("trading_bot.engine.modes._ORPHAN_SCAN_MAX_PAGES", 2)
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        client = FakeRootClient(
+            all_orders_pages=[self._full_page(100), self._full_page(1100), self._full_page(2100)]
+        )
+
+        with pytest.raises(ConfigError, match="more than 2 pages"):
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        assert len(client.all_orders_log) == 2
+
+    async def test_f4_a_second_sale_against_a_recorded_booking_is_flagged_by_its_order_id(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """R-OG-2 (d): a position's pending booking carries sale `7001`; a second sale `7002` has
+        the same close id. `7001` is the record's by its id and `7002` is an orphan by its own.
+
+        Until P165 a record of the same symbol and entry bar spoke for every sale of its ids,
+        so `7002` was never flagged (`M5o-130`). MUTATION: account by (symbol, entry bar)
+        again; let a booking claim its id without using the position's slot (the second sale
+        then finds the slot free and is taken for the record's own).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        owed = _owed_record()
+        assert owed.pending_booking is not None
+        owed = owed.model_copy(
+            update={"pending_booking": owed.pending_booking.model_copy(update={"order_id": "7001"})}
+        )
+        store.save(store.PersistedState(positions=(owed,)))
+        _backdate_store(1)
+        listing = {SYMBOL: [_sale("7001", _OUR_CLOSE), _sale("7002", _OUR_CLOSE)]}
+
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = _ResolvingRootClient(legs=[], order_lists=[], all_orders=listing)
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        found = _scan_lines(caplog, "boot_orphan_sale")
+        assert [vars(r).get("order_id") for r in found] == ["7002"]
+        after = store.load()
+        assert after is not None
+        assert [o.order_id for o in after.orphan_sales] == ["7002"]
+
+    async def test_f4b_each_derived_id_absorbs_one_sale_and_the_next_is_flagged(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A pending close record holds a slot for its close id and one for each protective leg.
+
+        `7101` (the lower) takes the close slot and `7102` is flagged; `7103` takes the stop
+        slot and `7104` is flagged. MUTATION: a slot absorbs every sale of its id (the old
+        behaviour: nothing is flagged); absorb the HIGHEST id instead of the lowest.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        close = store.PendingCloseRecord(
+            kind="close", symbol=SYMBOL, entry_bar_time=_LIST_BAR, generation=0, quantity=_QTY
+        )
+        store.save(store.PersistedState(pending=(close,)))
+        _backdate_store(1)
+        listing = {
+            SYMBOL: [
+                _sale("7104", _OUR_STOP),
+                _sale("7102", _OUR_CLOSE),
+                _sale("7101", _OUR_CLOSE),
+                _sale("7103", _OUR_STOP),
+            ]
+        }
+
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = FakeRootClient(all_orders=listing)
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        found = _scan_lines(caplog, "boot_orphan_sale")
+        assert sorted(str(vars(r).get("order_id")) for r in found) == ["7102", "7104"]
 
     async def test_g9_a_file_with_no_save_time_skips_the_scan_once_and_says_so(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

@@ -137,6 +137,7 @@ so passing the member itself makes the two sinks disagree about the same field.
 
 from __future__ import annotations
 
+import itertools
 import logging
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
@@ -169,11 +170,14 @@ from trading_bot.core.models import Fee, PendingBooking, Position, SaleSettlemen
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
 from trading_bot.exchange.ids import (
+    OrderListLeg,
     list_client_order_id,
     parse_client_order_id,
     parse_close_client_order_id,
     parse_list_client_order_id,
 )
+from trading_bot.exchange.ids import client_order_id as derived_leg_id
+from trading_bot.exchange.ids import close_client_order_id as derived_close_id
 from trading_bot.execution.bookability import (
     BookabilityOutcome,
     classify_bookability,
@@ -287,9 +291,14 @@ _EVENT_ORPHAN_SCAN_SKIPPED = "boot_orphan_scan_skipped"
 #: The venue's own limit on `GET /api/v3/allOrders`, DOCUMENTED: *"The time between
 #: `startTime` and `endTime` can't be longer than 24 hours."*
 _ORPHAN_SCAN_WINDOW: Final = timedelta(hours=24)
-#: The most one page returns, DOCUMENTED (*"max: 1000"*). A page this full may be
-#: truncated, so it refuses the boot rather than being trusted.
+#: The most one page returns, DOCUMENTED (*"max: 1000"*). A page this full may be truncated,
+#: so it is CONTINUED by order id (R-OG-2 (c)); until P165 it refused the boot instead.
 _ORPHAN_SCAN_LIMIT: Final = 1000
+#: How many pages one window may take before the scan gives up and refuses the boot: 50
+#: pages of 1,000 orders is 50,000 orders in at most 24 hours on one pair, which no honest
+#: run reaches, and a venue that never returns a short page must not loop the boot for ever.
+#: A bound chosen from reasoning, not measured (`M5o-151`).
+_ORPHAN_SCAN_MAX_PAGES: Final = 50
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -1285,6 +1294,107 @@ def _scan_windows(start: datetime, end: datetime) -> list[tuple[datetime, dateti
     return windows
 
 
+class _ScanPagingError(Exception):
+    """One window of the boot's listing could not be read completely. R-OG-2 (c).
+
+    Carries the calls spent on it, so the scan's count is honest on a refusal, and the reason
+    in words an operator can act on. It is raised inside this module and turned into the
+    boot-refusing ``ConfigError`` by :func:`_scan_orphan_sales`.
+    """
+
+    def __init__(self, reason: str, calls: int) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.calls = calls
+
+
+def _order_id_key(order: Order) -> tuple[int, int, str]:
+    """Ascending numeric order id; a non-numeric id (a test's) sorts after the numeric ones."""
+    return (0, int(order.order_id), "") if order.order_id.isdigit() else (1, 0, order.order_id)
+
+
+async def _list_window(
+    client: ExchangeClient,
+    symbol: str,
+    window_start: datetime,
+    window_end: datetime,
+    *,
+    deadline_s: float,
+) -> tuple[list[Order], int]:
+    """Every order created in ``[window_start, window_end]``, paged by order id. R-OG-2 (c).
+
+    The first page is the windowed query at the venue's limit. A FULL page is not an error:
+    it is continued with ``from_order_id`` set to the last id plus one and NO times (the
+    combination with a window is not documented as supported, ``M5o-146``), collecting until
+    a short page or the first order created after the window's end (ids ascend with creation
+    time, DOCUMENTED). Returns the orders and the calls spent. **PAGING FAILS** -- and raises
+    :class:`_ScanPagingError` -- on a failed call, on a continuation whose first id does not
+    exceed the id it was asked from, on ids that do not strictly ascend or are not numeric
+    (checked wherever a cursor depends on them: a full page and every continuation), and on
+    more than :data:`_ORPHAN_SCAN_MAX_PAGES` pages. Each is a window whose completeness cannot
+    be vouched for, and the caller refuses the boot.
+    """
+    orders: list[Order] = []
+    calls = 0
+    previous_last: int | None = None
+    page: list[Order] = []
+    while True:
+        if calls >= _ORPHAN_SCAN_MAX_PAGES:
+            raise _ScanPagingError(
+                f"more than {_ORPHAN_SCAN_MAX_PAGES} pages for one window, so it cannot be "
+                "vouched for",
+                calls,
+            )
+        calls += 1
+        try:
+            if previous_last is None:
+                page = await client.get_all_orders(
+                    symbol,
+                    start_time=window_start,
+                    end_time=window_end,
+                    limit=_ORPHAN_SCAN_LIMIT,
+                    timeout_s=deadline_s,
+                    attempts=1,
+                )
+            else:
+                page = await client.get_all_orders(
+                    symbol,
+                    from_order_id=str(previous_last + 1),
+                    limit=_ORPHAN_SCAN_LIMIT,
+                    timeout_s=deadline_s,
+                    attempts=1,
+                )
+        except TradingBotError as exc:
+            raise _ScanPagingError(
+                f"page {calls} failed ({type(exc).__name__}: {exc})", calls
+            ) from exc
+        # The shape of the ids matters only where a CURSOR depends on it: a full page (its last
+        # id is the next request) and every continuation. A short first page is the whole
+        # window whatever order it came in, so it is not held to the cursor's rules.
+        ids: list[int] = []
+        if previous_last is not None or len(page) >= _ORPHAN_SCAN_LIMIT:
+            if not all(order.order_id.isdigit() for order in page):
+                raise _ScanPagingError(f"page {calls} holds a non-numeric order id", calls)
+            ids = [int(order.order_id) for order in page]
+            if any(later <= earlier for earlier, later in itertools.pairwise(ids)):
+                raise _ScanPagingError(f"page {calls} does not ascend by order id", calls)
+            if previous_last is not None and ids and ids[0] <= previous_last:
+                raise _ScanPagingError(
+                    f"page {calls} did not advance past order id {previous_last}", calls
+                )
+        past_the_end = False
+        for order in page:
+            if previous_last is not None and (
+                order.created_at is not None and order.created_at > window_end
+            ):
+                past_the_end = True
+                break
+            orders.append(order)
+        if past_the_end or len(page) < _ORPHAN_SCAN_LIMIT:
+            return orders, calls
+        previous_last = ids[-1]
+
+
 async def _scan_orphan_sales(
     client: ExchangeClient,
     *,
@@ -1302,19 +1412,28 @@ async def _scan_orphan_sales(
     prefix** -- ``tb1-garbage`` passes ``startswith("tb1-")`` and fails the parser -- so a
     sale without our ids (``clear_testnet_holdings``, a human) is ignored by design.
 
-    **ACCOUNTED FOR means a persisted record already speaks for it**, and then it is the
-    boot's resolution that handles it, not this: a held orphan with its order id; a pending
-    booking with its order id; a position record or a pending record of the same symbol and
-    entry bar, whose ids the sale's id derives from. Anything else is an ORPHAN: one
-    ``CRITICAL`` and one ``OrphanSaleRecord``, held for the operator, blocking nothing, and
-    not reported again at the next boot because it is then in the file.
+    **ACCOUNTED FOR is BY SALE ORDER ID, and every filled SELL of ours maps to exactly one
+    record or is an orphan** (R-OG-2 (d)). A record claims a sale outright by the order id it
+    carries: a held orphan, or a pending booking. A position record or a pending record
+    carries no sale id, so it holds SLOTS for the client ids it derives (the close sell and
+    the two protective legs), and each slot absorbs ONE sale: the lowest-numbered filled SELL
+    carrying that id. A second sale carrying an already-absorbed id has no record left to
+    speak for it and is an ORPHAN, flagged by its own order id. (Until P165 a record of the
+    same symbol and entry bar spoke for EVERY sale of its ids, so a second sale of a recorded
+    position was never flagged: ``M5o-130``.) Which of two sales sharing a derived id is the
+    record's own cannot be read from the listing, so the lowest id is taken as its own and the
+    operator is given the other (``M5o-147``). An orphan is one ``CRITICAL`` and one
+    ``OrphanSaleRecord``, held for the operator, blocking nothing, and not reported again at
+    the next boot because it is then in the file.
 
-    **A READ THAT FAILS REFUSES THE BOOT** (the Q6(a) family), and so does a page that comes
-    back full, since the window may then be incomplete: losing the window is the one error
-    that cannot be undone, because the next save moves ``saved_at`` past it. A file with no
-    ``saved_at`` -- every file written before schema 5 -- has no window to read, so the scan
-    is skipped, once, and says so. **Weight (DOCUMENTED): 20 per call**, one call per pair
-    per window.
+    **PAGING FAILS, NOT FILLS** (R-OG-2 (c)). A window that comes back full is continued by
+    order id (:func:`_list_window`) and is not an error. **A READ THAT FAILS REFUSES THE
+    BOOT** (the Q6(a) family), and so does a page that does not advance, ids that do not
+    ascend, or a window of more than :data:`_ORPHAN_SCAN_MAX_PAGES` pages: losing the window
+    is the one error that cannot be undone, because the next save moves ``saved_at`` past it.
+    A file with no ``saved_at`` -- every file written before schema 5 -- has no window to
+    read, so the scan is skipped, once, and says so. **Weight (DOCUMENTED): 20 per call**,
+    one call per pair per window plus one per extra page.
     """
     if restored is None or restored.saved_at is None:
         _log.info(
@@ -1326,30 +1445,22 @@ async def _scan_orphan_sales(
     seen: dict[str, Order] = {}
     failed: list[str] = []
     calls = 0
+    pages = 0
     for symbol in sorted(symbols):
         for window_start, window_end in windows:
-            calls += 1
             try:
-                listed = await client.get_all_orders(
-                    symbol,
-                    start_time=window_start,
-                    end_time=window_end,
-                    limit=_ORPHAN_SCAN_LIMIT,
-                    timeout_s=deadline_s,
-                    attempts=1,
+                listed, used = await _list_window(
+                    client, symbol, window_start, window_end, deadline_s=deadline_s
                 )
-            except TradingBotError as exc:
+            except _ScanPagingError as exc:
+                calls += exc.calls
                 failed.append(
                     f"  {symbol}, {window_start.isoformat()} to {window_end.isoformat()}: "
-                    f"the listing failed ({type(exc).__name__}: {exc})"
+                    f"{exc.reason}"
                 )
                 continue
-            if len(listed) >= _ORPHAN_SCAN_LIMIT:
-                failed.append(
-                    f"  {symbol}, {window_start.isoformat()} to {window_end.isoformat()}: the "
-                    f"venue returned {len(listed)} orders, its page limit, so the window may be "
-                    "incomplete"
-                )
+            calls += used
+            pages += used - 1
             for order in listed:
                 seen.setdefault(order.order_id, order)
     if failed:
@@ -1365,21 +1476,36 @@ async def _scan_orphan_sales(
         for record in restored.positions
         if record.pending_booking is not None
     }
-    keyed = {(record.symbol, record.entry_bar_time) for record in restored.positions}
-    keyed |= {(record.symbol, record.entry_bar_time) for record in restored.pending}
+    # R-OG-2 (d): the slots. Each record that carries no sale id holds the client ids it
+    # derives, and a set holds each once, so a position and its own pending close share the
+    # close sell's slot and neither can absorb two sales.
+    free_slots: set[str] = set()
+    for held in (*restored.positions, *restored.pending):
+        free_slots.add(
+            derived_close_id(held.symbol, held.entry_bar_time, generation=held.generation)
+        )
+        for leg in (OrderListLeg.STOP_LOSS, OrderListLeg.TAKE_PROFIT):
+            free_slots.add(
+                derived_leg_id(held.symbol, held.entry_bar_time, leg, generation=held.generation)
+            )
     found: list[store.OrphanSaleRecord] = []
-    for order in sorted(seen.values(), key=lambda item: (item.created_at or now, item.order_id)):
+    for order in sorted(seen.values(), key=_order_id_key):
         if order.side is not OrderSide.SELL or order.filled_quantity <= 0:
             continue
         identifier = order.client_order_id or ""
         parts = parse_close_client_order_id(identifier) or parse_client_order_id(identifier)
         if parts is None or parts.symbol != order.symbol:
             continue
-        if (
-            order.order_id in held_ids
-            or order.order_id in booked_ids
-            or (parts.symbol, parts.entry_bar_time) in keyed
-        ):
+        if order.order_id in held_ids:
+            continue
+        if order.order_id in booked_ids:
+            # A booking IS its position's one sale, so it uses the position's slot for that
+            # id; otherwise a SECOND sale carrying the same id would find the slot free and
+            # be taken for the record's own.
+            free_slots.discard(identifier)
+            continue
+        if identifier in free_slots:
+            free_slots.discard(identifier)  # this record's one sale; a second has none left
             continue
         record = store.OrphanSaleRecord(
             symbol=order.symbol,
@@ -1418,11 +1544,12 @@ async def _scan_orphan_sales(
             },
         )
     _log.info(
-        "Boot scan for orphan sales: %d pair(s), %d window(s), %d call(s), %d order(s) listed, "
-        "%d orphan(s)",
+        "Boot scan for orphan sales: %d pair(s), %d window(s), %d call(s) (%d continuation "
+        "page(s)), %d order(s) listed, %d orphan(s)",
         len(symbols),
         len(windows),
         calls,
+        pages,
         len(seen),
         len(found),
         extra={
@@ -1430,6 +1557,7 @@ async def _scan_orphan_sales(
             "pairs": len(symbols),
             "windows": len(windows),
             "calls": calls,
+            "pages": pages,
             "orders": len(seen),
             "orphans": len(found),
         },
