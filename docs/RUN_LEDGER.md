@@ -9669,3 +9669,106 @@ A search of `CLAUDE.md`, `README.md`, the charter, `NEXT_MILESTONE.md`, `M5_NUMB
 
 - `M5o-163`: the P165 survey scored 14 of 14 MATCH and 25 of 25 on the second run, after halting at r09 on the first with 0 of 1 predicted; the explanation is a retry test that could not see a late retry (`M5o-161`). MEASURED.
 - `M5o-164`: a search of seven documents and `src` for the phrases P165 could falsify found text made false in the charter only, annotated in place; no other file needed it. MEASURED.
+
+## 107. M5o P166 H5: the sites that meet a partial execution, the dust filters, and the predictions before any code (P166 C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. HEAD is `8d9b597` (P166 C1, charter section 16). **No venue call was made in P166.** The prompt's R-OG-3 and R-OH are quoted in `docs/M5O_CHARTER_DRAFT.md` section 16; this section is the read-only survey (step 2) and the predictions (step 3), committed before any code (R-T, R-DQ).
+
+### 1. Step 2: every site where a partial execution is detected or handled, at `8d9b597`
+
+The eight enforcement sites of `M5o-007` carried line numbers from `0f78bb1`; they are re-read here.
+
+| # | Site | `file:line` | What it does now with a partly executed exit |
+|---|---|---|---|
+| 1 | `plan_close` | `execution/close_plan.py:188-198` (rows in the docstring at `:129`) | a leg with `0 < executed < requested` answers `HALT`: *"A partially executed protective leg is UNMEASURED (Q-C section 10) and is never sold against"* |
+| 2 | `_plan_close` and its refusal map | `execution/executor.py:1860`, refusal at `:1929`, map `CloseAction.HALT: close_halted` at `:377` | a `CLOSE` signal is refused as `close_halted`; nothing is sent |
+| 3 | `_execute_close`, after the cancel | `execution/executor.py:2076-2095` (`_go_naked(... _CLOSE_REFUSALS[confirmed.action])` at `:2095`) | the confirm re-read plans `HALT`; protection is gone and nothing is sold, so the position is naked |
+| 4 | **Site A**, `_sell_and_book` | `execution/executor.py:2398-2424` (`_go_naked(... close_partial_fill)` at `:2423`) | the bot's own MARKET sell filled in part: **nothing is booked, no call is made after the sell, the position keeps its whole quantity** though part of it was sold |
+| 5 | the classifier, twice | `execution/reconciliation.py:317` and `:793` (`order.status is FILLED or order.filled_quantity > 0`) | any protective leg with executed quantity classifies `UNKNOWN` and carries an `exit_fill`; `UNKNOWN` is untrusted, so `RiskManager.evaluate` refuses every entry as `COMMITTED_RISK_UNKNOWN` (`risk/manager.py:427`) |
+| 6 | the driver, `_book_exits` | `execution/reconciliation_driver.py:1246-1262`; consequence text at `:216-217` | the `PARTIAL_FILL` verdict is refused through `_refuse_booking` every pass, forever (1,702 times in 42.9 hours on 2026-10-21) |
+| 7 | **boot** | `execution/restoration.py:55` (table row) and `:569` (`_refuse(record, f"a leg is partly executed; ...")`) | the boot refuses to start while a record's list has a partly executed leg (Q11) |
+| 8 | the predicate | `execution/bookability.py:308-317` (`filled_quantity != position.quantity` answers `PARTIAL_FILL`; enum at `:185`) | the one place that decides "partial" for sites 4 and 6 and for Site B |
+| B | **Site B**, `_resolve_close` | `execution/executor.py:3600-3618` (`elif filled:` then `self._drop_position_unbooked(symbol)` at `:3617`) | a sale confirmed partial a bar later: the position is **deleted from the portfolio though base remains at the venue**, and the record is released (`M5o-116`) |
+
+The rows the prompt names that are not in the list of eight: Site A is row 4, Site B is row B, the boot path is row 7. A ninth place reads the same fact and acts on none of it: `Position.quantity` is documented as overstated after a partial sale (`execution/executor.py:2418-2422`). MEASURED, by reading each site at `8d9b597`.
+
+**The only SELL write in `src/` is `execution/executor.py:2352` (`self._client.create_order(request)` in `_sell_and_book`).** The boot's R3 sell (`_BootCloser`, `engine/modes.py:2518-2544`) goes through the executor's own `CLOSE` path, so no other writer exists to complete a remainder. MEASURED by `Grep create_order` over `src/`.
+
+### 2. The venue filters that define dust, and where the bot reads them
+
+Dust is a remainder the venue would refuse to sell. The filters, as the bot models them:
+
+| Filter | Field | Where read |
+|---|---|---|
+| `LOT_SIZE` `stepSize` and `minQty`, and `MARKET_LOT_SIZE` where present | `SymbolInfo.effective_step_size`, `SymbolInfo.effective_min_qty` (`core/models.py:258`, `:269`; the stricter of the two filters) | `risk/position_sizing.py` (sizing), `exchange/binance_client.py` `_enforce` (about `:903-937`: `round_step_size`, the `min_qty` and `min_notional` checks), order-list enforcement `exchange/models.py:1270-1286` |
+| `MIN_NOTIONAL` / `NOTIONAL` `minNotional` | `SymbolInfo.min_notional` (`core/models.py:242`), mapped at `exchange/models.py:439` | the same three |
+
+**The executor holds no `SymbolInfo`.** `Grep symbol_info` over `execution/executor.py` finds one comment and no use. The pair contexts that carry it are built in `engine/modes.py:948` (`PairContext(timeframe=..., symbol_info=...)`) and the executor is constructed at `engine/modes.py:3218`. So the dust test needs a new constructor parameter, filled from those contexts (`M5o-168`). The client's own `_enforce` is a second line of defence: a remainder below those filters raises `FilterRejectedError(filter_name=...)` before any request leaves, which is a provable "nothing was sent". MEASURED.
+
+### 3. The design the predictions assume, REASONED and the owner's to overrule
+
+1. **The cost basis is ACCUMULATED (charter section 16, reading 4, reading A).** Three persisted fields on `Position`: `exited_quantity` (base sold in earlier parts), `exited_net_quote` (the quote those parts brought in, net of their fees, by addition) and `booked_exit_order_ids` (the venue order ids already booked, so a part is booked once). `quantity` falls by each part. The whole entry cost stays: `entry_quote_total` is never reduced. Realised is booked once, at the last exit, as `final total - final fee + exited_net_quote - entry total`, which is exact by addition and contains no quotient. **If the owner prefers (B), the final booking changes and these fields do not.**
+2. **One ledger operation, `Portfolio.book_partial_exit`,** used by every site that books a part (Site A, Site B, the driver, the boot). It credits `free_quote` with `quote_total - fee` unless the caller says the balance already holds it (the boot), reduces `quantity`, accumulates, records the order id and writes `ProtectionState.UNKNOWN`. It books **no realised P&L**, and it needs **no cost basis**: the proceeds are the venue's, so a part with an unknown basis is booked as cash and its realised follows when the basis is known (`M5o-169`). It refuses a fee not in the quote asset, an order id already booked, a quantity not strictly between zero and the position's, and a naive `now`, all before it writes.
+3. **`close_position`, `book_restored_exit` and `complete_pending_booking` add `exited_net_quote` to their realised figure and take the entry term over `quantity + exited_quantity`**, in the one place they share (`_realised_from_total`). The credit to `free_quote` stays the final fill's alone. `close_position`'s `exit_price` limb refuses a position that has exited, because that limb prices the whole current quantity.
+4. **Dust closes through `Portfolio.close_dust`,** which credits nothing, sends nothing and invents no trade: realised is `exited_net_quote - entry total`, the dust's cost being a loss inside the entry total. Where it is recorded: **the store keeps no trade history** (`persistence/store.py:45`), so charter section 16 reading 6's *"the persisted trade record of the close"* is false and is corrected here (`M5o-167`); the dust is on the position until it is deleted and on the `close_dust_booked` log line, which is the durable record of every booking in this tree.
+5. **Who books and who sells.** The reconciliation driver books a terminal protective leg's executed part (it already settles legs); the executor sells the remainder, from its candle handler, one attempt per bar per symbol, after the driver on the same bar (the handler order is pinned: reconcile, resolve, then decide). A remainder is sold only after `_confirm_protective_legs` shows every protective leg terminal, so the bot never sells against a live leg (H5's HALT). `plan_close` learns which partial legs are already booked and answers `SELL` for them; an unbooked partial leg still answers `HALT`.
+6. **The attempt bound is 5, counted on `Position.remainder_attempts`, in memory only** (see section 4). At the bound the position is held (`hold_settlement`), one `CRITICAL` names the symbol, the executed and the remaining quantity and the attempts, and no further sale is sent; a restart is the operator's retry, as for `failed_settlement_passes`.
+7. **Site A books its own partial sale at once** (one settlement fetch, then `book_partial_exit`), releases the close record, and leaves the remainder to the next bar's attempt. **Site B books a partial sale it resolves** the same way instead of dropping the position.
+8. **The boot.** A record whose list has a terminal, partly executed protective leg and whose `booked_exit_order_ids` does not hold it: settle that leg, book the part ledger-only (the balance was seeded after the fill), restore the position with the reduced quantity `UNKNOWN`, and sell the remainder on the symbol's first candle through `_BootCloser`. A leg already booked is read as a leg that executed nothing further. A partly executed leg that is still LIVE still refuses the boot.
+9. **The latches.** `committed_risk_unknown` and `reconciliation_untrusted` hold while the position stays untrusted, and clear when it is deleted by the final booking or by the dust close. `close_halted` stops being produced once the partial leg is booked (`plan_close` answers `SELL`). A held remainder keeps all three, deliberately.
+
+### 4. The attempt bound, and why
+
+**Proposed: 5 attempts, one per bar of the symbol, counting every attempt that leaves a remainder** (a failed one and a partial one alike). Reasons, REASONED: (i) a MARKET sell of a remainder is the intended exit, so an extra attempt costs a fee and a slippage the exit was always going to pay; (ii) each partial attempt shrinks the remainder, so the bound is on stalling and not on progress; (iii) five matches `bookability.SETTLEMENT_RETRY_LIMIT` and `_SETTLEMENT_RETRY_BARS`, so the operator reads one number, "five bars", for both; (iv) the S4 cost of fail-closed was 43 hours of refused entries, which argues against a smaller bound than the settlement one. **It is a PLACEHOLDER** (`docs/M5_NUMBERS.md` section 7 gets a row in the code commit), unmeasured against any venue's thin book, and it is the owner's to change. Each attempt's client order id is `close_client_order_id(symbol, entry_bar_time, generation=k)` for `k = 1..5`, so a timed-out sell is resolved by query and never re-sent blind.
+
+### 5. The schema change
+
+**Needed: schema 5 to 6.** `PositionRecord` gains `exited_quantity`, `exited_net_quote` and `booked_exit_order_ids`, each with a default that reads a schema-5 file unchanged. The bump is for the reason schema 5 gave: a build that does not know the fields would read a schema-6 file, lose them at its next whole-file save, and re-book a part. `_READABLE_SCHEMAS` gains 6; the loader still refuses an unknown version; a test reads a schema-5 file and a schema-6 file. **H5's HALT, quoted: *"A `Position` or store schema change not coordinated with H3."*** H3 (the entry commission) comes after H5 in the owner's order, so it adds its own fields at its own bump; this bump adds nothing H3 needs. `remainder_attempts` is not persisted.
+
+### 6. Fixture predictions
+
+Every figure below is a formula over the fixture's numbers, which the test builds exactly (`Decimal`, the venue's exponents); the exact figures are re-derived at the green baseline and are binding then (`M5e-051`). `E` is the entry quote total, `Q` the position's quantity.
+
+| # | Fixture | Predicted outcome |
+|---|---|---|
+| F1 | a stop leg partly executed (`q1` of `Q`) and expired, TP expired with nothing, the remainder `r = Q - q1` sold in one attempt | two bookings: `book_partial_exit` (`free_quote += T1 - f1`, `quantity = r`, `exited_net_quote = T1 - f1`, `protection = UNKNOWN`), then `close_position` (`free_quote += T2 - f2`; realised `= T2 - f2 + T1 - f1 - E`); the position is deleted; no hold, no `CRITICAL`; entries admitted again on the next bar |
+| F2 | the remainder sold over two attempts, each partial | three bookings: the leg's part, attempt 1's part (`book_partial_exit`), attempt 2's final `close_position`; `remainder_attempts` reads 2 at the end; realised is the same sum, by addition |
+| F3 | every attempt fails (a venue error, or nothing executed), five of them | the leg's part stays booked; five attempts, one per bar; at the fifth failure one `CRITICAL` `remainder_unsold_held`, `settlement_hold = True`, no sixth sale; a `CLOSE` is refused `close_settlement_held`; entries stay refused; the ledger is exactly as after the part |
+| F4 | a dust remainder (below `min_notional`, or below the effective step) | no order is sent; `close_dust` deletes the position; realised `= exited_net_quote - E`; one `close_dust_booked` line carries the quantity and the reason; no `create_order` call |
+| F5 | **Site B**: the bot's own close sale resolves partial a bar later | the part is settled (one fetch) and booked; the record is released and **no record is dropped**; the remainder is sold the next attempt and booked; pin 1 and pin 2 change (section 7) |
+| F6 | a partial leg found at **boot** | the leg settled, the part booked ledger-only (no credit), the position restored `UNKNOWN` with the reduced quantity, its symbol returned in `closes`; a leg still LIVE and partly executed still refuses the boot; a leg already booked is not booked twice |
+| F7 | a zero-executed expiry (list `218102` shape) | unchanged: `plan_close` answers `SELL`, the strategy `CLOSE` applies as on 2026-10-23; no part is booked |
+| F8 | both pairs partial at once | each is booked and each sells on its own bar's budget; one symbol's fail-closed hold touches the other's not at all; if the budget cannot begin the second, its attempt waits a bar and is not counted |
+| F9 | the S4 shapes with their real quantities: order `1867449` (ETHUSDT, `0.0756` of `0.764`, remainder `0.6884`), order `5431129` (BTCUSDT, `0.01041000` of `0.02233000`, remainder `0.01192000`), order `7022204` (BTCUSDT, `0.00387000` of `0.02327000`, remainder `0.01940000`) | each as F1; prices are invented where the record has none (`1867449` has none), and the fixture says so |
+
+**The remaining sentence of the prompt's sixth fixture** (*"a partial leg found at boot"*) is F6; the seventh is F7; the eighth F8; the ninth F9.
+
+### 7. Existing tests that change, and the two Site B pins
+
+Under the ruled-overturn authority a test may change only where it encodes behaviour R-OA or R-OH overturns; each change is reported with the old assertion quoted. Predicted:
+
+| Test | Why it changes |
+|---|---|
+| `test_executor.py::test_a_partial_fill_books_nothing_and_goes_naked`, `::test_a_partial_fill_with_no_cost_basis_still_goes_naked`, `::test_an_unpriced_partial_sell_goes_naked_with_zero_calls_after_the_sell` | Site A: *"books nothing and goes naked"* and *"zero calls after the sell"* are what R-OH (1) overturns |
+| `test_executor.py::test_a_partial_fill_books_nothing_here_as_it_does_on_the_live_path` | the same behaviour on the resolution path |
+| **pin 1** `test_executor.py::test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan` | the position is no longer dropped: it is booked as a part and kept; it stays *not an orphan*; the test is renamed by what it now pins |
+| **pin 2** `test_executor.py::test_a_resolved_unpriced_partial_makes_no_fetch_and_releases` | *"makes no fetch"* becomes one settlement fetch (the part must be settled to be booked), and *"releases"* becomes "books the part and releases the record" |
+| `test_reconciliation_driver.py::test_a_partial_fill_is_not_booked` and the three `test_a_partial_fill_beats_...` / `test_all_three_conditions_at_once_report_the_partial_fill` | predicted to change **only where the scripted leg is terminal**; their precedence (A over P over C over Q) is the predicate's and is unchanged; re-derived at the baseline |
+| `test_restoration.py::test_a_partly_executed_protective_leg_refuses` | a terminal, unbooked partial leg no longer refuses; a live one still does |
+| `test_persistence_store.py` (15 sites naming the schema) | the schema number |
+| `test_release_position.py`, `test_normalize_ledger_exponents.py` | R-OG-3: the saved watermark is carried unchanged |
+
+**Predicted NOT to change:** `test_close_plan.py::test_a_partial_fill_is_never_sold_against` (an unbooked partial leg still halts), `test_executor.py::test_a_partial_fill_plans_a_halt`, `test_bookability.py` (the predicate), `test_reconciliation.py::test_a_partial_fill_is_refused_on_the_same_grounds` and `test_reconciliation_pass.py::test_a_partially_filled_leg_is_refused_on_the_same_grounds` (the classifier's state is unchanged; `ExitFill` gains a defaulted field).
+
+### 8. The commit plan
+
+C3 R-OG-3 (store, two tools, tests). C4 the ledger operation, the `Position` fields, `close_dust`, schema 6. C5 the executor: remainder selection, dust, Site A, Site B, the candle-handler scan, `plan_close`. C6 the driver (U10) and the classifier's terminal mark. C7 the boot. Each is gated bare before it is made, split by file at 1,500 numstat, ASCII message by `-F`. The survey's mutations and predicted kills are committed in a later ledger section before the survey runs.
+
+### 9. Findings recorded by this section
+
+- `M5o-167`: charter section 16 reading 6 says dust is recorded on *"the persisted trade record of the close"*; the store keeps no trade history (`persistence/store.py:45`), so the dust is recorded on the `close_dust_booked` log line and on the position until it is deleted. MEASURED.
+- `M5o-168`: the executor holds no `SymbolInfo` (`Grep symbol_info` finds one comment in `execution/executor.py`), so the dust test needs a constructor parameter filled from the pair contexts built at `engine/modes.py:948`. MEASURED.
+- `M5o-169`: under accumulation a partial part needs no cost basis to be booked as cash, so a partial no longer has to precede or follow the cost-basis rung; realised waits for the final booking, which the pending-booking machinery already covers when the basis is unknown. REASONED.
+- `M5o-170`: the only SELL write in `src/` is `executor.py:2352`, so the remainder sale, the boot's R3 sale and Site A share one writer, and the reconciler books while the executor sells. MEASURED.
+- `M5o-171`: the attempt bound is 5, a PLACEHOLDER by reasoning (an extra attempt is the intended exit again; five matches the settlement ceiling), unmeasured against any thin book. REASONED.
+- `M5o-172`: the schema must move 5 to 6 for the three new `Position` fields, and H5's HALT on a schema change not coordinated with H3 is met by H3's following H5 and adding its own fields at its own bump. REASONED.
