@@ -104,6 +104,7 @@ class _AsyncBinanceAPI(Protocol):
     async def v3_get_all_order_list(self, **params: Any) -> list[dict[str, Any]]: ...
     async def get_open_orders(self, **params: Any) -> list[dict[str, Any]]: ...
     async def get_my_trades(self, **params: Any) -> list[dict[str, Any]]: ...
+    async def get_all_orders(self, **params: Any) -> list[dict[str, Any]]: ...
     async def close_connection(self) -> None: ...
 
 
@@ -687,6 +688,41 @@ class BinanceClient(BaseExchangeClient):
             if parse_client_order_id(order.client_order_id or "") is not None:
                 found.append(order)
         return found
+
+    async def get_all_orders(
+        self,
+        symbol: str,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+        limit: int | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Order]:
+        """Every order on ``symbol`` created in ``[start_time, end_time]``. See the port. R-OG-1 (b).
+
+        ``GET /api/v3/allOrders``, IP weight 20 (DOCUMENTED), the window at most 24 hours.
+        ``startTime`` and ``endTime`` are sent as integer milliseconds and a naive
+        ``datetime`` is refused, for :meth:`get_klines`' reason. **NOTHING IS FILTERED HERE**:
+        foreign orders are returned with ours, because the one caller recognises ours by
+        parsing an identifier and needs the rest to be able to say it ignored them. Each row
+        goes through ``to_order``, so a negative ``cummulativeQuoteQty`` reads as absent
+        (Decision 3). Idempotent: a read, so ``_call``'s default policy applies.
+        """
+        params: dict[str, Any] = {
+            "symbol": symbol,
+            "startTime": _epoch_ms(start_time, "start_time"),
+            "endTime": _epoch_ms(end_time, "end_time"),
+            "recvWindow": self._recv_window,
+        }
+        if limit is not None:
+            params["limit"] = limit
+        raw = await self._call(
+            self._client.get_all_orders,
+            attempts=attempts,
+            **self._with_call_timeout(params, timeout_s),
+        )
+        return [to_order(payload) for payload in raw]
 
     async def get_my_trades(
         self,

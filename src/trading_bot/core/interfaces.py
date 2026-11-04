@@ -206,6 +206,34 @@ class ExchangeClient(ABC):
         """
         ...
 
+    async def get_all_orders(
+        self,
+        symbol: str,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+        limit: int | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Order]:
+        """EVERY order on ``symbol`` created in ``[start_time, end_time]``, ours and foreign. R-OG-1 (b).
+
+        ``GET /api/v3/allOrders``, **DOCUMENTED** at IP weight 20, with the window between
+        ``startTime`` and ``endTime`` limited to 24 hours and ``limit`` at most 1000
+        (default 500). It exists for one caller, the boot's scan for a filled SELL of ours
+        that no persisted record accounts for, and that caller owns the window arithmetic.
+        Foreign orders are returned too: recognising ours is the caller's, by PARSING an
+        identifier and never by prefix, as :meth:`get_own_open_orders` does.
+
+        **NOT ABSTRACT, AND THAT IS A DECISION THE OWNER MAY OVERRULE (M5o-119).** An
+        abstract method would force an edit to ``backtesting/replay.py``'s ``ReplayClient``,
+        which no live path calls and which may belong to frozen M5m work. The default
+        raises, so a client that does not implement it fails loudly where it is called and
+        never answers "no orders". ``timeout_s`` and ``attempts`` bound one call, as on
+        :meth:`get_own_open_orders`. Idempotent: a read.
+        """
+        raise NotImplementedError(f"{type(self).__name__} does not implement get_all_orders")
+
     @abstractmethod
     async def get_all_order_lists(
         self,

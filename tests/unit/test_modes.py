@@ -19,6 +19,7 @@ proven to reach those branches.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
@@ -243,7 +244,13 @@ class FakeRootClient(ExchangeClient):
         own_open_orders: list[Order] | None = None,
         my_trades: list[Trade] | None = None,
         quote_assets: Mapping[str, str] | None = None,
+        all_orders: Mapping[str, list[Order]] | None = None,
+        all_orders_error: Exception | None = None,
     ) -> None:
+        #: R-OG-1 (b): what the boot's listing of recent orders returns, by symbol.
+        self._all_orders = dict(all_orders) if all_orders is not None else {}
+        self._all_orders_error = all_orders_error
+        self.all_orders_calls: list[tuple[str, datetime, datetime, int | None]] = []
         self._balances = (
             balances
             if balances is not None
@@ -385,6 +392,33 @@ class FakeRootClient(ExchangeClient):
         if self._order_lists_error is not None:
             raise self._order_lists_error
         return list(self._order_lists)
+
+    async def get_all_orders(
+        self,
+        symbol: str,
+        *,
+        start_time: datetime,
+        end_time: datetime,
+        limit: int | None = None,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> list[Order]:
+        """The boot's listing of its own recent orders. Empty by default: the ordinary boot.
+
+        R-OG-1 (b). Every boot over a file that holds a save time reaches it, so a raise
+        here would make the fixture, not the code, decide the result. It answers by symbol,
+        returns only the orders created inside the window it was asked about, and records
+        every call so a test can read the windows.
+        """
+        self.all_orders_calls.append((symbol, start_time, end_time, limit))
+        self._journal.append(f"all_orders:{symbol}")
+        if self._all_orders_error is not None:
+            raise self._all_orders_error
+        return [
+            order
+            for order in self._all_orders.get(symbol, [])
+            if order.created_at is None or start_time <= order.created_at <= end_time
+        ]
 
     async def create_otoco_order_list(  # pragma: no cover
         self,
@@ -6236,3 +6270,301 @@ class TestTheBootRestoresASaleOwedToTheBooks:
         # The ordinary record was READ (its three legs); the owed one never was.
         assert len(client.leg_reads) == 3
         assert all((order_id or "").startswith(_OTHER) for order_id, _t, _a in client.leg_reads)
+
+
+# --------------------------------------------------------------------------
+# M5o H2b (R-OG-1 b): the boot's listing of its own recent orders
+# --------------------------------------------------------------------------
+def _sale(
+    order_id: str,
+    client_id: str,
+    *,
+    symbol: str = SYMBOL,
+    side: OrderSide = OrderSide.SELL,
+    executed: Decimal = _QTY,
+    created_at: datetime | None = None,
+) -> Order:
+    """An order the venue lists: by default a filled SELL with no creation time (any window)."""
+    return Order(
+        order_id=order_id,
+        symbol=symbol,
+        side=side,
+        type=OrderType.MARKET,
+        status=OrderStatus.FILLED if executed > 0 else OrderStatus.CANCELED,
+        quantity=_QTY,
+        filled_quantity=executed,
+        filled_quote_quantity=D("1337.61000000") if executed > 0 else None,
+        client_order_id=client_id,
+        created_at=created_at,
+    )
+
+
+_OUR_CLOSE = close_client_order_id(SYMBOL, _LIST_BAR, generation=0)
+_OUR_STOP = client_order_id(SYMBOL, _LIST_BAR, OrderListLeg.STOP_LOSS, generation=0)
+_ORPHAN_LOGGER = "trading_bot.engine.modes"
+
+
+def _scan_lines(caplog: pytest.LogCaptureFixture, event: str) -> list[logging.LogRecord]:
+    return [r for r in caplog.records if r.name == _ORPHAN_LOGGER and vars(r).get("event") == event]
+
+
+def _backdate_store(hours: float) -> datetime:
+    """Move the file's `saved_at` back, as a bot that has been down that long would find it."""
+    import json as _json
+
+    path = store.DEFAULT_STORE_PATH
+    payload = _json.loads(path.read_text(encoding="utf-8"))
+    moved = datetime.fromisoformat(payload["saved_at"]) - timedelta(hours=hours)
+    payload["saved_at"] = moved.isoformat()
+    path.write_text(_json.dumps(payload), encoding="utf-8", newline="")
+    return moved
+
+
+class TestTheBootScansForOrphanSales:
+    """G3, G4, G9: a filled SELL of ours that no record accounts for is found, recorded and held."""
+
+    async def test_g3_an_orphan_sale_is_one_critical_one_record_and_reported_once(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A filled SELL with our close id and no record: CRITICAL once, persisted, blocks nothing.
+
+        The next boot lists the same order again and reports NOTHING, because it is now in
+        the file. MUTATION: skip the scan; record without the CRITICAL; skip the immediate
+        save; forget `held_ids` (the second boot reports it again); block the symbol.
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        listing = {SYMBOL: [_sale("5001", _OUR_CLOSE)]}
+
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = FakeRootClient(all_orders=listing)
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert system.portfolio.blocked_symbols == {}
+                assert SYMBOL not in system.portfolio.positions
+
+        found = _scan_lines(caplog, "boot_orphan_sale")
+        assert len(found) == 1
+        assert found[0].levelno == logging.CRITICAL
+        fields = vars(found[0])
+        assert fields.get("order_id") == "5001"
+        assert fields.get("quantity") == _QTY
+        assert fields.get("quote_total") == D("1337.61000000")
+        after = store.load()
+        assert after is not None
+        assert [o.order_id for o in after.orphan_sales] == ["5001"]
+        assert after.orphan_sales[0].client_order_id == _OUR_CLOSE
+        assert after.orphan_sales[0].quote_total == D("1337.61000000")
+
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            again = FakeRootClient(all_orders=listing)
+            async with live_system(settings, client=again, stream=FakeStream()):
+                pass
+        assert _scan_lines(caplog, "boot_orphan_sale") == []
+        reloaded = store.load()
+        assert reloaded is not None
+        assert [o.order_id for o in reloaded.orphan_sales] == ["5001"]
+
+    async def test_g4_a_sale_without_our_ids_and_the_other_look_alikes_are_ignored(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """No CRITICAL and no record for a foreign SELL, `tb1-garbage`, a BUY, or an unexecuted one.
+
+        `clear_testnet_holdings` is the named case: a sale made without our prefix stays
+        outside the ledger by design. MUTATION: recognise by `startswith("tb1-")` (the garbage
+        id is taken); drop the side test; drop the executed test.
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        listing = {
+            SYMBOL: [
+                _sale("6001", "x-clear-holdings-1"),
+                _sale("6002", "tb1-garbage"),
+                _sale("6003", _OUR_CLOSE, side=OrderSide.BUY),
+                _sale("6004", _OUR_CLOSE, executed=D("0")),
+                _sale("6005", ""),
+            ]
+        }
+
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = FakeRootClient(all_orders=listing)
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        assert _scan_lines(caplog, "boot_orphan_sale") == []
+        summary = _scan_lines(caplog, "boot_orphan_scan")
+        assert len(summary) == 1 and vars(summary[0]).get("orders") == 5
+        after = store.load()
+        assert after is not None and after.orphan_sales == ()
+
+    async def test_a_sale_a_record_accounts_for_is_not_an_orphan(self, tmp_path: Path) -> None:
+        """A position record of the same symbol and entry bar, a pending booking with the order id,
+        and an orphan already held each account for a sale.
+
+        MUTATION: drop any one of the three keys from the accounting.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        held = store.OrphanSaleRecord(
+            symbol=SYMBOL,
+            order_id="7003",
+            client_order_id=_OUR_CLOSE,
+            quantity=_QTY,
+            quote_total=None,
+            order_time=_LIST_BAR,
+            recorded_at=_LIST_BAR,
+        )
+        store.save(
+            store.PersistedState(
+                positions=(_owed_record(_OTHER),),
+                orphan_sales=(held,),
+            )
+        )
+        _backdate_store(1)
+        other_close = close_client_order_id(_OTHER, _LIST_BAR, generation=0)
+        listing = {
+            # Same symbol and entry bar as the position record: the boot's resolution handles it.
+            _OTHER: [_sale("7001", other_close, symbol=_OTHER)],
+            # The owed position's own sale, by its order id (a different bar's close id).
+            SYMBOL: [_sale("SELL-9", _OUR_STOP), _sale("7003", _OUR_CLOSE)],
+        }
+
+        client = _ResolvingRootClient(legs=[], order_lists=[], all_orders=listing)
+        async with live_system(settings, client=client, stream=FakeStream()):
+            pass
+
+        after = store.load()
+        assert after is not None
+        assert [o.order_id for o in after.orphan_sales] == ["7003"]
+
+    async def test_g9_a_failed_listing_refuses_the_boot_naming_the_pair_and_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """Q6(a)'s family: a window that cannot be read is the one error that cannot be undone.
+
+        MUTATION: swallow the failure (the next save moves `saved_at` past the window); name no
+        pair; write before refusing.
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        before = store.DEFAULT_STORE_PATH.read_bytes()
+        client = FakeRootClient(all_orders_error=ExchangeAPIError("Internal error"))
+
+        with pytest.raises(ConfigError, match=SYMBOL) as caught:
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        assert "Refusing" in str(caught.value)
+        assert store.DEFAULT_STORE_PATH.read_bytes() == before
+
+    async def test_g9_a_full_page_refuses_the_boot(self, tmp_path: Path) -> None:
+        """A page at the venue's limit may be truncated, so it is not trusted.
+
+        MUTATION: trust a full page.
+        """
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        _backdate_store(1)
+        page = [_sale(str(8000 + n), f"x-{n}") for n in range(1000)]
+
+        with pytest.raises(ConfigError, match="page limit"):
+            async with live_system(
+                settings, client=FakeRootClient(all_orders={SYMBOL: page}), stream=FakeStream()
+            ):
+                pass
+
+    async def test_g9_a_file_with_no_save_time_skips_the_scan_once_and_says_so(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Every file written before schema 5 has no window to read: no call, one INFO.
+
+        MUTATION: scan from the epoch; refuse the boot; scan without saying so.
+        """
+        import json as _json
+
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState())
+        path = store.DEFAULT_STORE_PATH
+        payload = _json.loads(path.read_text(encoding="utf-8"))
+        for key in ("saved_at", "orphan_sales"):
+            payload.pop(key)
+        payload["schema"] = 4
+        path.write_text(_json.dumps(payload), encoding="utf-8", newline="")
+
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = FakeRootClient()
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        assert client.all_orders_calls == []
+        skipped = _scan_lines(caplog, "boot_orphan_scan_skipped")
+        assert len(skipped) == 1 and skipped[0].levelno == logging.INFO
+
+    async def test_g9_a_fifty_hour_gap_is_three_contiguous_windows_per_pair(
+        self, tmp_path: Path
+    ) -> None:
+        """24 + 24 + 2 hours, per enabled pair, each bounded and none overlapping.
+
+        MUTATION: one window for the whole gap (the venue refuses it); an off-by-one on the last
+        window; a pair left out; the window ending before `now`.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState())
+        saved = _backdate_store(50)
+        client = FakeRootClient()
+
+        async with live_system(settings, client=client, stream=FakeStream()):
+            pass
+
+        by_symbol: dict[str, list[tuple[datetime, datetime, int | None]]] = {}
+        for symbol, start, end, limit in client.all_orders_calls:
+            by_symbol.setdefault(symbol, []).append((start, end, limit))
+        assert sorted(by_symbol) == sorted([SYMBOL, _OTHER])
+        for windows in by_symbol.values():
+            assert len(windows) == 3
+            assert windows[0][0] == saved
+            assert all(end - start <= timedelta(hours=24) for start, end, _limit in windows)
+            assert all(a[1] == b[0] for a, b in itertools.pairwise(windows))
+            assert all(limit == 1000 for _s, _e, limit in windows)
+            assert windows[-1][1] - saved >= timedelta(hours=50)
+
+
+class TestTwoRestartsBeforeABookingLands:
+    """G5 and the M5o-097 condition: the restored-owed flag is re-derived at every boot."""
+
+    async def test_g5_two_restarts_in_a_row_count_equity_and_the_credit_once(
+        self, tmp_path: Path
+    ) -> None:
+        """After each restart the sale is restored untrusted and already in the balance; booking
+        it after the SECOND accrues the ledger once and credits `free_quote` zero times.
+
+        The flag is never persisted, so the second boot re-derives it from the first boot's
+        file. MUTATION: persist the flag; leave it unset at the second boot (the booking then
+        credits the proceeds a second time); carry the booking's attempts across.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_owed_record(),)))
+
+        for boot in (1, 2):
+            client = _ResolvingRootClient(legs=[], order_lists=[])
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                position = system.portfolio.positions[SYMBOL]
+                assert position.pending_booking_in_balance is True, f"boot {boot}"
+                assert position.protection is ProtectionState.UNKNOWN
+                assert system.portfolio.free_quote == D("5000")
+                assert system.portfolio.equity({SYMBOL: D("60000"), _OTHER: D("3000")}) == D("5000")
+                if boot == 2:
+                    position.entry_settlement = EntrySettlementState.SETTLED
+                    position.entry_quote_total = D("1300.00000000")
+                    position.entry_fill_price = D("56277.00000000")
+                    before = system.portfolio.ledger
+                    count = 0 if before is None else before.trades_count
+                    system.portfolio.complete_pending_booking(
+                        SYMBOL, now=datetime(2026, 8, 15, 12, 0, tzinfo=timezone.utc)
+                    )
+                    assert system.portfolio.free_quote == D("5000")
+                    assert system.portfolio.ledger is not None
+                    assert system.portfolio.ledger.trades_count == count + 1
+                    assert system.portfolio.ledger.realised_pnl == D("37.61000000")

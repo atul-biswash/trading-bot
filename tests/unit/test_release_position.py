@@ -308,6 +308,56 @@ class TestTheRelease:
         assert after["ledger"] == before["ledger"]
         assert after["lifetime_realised"] == before["lifetime_realised"]
 
+    @staticmethod
+    def _orphan(symbol: str, order_id: str) -> store.OrphanSaleRecord:
+        return store.OrphanSaleRecord(
+            symbol=symbol,
+            order_id=order_id,
+            client_order_id=f"tb1-{symbol}-1-0-CL",
+            quantity=Decimal("0.5"),
+            quote_total=None,
+            order_time=NOW,
+            recorded_at=NOW,
+        )
+
+    def test_a_symbols_orphan_sales_are_released_with_it_and_another_symbols_are_kept(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """R-OG-1 (b): the orphan sales the boot held are the operator's to release, by symbol.
+
+        MUTATION: leave `orphan_sales` out of `remove_records` (the sale stays for ever and
+        the operator has no way to clear it); remove every orphan sale; leave them out of
+        `find_records` (the release then says the store holds no record).
+        """
+        mine, theirs = self._orphan(SYMBOL, "9001"), self._orphan(KEPT, "9002")
+        state = _state().model_copy(update={"orphan_sales": (mine, theirs)})
+        _write(state)
+
+        rc = main(["--symbol", SYMBOL], input_fn=_confirm(SYMBOL), clock=lambda: NOW)
+
+        assert rc == 0
+        after = store.load(STORE)
+        assert after is not None
+        assert after.orphan_sales == (theirs,)
+        assert "orphan_sale" in capsys.readouterr().out
+
+    def test_a_symbol_held_only_as_an_orphan_sale_can_still_be_released(self) -> None:
+        """A symbol whose only record is an orphan sale is found and released.
+
+        MUTATION: refuse a symbol with no position or pending record.
+        """
+        orphan = self._orphan("XRPUSDT", "9003")
+        state = _state().model_copy(update={"orphan_sales": (orphan,)})
+        _write(state)
+
+        rc = main(["--symbol", "XRPUSDT"], input_fn=_confirm("XRPUSDT"), clock=lambda: NOW)
+
+        assert rc == 0
+        after = store.load(STORE)
+        assert after is not None
+        assert after.orphan_sales == ()
+        assert len(after.positions) == len(_state().positions)
+
     def test_the_release_goes_through_store_save_once(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

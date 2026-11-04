@@ -1982,6 +1982,125 @@ async def test_get_my_trades_omits_from_id_when_the_caller_states_none() -> None
     )
 
 
+_ALL_ORDERS_START = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+_ALL_ORDERS_END = datetime(2026, 11, 2, 6, 0, tzinfo=timezone.utc)
+
+
+async def test_get_all_orders_sends_the_window_as_integer_milliseconds_with_a_bound() -> None:
+    """R-OG-1 (b): `GET /api/v3/allOrders` with `startTime`, `endTime`, `limit` and the call bound.
+
+    The window rides as integer milliseconds (exact, no float), `limit` only when stated, and
+    the per-call timeout through `_with_call_timeout`. FAILS ON: sending datetimes; dropping
+    `endTime` (the venue then lists an open-ended range); losing the timeout; sending
+    `limit=None`.
+    """
+    client = AsyncMock()
+    client.get_all_orders.return_value = [OPEN_ORDER]
+    bc = _make(client)
+
+    orders = await bc.get_all_orders(
+        "BTCUSDT",
+        start_time=_ALL_ORDERS_START,
+        end_time=_ALL_ORDERS_END,
+        limit=1000,
+        timeout_s=3.0,
+    )
+
+    client.get_all_orders.assert_awaited_once_with(
+        symbol="BTCUSDT",
+        startTime=1_793_512_800_000,
+        endTime=1_793_599_200_000,
+        recvWindow=5000,
+        limit=1000,
+        requests_params={"timeout": 3.0},
+    )
+    assert [order.order_id for order in orders] == ["111"]
+
+
+async def test_get_all_orders_omits_limit_when_none_is_stated() -> None:
+    """AN UNSTATED BOUND SENDS NOTHING. FAILS ON: `params["limit"] = limit` unconditionally."""
+    client = AsyncMock()
+    client.get_all_orders.return_value = []
+    bc = _make(client)
+
+    await bc.get_all_orders("BTCUSDT", start_time=_ALL_ORDERS_START, end_time=_ALL_ORDERS_END)
+
+    client.get_all_orders.assert_awaited_once_with(
+        symbol="BTCUSDT", startTime=1_793_512_800_000, endTime=1_793_599_200_000, recvWindow=5000
+    )
+
+
+async def test_get_all_orders_returns_foreign_orders_too_and_filters_nothing() -> None:
+    """The one caller recognises ours by PARSING, so the adapter must not drop the rest.
+
+    FAILS ON: filtering by `parse_client_order_id` as `get_own_open_orders` does, which would
+    hide a foreign SELL from the boot's census and make "ignored by design" unobservable.
+    """
+    client = AsyncMock()
+    client.get_all_orders.return_value = [
+        OPEN_ORDER,
+        {**OPEN_ORDER, "orderId": 112, "clientOrderId": "tb1-garbage"},
+    ]
+    bc = _make(client)
+
+    orders = await bc.get_all_orders(
+        "BTCUSDT", start_time=_ALL_ORDERS_START, end_time=_ALL_ORDERS_END
+    )
+
+    assert [order.client_order_id for order in orders] == ["resting-1", "tb1-garbage"]
+
+
+async def test_get_all_orders_refuses_a_naive_window_before_any_call() -> None:
+    """A naive `datetime` would be read as local time and shift the window by the offset."""
+    client = AsyncMock()
+    bc = _make(client)
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        await bc.get_all_orders(
+            "BTCUSDT", start_time=datetime(2026, 11, 1), end_time=_ALL_ORDERS_END
+        )
+
+    client.get_all_orders.assert_not_awaited()
+
+
+async def test_a_get_all_orders_read_is_retried_on_a_connection_error() -> None:
+    """IDEMPOTENT, like every read: a connection error is retried (await count 2).
+
+    FAILS ON: `idempotent=False`, which leaves the first reset unretried and the count at 1.
+    """
+    client = AsyncMock()
+    client.get_all_orders.side_effect = [ConnectionError("reset"), [OPEN_ORDER]]
+    bc = _make(client)
+
+    orders = await bc.get_all_orders(
+        "BTCUSDT", start_time=_ALL_ORDERS_START, end_time=_ALL_ORDERS_END
+    )
+
+    assert client.get_all_orders.await_count == 2
+    assert len(orders) == 1
+
+
+async def test_the_port_default_for_get_all_orders_raises_and_never_answers_no_orders() -> None:
+    """M5o-119: the method is non-abstract, so a client without it must fail LOUDLY.
+
+    A default that returned `[]` would make the boot's scan report a clean census over a
+    client that cannot list. FAILS ON: a default of `[]`; making the method abstract (the
+    first assertion; `ReplayClient` would then need an edit).
+    """
+    assert "get_all_orders" not in ExchangeClient.__abstractmethods__
+
+    class _Stand:
+        """Stands in for `self`: an ABC with abstract methods cannot be built to call a default."""
+
+    with pytest.raises(NotImplementedError, match="get_all_orders"):
+        await ExchangeClient.get_all_orders(
+            _Stand(),  # type: ignore[arg-type]
+            "BTCUSDT",
+            start_time=_ALL_ORDERS_START,
+            end_time=_ALL_ORDERS_END,
+        )
+
+
 #: The BUY leg of order list 171948, copied VERBATIM out of the same capture as
 #: ``MY_TRADE`` above. It is the CROSS-DENOMINATION record: its fee is named in
 #: the BASE asset, which MEASURED is what the venue does on every buy.

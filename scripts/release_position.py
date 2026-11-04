@@ -24,8 +24,9 @@ and prints what the boot would decide with ``execution.restoration``'s own
 unavailable`` and the tool goes on, because a release is exactly what an
 operator needs when the venue cannot be read.
 
-**IT REMOVES ONLY THE NAMED SYMBOL'S RECORDS** -- the position record and any
-pending placement or close -- and keeps every other record and the ledger,
+**IT REMOVES ONLY THE NAMED SYMBOL'S RECORDS** -- the position record, any
+pending placement or close, and (R-OG-1 (b), M5o P164) any orphan sale held for
+the symbol -- and keeps every other record and the ledger,
 history and lifetime total as they were. The operator must type the symbol
 exactly; anything else aborts with nothing written. One line is appended to
 ``logs/release.log`` carrying the store's SHA-256 before and after.
@@ -84,7 +85,14 @@ class Found:
     """One stored record for the symbol, and the list id our seeds derive."""
 
     kind: str
-    record: store.PositionRecord | store.PendingRecord | store.PendingCloseRecord
+    record: (
+        store.PositionRecord
+        | store.PendingRecord
+        | store.PendingCloseRecord
+        | store.OrphanSaleRecord
+    )
+    #: For a position or a pending record, OUR list id derived from its seeds. For an orphan
+    #: sale (R-OG-1 (b)), which has no list, the sale's own client order id.
     list_id: str
 
 
@@ -93,12 +101,12 @@ def _sha256(path: Path) -> str:
 
 
 def find_records(state: store.PersistedState, symbol: str) -> list[Found]:
-    """Every record for ``symbol``: the position, then pending placements and closes."""
+    """Every record for ``symbol``: the position, pending placements and closes, then orphan sales."""
     records: list[store.PositionRecord | store.PendingRecord | store.PendingCloseRecord] = [
         *(r for r in state.positions if r.symbol == symbol),
         *(r for r in state.pending if r.symbol == symbol),
     ]
-    return [
+    found = [
         Found(
             kind=record.kind,
             record=record,
@@ -108,6 +116,12 @@ def find_records(state: store.PersistedState, symbol: str) -> list[Found]:
         )
         for record in records
     ]
+    found.extend(
+        Found(kind="orphan_sale", record=orphan, list_id=orphan.client_order_id)
+        for orphan in state.orphan_sales
+        if orphan.symbol == symbol
+    )
+    return found
 
 
 def remove_records(state: store.PersistedState, symbol: str) -> store.PersistedState:
@@ -116,6 +130,7 @@ def remove_records(state: store.PersistedState, symbol: str) -> store.PersistedS
         update={
             "pending": tuple(r for r in state.pending if r.symbol != symbol),
             "positions": tuple(r for r in state.positions if r.symbol != symbol),
+            "orphan_sales": tuple(r for r in state.orphan_sales if r.symbol != symbol),
         }
     )
 
@@ -159,10 +174,17 @@ async def _preview(client: ExchangeClient, symbol: str, state: store.PersistedSt
     records = list(only.positions)
 
     lines: list[str] = []
+    orphans = [orphan for orphan in state.orphan_sales if orphan.symbol == symbol]
+    lines.extend(
+        f"orphan sale {orphan.order_id} ({orphan.client_order_id}): a filled SELL no record "
+        "accounted for; it is held for the operator and the boot decides nothing about it."
+        for orphan in orphans
+    )
     if not records and not placements:
         return [
+            *lines,
             "no position record or pending placement: a pending close alone is not decided "
-            "at boot; the first candle releases it."
+            "at boot; the first candle releases it.",
         ]
 
     order_lists = await client.get_all_order_lists()

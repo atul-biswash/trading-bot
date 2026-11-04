@@ -281,3 +281,12 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 > the unreachable guards record an orphan sale, with the `filled_and_orphaned` resolution line, and the composition root
 > carries it in `data/state.json` across every save. **What survives:** the boot's own listing of recent orders is C6's, and
 > the PARTIAL fill is H5's under R-OG-1 (c).
+>
+> **ANNOTATED AT P164 (C6): *"the boot's own listing of recent orders is C6's"* IS DISCHARGED.** `live_system` now lists each
+> enabled pair's orders since the file's `saved_at` (`ExchangeClient.get_all_orders`, `GET /api/v3/allOrders`, 24-hour windows,
+> `limit` 1000), recognises a SELL of ours by PARSING (`parse_close_client_order_id`, `parse_client_order_id`), and records a
+> filled one that no persisted record accounts for as an orphan sale with one `CRITICAL` (`boot_orphan_sale`), written at once.
+> A listing that fails, or a page that comes back full, refuses the boot; a file with no `saved_at` skips the scan once.
+> `scripts/release_position.py` releases an orphan sale by symbol. **What survives:** reading 4's question is answered by the
+> schema-5 `saved_at`, which the owner may overrule for a fixed look-back, and a quiet run does not advance `saved_at`, so the
+> next boot scans the whole gap.

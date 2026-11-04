@@ -140,8 +140,8 @@ from __future__ import annotations
 import logging
 from contextlib import ExitStack, asynccontextmanager
 from dataclasses import dataclass
-from datetime import timezone
-from typing import TYPE_CHECKING, assert_never
+from datetime import timedelta, timezone
+from typing import TYPE_CHECKING, Final, assert_never
 
 from trading_bot.core.assessment import EntryIntent, ExitIntent
 from trading_bot.core.enums import (
@@ -168,7 +168,12 @@ from trading_bot.core.interfaces import (
 from trading_bot.core.models import Fee, PendingBooking, Position, SaleSettlement, Signal
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
-from trading_bot.exchange.ids import list_client_order_id, parse_list_client_order_id
+from trading_bot.exchange.ids import (
+    list_client_order_id,
+    parse_client_order_id,
+    parse_close_client_order_id,
+    parse_list_client_order_id,
+)
 from trading_bot.execution.bookability import (
     BookabilityOutcome,
     classify_bookability,
@@ -218,7 +223,7 @@ from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
-    from datetime import date
+    from datetime import date, datetime
 
     from trading_bot.config.settings import Settings
     from trading_bot.core.models import (
@@ -271,6 +276,20 @@ _EVENT_POSITION_UNPROTECTED = "boot_position_unprotected"
 #: R-OG: a record carrying a PENDING BOOKING was restored. The sale happened; only its
 #: booking is owed. WARNING, once per record per boot.
 _EVENT_BOOKING_RESTORED = "boot_booking_restored"
+#: R-OG-1 (b): a filled SELL of ours that no persisted record accounts for, found by the
+#: boot's listing of its own recent orders. CRITICAL, once per order: the next boot finds it
+#: in the file.
+_EVENT_ORPHAN_SALE = "boot_orphan_sale"
+#: The listing's summary, INFO, on every boot that read it.
+_EVENT_ORPHAN_SCAN = "boot_orphan_scan"
+#: The listing was not run because the file holds no save time. INFO, once.
+_EVENT_ORPHAN_SCAN_SKIPPED = "boot_orphan_scan_skipped"
+#: The venue's own limit on `GET /api/v3/allOrders`, DOCUMENTED: *"The time between
+#: `startTime` and `endTime` can't be longer than 24 hours."*
+_ORPHAN_SCAN_WINDOW: Final = timedelta(hours=24)
+#: The most one page returns, DOCUMENTED (*"max: 1000"*). A page this full may be
+#: truncated, so it refuses the boot rather than being trusted.
+_ORPHAN_SCAN_LIMIT: Final = 1000
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -1253,6 +1272,169 @@ async def _read_order_lists(client: ExchangeClient) -> list[OrderList] | Trading
         return await client.get_all_order_lists()
     except TradingBotError as exc:
         return exc
+
+
+def _scan_windows(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    """``[start, end]`` cut into pieces the venue's 24-hour limit on ``allOrders`` accepts."""
+    windows: list[tuple[datetime, datetime]] = []
+    cursor = start
+    while cursor < end:
+        piece_end = min(cursor + _ORPHAN_SCAN_WINDOW, end)
+        windows.append((cursor, piece_end))
+        cursor = piece_end
+    return windows
+
+
+async def _scan_orphan_sales(
+    client: ExchangeClient,
+    *,
+    restored: store.PersistedState | None,
+    symbols: Collection[str],
+    now: datetime,
+    deadline_s: float,
+) -> tuple[store.OrphanSaleRecord, ...]:
+    """The boot's listing of its own recent orders: a filled SELL of ours that no record accounts for. R-OG-1 (b).
+
+    **WHAT IT FINDS.** For every enabled pair, every order the venue lists as created since
+    the file was last SAVED (``saved_at``, schema 5), in windows of at most 24 hours, that is
+    a SELL, executed something, and carries one of OUR identifiers: a close sell, or a
+    protective leg. **Recognised by PARSING with the ``exchange/ids`` parsers, never by
+    prefix** -- ``tb1-garbage`` passes ``startswith("tb1-")`` and fails the parser -- so a
+    sale without our ids (``clear_testnet_holdings``, a human) is ignored by design.
+
+    **ACCOUNTED FOR means a persisted record already speaks for it**, and then it is the
+    boot's resolution that handles it, not this: a held orphan with its order id; a pending
+    booking with its order id; a position record or a pending record of the same symbol and
+    entry bar, whose ids the sale's id derives from. Anything else is an ORPHAN: one
+    ``CRITICAL`` and one ``OrphanSaleRecord``, held for the operator, blocking nothing, and
+    not reported again at the next boot because it is then in the file.
+
+    **A READ THAT FAILS REFUSES THE BOOT** (the Q6(a) family), and so does a page that comes
+    back full, since the window may then be incomplete: losing the window is the one error
+    that cannot be undone, because the next save moves ``saved_at`` past it. A file with no
+    ``saved_at`` -- every file written before schema 5 -- has no window to read, so the scan
+    is skipped, once, and says so. **Weight (DOCUMENTED): 20 per call**, one call per pair
+    per window.
+    """
+    if restored is None or restored.saved_at is None:
+        _log.info(
+            "Boot scan for orphan sales skipped: the store holds no save time to start the window",
+            extra={"event": _EVENT_ORPHAN_SCAN_SKIPPED, "reason": "no_saved_at"},
+        )
+        return ()
+    windows = _scan_windows(restored.saved_at, now)
+    seen: dict[str, Order] = {}
+    failed: list[str] = []
+    calls = 0
+    for symbol in sorted(symbols):
+        for window_start, window_end in windows:
+            calls += 1
+            try:
+                listed = await client.get_all_orders(
+                    symbol,
+                    start_time=window_start,
+                    end_time=window_end,
+                    limit=_ORPHAN_SCAN_LIMIT,
+                    timeout_s=deadline_s,
+                    attempts=1,
+                )
+            except TradingBotError as exc:
+                failed.append(
+                    f"  {symbol}, {window_start.isoformat()} to {window_end.isoformat()}: "
+                    f"the listing failed ({type(exc).__name__}: {exc})"
+                )
+                continue
+            if len(listed) >= _ORPHAN_SCAN_LIMIT:
+                failed.append(
+                    f"  {symbol}, {window_start.isoformat()} to {window_end.isoformat()}: the "
+                    f"venue returned {len(listed)} orders, its page limit, so the window may be "
+                    "incomplete"
+                )
+            for order in listed:
+                seen.setdefault(order.order_id, order)
+    if failed:
+        raise ConfigError(
+            "the boot could not list its own recent orders, so a sale of this bot's that no "
+            "record accounts for cannot be ruled out. Refusing rather than guessing:\n"
+            + "\n".join(failed)
+            + "\nNothing on disk was changed; restart once the venue can be read."
+        )
+    held_ids = {orphan.order_id for orphan in restored.orphan_sales}
+    booked_ids = {
+        record.pending_booking.order_id
+        for record in restored.positions
+        if record.pending_booking is not None
+    }
+    keyed = {(record.symbol, record.entry_bar_time) for record in restored.positions}
+    keyed |= {(record.symbol, record.entry_bar_time) for record in restored.pending}
+    found: list[store.OrphanSaleRecord] = []
+    for order in sorted(seen.values(), key=lambda item: (item.created_at or now, item.order_id)):
+        if order.side is not OrderSide.SELL or order.filled_quantity <= 0:
+            continue
+        identifier = order.client_order_id or ""
+        parts = parse_close_client_order_id(identifier) or parse_client_order_id(identifier)
+        if parts is None or parts.symbol != order.symbol:
+            continue
+        if (
+            order.order_id in held_ids
+            or order.order_id in booked_ids
+            or (parts.symbol, parts.entry_bar_time) in keyed
+        ):
+            continue
+        record = store.OrphanSaleRecord(
+            symbol=order.symbol,
+            order_id=order.order_id,
+            client_order_id=identifier,
+            quantity=order.filled_quantity,
+            quote_total=order.filled_quote_quantity,
+            order_time=order.created_at or now,
+            recorded_at=now,
+        )
+        found.append(record)
+        _log.critical(
+            "%s: a SELL of this bot's FILLED and no record accounts for it -- RECORDED as an "
+            "ORPHAN SALE for the operator",
+            order.symbol,
+            extra={
+                "event": _EVENT_ORPHAN_SALE,
+                "symbol": order.symbol,
+                "order_id": order.order_id,
+                "client_order_id": identifier,
+                "quantity": order.filled_quantity,
+                **(
+                    {}
+                    if order.filled_quote_quantity is None
+                    else {"quote_total": order.filled_quote_quantity}
+                ),
+                "order_time": record.order_time.isoformat(),
+                "resolution": (
+                    "THE SELL FILLED and NOTHING WAS BOOKED: no position or record of this "
+                    "bot's accounts for it. It is in data/state.json under orphan_sales, "
+                    "blocks nothing and is reported once. That trade is NOT in the ledger -- "
+                    "enter it by hand from this line, or from the order's own trades at the "
+                    "venue when the quote total is absent, then release the record: "
+                    + _RELEASE_COMMAND
+                ),
+            },
+        )
+    _log.info(
+        "Boot scan for orphan sales: %d pair(s), %d window(s), %d call(s), %d order(s) listed, "
+        "%d orphan(s)",
+        len(symbols),
+        len(windows),
+        calls,
+        len(seen),
+        len(found),
+        extra={
+            "event": _EVENT_ORPHAN_SCAN,
+            "pairs": len(symbols),
+            "windows": len(windows),
+            "calls": calls,
+            "orders": len(seen),
+            "orphans": len(found),
+        },
+    )
+    return tuple(found)
 
 
 def _snapshot_live_order_lists(
@@ -2454,6 +2636,22 @@ async def live_system(
         # save share one "once per process" set.
         unrecorded: set[str] = set()
         order_lists = await _read_order_lists(resolved_client)
+        # R-OG-1 (b): THE LISTING OF OUR OWN RECENT ORDERS, before the resolution so the records
+        # the file holds are still there to account for a sale. A refusal here changes nothing
+        # on disk. What it finds is written AT ONCE: the next save moves `saved_at` past the
+        # window it read, and a sale found but not yet on disk would be lost with it.
+        found_orphans = await _scan_orphan_sales(
+            resolved_client,
+            restored=restored,
+            symbols=tuple(pairs),
+            now=utc_now(),
+            deadline_s=settings.config.risk.reconcile_deadline_s,
+        )
+        if found_orphans and restored is not None:
+            restored = restored.model_copy(
+                update={"orphan_sales": (*restored.orphan_sales, *found_orphans)}
+            )
+            store.save(restored)
         resolution = await _resolve_restored(
             resolved_client,
             restored=restored,
