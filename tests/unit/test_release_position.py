@@ -304,13 +304,41 @@ class TestTheRelease:
             # key. `store.save` stamps `saved_at` on every write, so the release moves it
             # and nothing else; it is compared apart, below, and left out of the byte
             # comparison of everything else.
+            # **OVERTURNED AGAIN BY R-OG-3, M5o P166, quoted.** Old: *"the release moves it"*
+            # and `assert after["saved_at"] is not None`. A tool's save carries the
+            # watermark through unchanged, so it is compared apart and asserted EQUAL below.
             others.pop("saved_at", None)
             return json.dumps(others, sort_keys=True)
 
         assert kept(before) == kept(after)
         assert after["saved_at"] is not None
+        assert after["saved_at"] == before["saved_at"]
         assert after["ledger"] == before["ledger"]
         assert after["lifetime_realised"] == before["lifetime_realised"]
+
+    def test_a_release_leaves_the_watermark_where_the_bot_left_it(self) -> None:
+        """R-OG-3: the file's `saved_at` is hours old and a release does not advance it.
+
+        The bot is down while this tool runs, so a stamp here would move the boot scan's start
+        past that downtime. `None` stays `None` too. MUTATION: call `store.save` without
+        `keep_saved_at` (the stamp becomes the release's own time); stamp when the value is
+        absent.
+        """
+        watermark = datetime(2026, 9, 30, 6, 0, tzinfo=timezone.utc)
+        store.save(_state().model_copy(update={"saved_at": watermark}), STORE, keep_saved_at=True)
+        assert json.loads(STORE.read_text(encoding="utf-8"))["saved_at"] == watermark.isoformat()
+
+        assert main(["--symbol", SYMBOL], input_fn=_confirm(SYMBOL), clock=lambda: NOW) == 0
+
+        released = store.load(STORE)
+        assert released is not None
+        assert released.saved_at == watermark
+        assert [r.symbol for r in released.positions] == [KEPT]
+
+        store.save(_state(), STORE, keep_saved_at=True)  # a file with no watermark at all
+        assert json.loads(STORE.read_text(encoding="utf-8"))["saved_at"] is None
+        assert main(["--symbol", KEPT], input_fn=_confirm(KEPT), clock=lambda: NOW) == 0
+        assert json.loads(STORE.read_text(encoding="utf-8"))["saved_at"] is None
 
     @staticmethod
     def _orphan(symbol: str, order_id: str) -> store.OrphanSaleRecord:
@@ -373,11 +401,21 @@ class TestTheRelease:
         """
         _write()
         calls: list[tuple[store.PersistedState, Path]] = []
+        kept: list[bool] = []
         real_save = store.save
 
-        def spy(state: store.PersistedState, path: Path = store.DEFAULT_STORE_PATH) -> None:
+        # **OVERTURNED BY R-OG-3, M5o P166, quoted.** Old: `def spy(state, path=...)` with no
+        # keyword, calling `real_save(state, path)`. The tool now passes `keep_saved_at=True`,
+        # so the spy takes and forwards it, and the flag it was handed is asserted below.
+        def spy(
+            state: store.PersistedState,
+            path: Path = store.DEFAULT_STORE_PATH,
+            *,
+            keep_saved_at: bool = False,
+        ) -> None:
             calls.append((state, path))
-            real_save(state, path)
+            kept.append(keep_saved_at)
+            real_save(state, path, keep_saved_at=keep_saved_at)
 
         monkeypatch.setattr(store, "save", spy)
 
@@ -385,6 +423,7 @@ class TestTheRelease:
 
         assert rc == 0
         assert len(calls) == 1
+        assert kept == [True]
         saved, path = calls[0]
         assert path == STORE
         assert all(r.symbol != SYMBOL for r in (*saved.positions, *saved.pending))

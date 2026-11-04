@@ -1493,6 +1493,69 @@ def _orphan(**overrides: object) -> s.OrphanSaleRecord:
     return s.OrphanSaleRecord(**fields)  # type: ignore[arg-type]
 
 
+class TestAToolsSaveCarriesTheWatermark:
+    """M5o P166 (R-OG-3): only the bot's own writer advances `saved_at`; a tool carries it through."""
+
+    def test_a_save_that_keeps_the_watermark_writes_the_states_own_saved_at(
+        self, tmp_path: Path
+    ) -> None:
+        """The state's `saved_at` is written as it stands, with the clock far past it.
+
+        MUTATION: ignore the flag and stamp (the watermark moves past the downtime a tool ran
+        in, and a sale the bot made and never persisted falls before the next boot's window).
+        """
+        from freezegun import freeze_time
+
+        path = tmp_path / "state.json"
+        watermark = datetime(2026, 11, 3, 9, 30, tzinfo=timezone.utc)
+
+        with freeze_time("2026-11-03T12:00:00+00:00"):
+            s.save(s.PersistedState(saved_at=watermark), path, keep_saved_at=True)
+
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.saved_at == watermark
+        assert json.loads(path.read_text(encoding="utf-8"))["saved_at"] == watermark.isoformat()
+
+    def test_a_file_with_no_watermark_keeps_none_and_is_not_given_one(self, tmp_path: Path) -> None:
+        """A state that carries no `saved_at` stays without one under the flag.
+
+        An invented time would be a window the boot trusts and nobody measured; `None` is the
+        file the boot skips once. MUTATION: stamp when the value is `None`.
+        """
+        from freezegun import freeze_time
+
+        path = tmp_path / "state.json"
+
+        with freeze_time("2026-11-03T12:00:00+00:00"):
+            s.save(s.PersistedState(), path, keep_saved_at=True)
+
+        assert json.loads(path.read_text(encoding="utf-8"))["saved_at"] is None
+        loaded = s.load(path)
+        assert loaded is not None and loaded.saved_at is None
+
+    def test_the_default_save_still_stamps_and_the_flag_cannot_be_passed_by_position(
+        self, tmp_path: Path
+    ) -> None:
+        """The bot's own saves are unchanged, and the flag is keyword-only.
+
+        MUTATION: make the flag default true (every save of the bot stops advancing the
+        watermark); drop the `*` (a positional `True` would carry it by accident).
+        """
+        from freezegun import freeze_time
+
+        path = tmp_path / "state.json"
+        watermark = datetime(2026, 11, 3, 9, 30, tzinfo=timezone.utc)
+
+        with freeze_time("2026-11-03T12:00:00+00:00"):
+            s.save(s.PersistedState(saved_at=watermark), path)
+            loaded = s.load(path)
+            assert loaded is not None
+            assert loaded.saved_at == datetime(2026, 11, 3, 12, 0, tzinfo=timezone.utc)
+            with pytest.raises(TypeError):
+                s.save(s.PersistedState(saved_at=watermark), path, True)  # type: ignore[misc]
+
+
 class TestSchemaFive:
     """M5o P164 (H2b, R-OG-1): `saved_at`, `orphan_sales`, `sale_settlement_attempts`, the reshaped booking."""
 

@@ -7014,3 +7014,72 @@ class TestTheScanWatermark:
             assert after.orphan_sales == (held,)
 
         assert task.cancelled()
+
+    async def test_save_state_writes_the_executors_pending_set_and_does_not_thin_it(
+        self, tmp_path: Path
+    ) -> None:
+        """`save_state` with a NON-EMPTY pending set keeps the record on disk (`M5o-156`, `M5o-160`).
+
+        The root's other watermark test runs it with nothing pending, so a closure that wrote an
+        empty set would pass it. Here the executor holds a restored close (Q13: no record
+        beside it, so Site B resolves it on the first candle), `save_state` runs before any
+        candle, and the file must still carry that close, while `saved_at` moves. MUTATION:
+        write `()` for the pending set in `_save_state` (the close, the only handle on a sell
+        that may have filled, is erased from disk by the hourly write).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(pending=(_STORED_CLOSE,)))
+        stamped = store.load()
+        assert stamped is not None and stamped.saved_at is not None
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            assert [r.symbol for r in system.executor.pending_records()] == [SYMBOL]
+            assert system.save_state is not None
+            system.save_state()
+            after = store.load()
+            assert after is not None and after.saved_at is not None
+            assert after.saved_at >= stamped.saved_at
+            assert after.pending == (_STORED_CLOSE,)
+
+    async def test_a_sale_made_before_a_tools_save_is_still_found_by_the_next_boot(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """R-OG-3 end to end: the bot dies after a sale, before persisting; the release tool saves.
+
+        The file's watermark is two hours old; a filled SELL of ours was created thirty minutes
+        after it and never reached the file; `release_position.py` removes another symbol's
+        record and saves. On relaunch the sale is found as an orphan, because the tool carried
+        the watermark through unchanged. MUTATION: the tool stamps `saved_at` (the window then
+        starts after the sale and nobody ever finds it).
+        """
+        import sys
+        from pathlib import Path as _Path
+
+        sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "scripts"))
+        import release_position
+
+        settings = write_settings(tmp_path)
+        store.save(store.PersistedState(positions=(_owed_record(_OTHER),)))
+        watermark = _backdate_store(2)
+
+        rc = release_position.main(
+            ["--symbol", _OTHER], input_fn=lambda _prompt: _OTHER, clock=lambda: watermark
+        )
+        assert rc == 0
+        carried = store.load()
+        assert carried is not None
+        assert carried.saved_at == watermark
+        assert carried.positions == ()
+
+        sale = _sale("5001", _OUR_CLOSE, created_at=watermark + timedelta(minutes=30))
+        with caplog.at_level(logging.DEBUG, logger=_ORPHAN_LOGGER):
+            client = FakeRootClient(all_orders={SYMBOL: [sale]})
+            async with live_system(settings, client=client, stream=FakeStream()):
+                pass
+
+        found = _scan_lines(caplog, "boot_orphan_sale")
+        assert len(found) == 1
+        assert vars(found[0]).get("order_id") == "5001"
+        after = store.load()
+        assert after is not None
+        assert [o.order_id for o in after.orphan_sales] == ["5001"]

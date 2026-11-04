@@ -246,7 +246,8 @@ def _normalise(path: Path, apply: bool, clock: Callable[[], datetime]) -> int:
         )
         return 0
 
-    store.save(updated, path)
+    # R-OG-3: a TOOL's save carries the watermark through unchanged (see `release_position`).
+    store.save(updated, path, keep_saved_at=True)
     after = _sha256(path)
     try:
         line = _append_log(at=clock(), path=path, changed=len(changes), before=before, after=after)

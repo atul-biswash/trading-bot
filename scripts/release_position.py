@@ -332,7 +332,10 @@ def _release(
         return 1
 
     before = _sha256(path)
-    store.save(remove_records(state, symbol), path)
+    # R-OG-3: a TOOL's save carries the watermark through unchanged. The bot is down while
+    # this runs, and a stamp here would move `saved_at` past that downtime, so a sale the bot
+    # made and never persisted would fall before the next boot's window.
+    store.save(remove_records(state, symbol), path, keep_saved_at=True)
     after = _sha256(path)
     try:
         line = _append_release_log(

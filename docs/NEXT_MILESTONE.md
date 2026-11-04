@@ -2786,6 +2786,14 @@ indexed below.
 
 *Arming condition:* **whoever next edits `store.save` or `PersistedState` in `persistence/store.py`, or the instance lock's path handling in `utils/instance_lock.py`, which `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` reuse.**
 
+> **ANNOTATED AT M5o P166 (C3, R-OG-3): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit edits `store.save`: it gains a
+> keyword-only `keep_saved_at`, default false, and both tools above pass it true, so a tool's save carries the file's
+> `saved_at` through unchanged and only the bot's own writers advance the scan watermark (the owner's R-OG-3, verbatim in
+> `docs/M5O_CHARTER_DRAFT.md` section 16). Nothing in this item is made false: `store.save` still writes the current schema, so
+> saving a store written by an older build still upgrades it, and the normaliser still refuses another schema. **What it adds:** a
+> new reuser of `store.save` that is a tool and not the bot must pass the flag, or it moves the watermark past the downtime it ran
+> in. The condition stays armed for the next edit.
+
 ### K2. What P-3k leaves standing
 
 P-3k is closed by the owner's ruling at P87, and three things it records stay true:

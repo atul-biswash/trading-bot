@@ -160,6 +160,20 @@ class TestNormalising:
         assert after["daily_history"]["2026-09-10"]["trades_count"] == 2
         assert "NORMALISED 4 value(s)" in capsys.readouterr().out
 
+    def test_the_normalising_save_carries_the_watermark_through_unchanged(self) -> None:
+        """R-OG-3: the file's `saved_at` is hours old and `--apply` does not advance it.
+
+        MUTATION: call `store.save` without `keep_saved_at` (the stamp becomes the apply's own
+        time, past the bot's downtime).
+        """
+        watermark = datetime(2026, 9, 30, 6, 0, tzinfo=timezone.utc)
+        store.save(_state().model_copy(update={"saved_at": watermark}), STORE, keep_saved_at=True)
+
+        assert main(["--apply"], clock=lambda: NOW) == 0
+
+        assert _payload()["ledger"]["realised_pnl"] == "75.16402160"  # it did apply
+        assert _payload()["saved_at"] == watermark.isoformat()
+
     def test_a_non_lossless_value_refuses_and_writes_nothing(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

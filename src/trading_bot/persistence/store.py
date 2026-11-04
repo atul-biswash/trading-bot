@@ -595,6 +595,11 @@ class PersistedState(_Frozen):
     #: **and never by a caller.** The boot lists the account's recent orders from here, so a
     #: sale after this instant that no record accounts for is an orphan. ``None`` is a file
     #: written before schema 5: the boot has no window to read and skips the listing once.
+    #: **ANNOTATED AT M5o P166 (R-OG-3): "WHEN THIS FILE WAS LAST WRITTEN" IS TRUE OF THE
+    #: BOT'S OWN WRITES ONLY.** A tool that saves (``scripts/release_position.py``,
+    #: ``scripts/normalize_ledger_exponents.py``) passes ``keep_saved_at=True`` and carries
+    #: the value it loaded through unchanged, so the watermark is the last time the BOT
+    #: wrote, and a tool run during downtime does not move it past the downtime.
     saved_at: datetime | None = None
     #: Sales of ours that no record accounted for, held for the operator (R-OG-1 (b)).
     orphan_sales: tuple[OrphanSaleRecord, ...] = ()
@@ -1024,18 +1029,34 @@ def load(path: Path = DEFAULT_STORE_PATH) -> PersistedState | None:
         raise StoreCorruptError(f"{path} does not match the expected shape: {exc}") from exc
 
 
-def save(state: PersistedState, path: Path = DEFAULT_STORE_PATH) -> None:
+def save(
+    state: PersistedState, path: Path = DEFAULT_STORE_PATH, *, keep_saved_at: bool = False
+) -> None:
     """Write the state atomically and durably. Replaces any existing file.
 
     Serialise, write to a sibling temp file, ``flush``, ``os.fsync``, then
     ``os.replace``. The temp file is removed on every path that does not
     reach the replace, so a failed write leaves no debris beside the store.
 
+    **``keep_saved_at`` IS R-OG-3, AND ONLY A TOOL PASSES IT.** The project owner's ruling,
+    verbatim: *"Only the bot's own watermark writer advances the scan watermark. Every tool
+    that saves state (release_position.py and any other) carries the existing watermark
+    through unchanged."* ``saved_at`` is that watermark: the boot lists its own recent orders
+    from it. A tool that stamped it would move it past the bot's downtime, and a sale the bot
+    made just before it died, and never persisted, would then fall before the next boot's
+    window and be found by nobody. With the flag the state's OWN ``saved_at`` is written as it
+    stands -- including ``None``, which is not replaced by an invented time, because a file
+    with no watermark is a file the boot scans from the start of its bound. **The default
+    stamps, so the bot's every save is unchanged**, and the flag is keyword-only so a call
+    cannot carry it by position.
+
     :raises OSError: the directory cannot be created or written.
     """
     # Stamped HERE and by no caller: a time handed in could be stale or invented, and the
-    # boot's listing of recent orders starts from the instant this write was made.
-    payload = _serialise(state.model_copy(update={"saved_at": utc_now()}))  # fallible, and first
+    # boot's listing of recent orders starts from the instant this write was made. The one
+    # exception is a TOOL's save, which carries the state's own value (R-OG-3, above).
+    stamped = state if keep_saved_at else state.model_copy(update={"saved_at": utc_now()})
+    payload = _serialise(stamped)  # fallible, and first
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + _TEMP_SUFFIX)
     try:
