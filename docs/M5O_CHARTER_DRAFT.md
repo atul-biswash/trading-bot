@@ -313,3 +313,17 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 6. **(e) makes the method abstract in `ExchangeClient`.** `ReplayClient` gets an explicit refusal in its existing `_unsupported` pattern (it was last edited at P162, `b901254`, and is not one of the frozen S4 or M5n files); the two test doubles that subclass the port get one too.
 7. **The order sentence is a record, not a task.** H5 is not started by this prompt.
 8. **The sed rule binds this prompt's own tooling.** Edits are made with the editor tools; a shell is used for commands only.
+
+> **ANNOTATED AT P165 (C9): FOUR SENTENCES IN THIS CHARTER ARE NO LONGER TRUE OF THE TREE, AND ONE OF THEM IS THIS SECTION'S OWN.**
+> By content. (1) Reading 2 above, *"It is read as a candle subscriber in the composition root, not a timer task"*: the watermark
+> is a TIMER TASK (`_watermark_loop`, `9a83c8d`), because the candle handlers' order is pinned by a test no ruling overturns and
+> a subscriber stops with a dead feed (`M5o-154`); the alternative reading 2 named is the one built. (2) The P164 C6 annotation
+> in section 14, *"A listing that fails, or a page that comes back full, refuses the boot"*: a full page is CONTINUED by order id
+> and only a paging failure refuses it (`b98b82d`, R-OG-2 (c)). (3) The same annotation, *"a quiet run does not advance
+> `saved_at`, so the next boot scans the whole gap"*: the watermark is written at least hourly, quiet runs included, so a
+> restart after a quiet run scans about an hour (`9a83c8d`, R-OG-2 (b)); a restart after downtime still scans the downtime
+> (`M5o-148`). (4) Section 14 reading 4's *"which bound to use ... is for step 2 to measure and for the owner to rule"* is
+> answered by R-OG-2 (b): the persisted `saved_at`, written hourly. **What survives:** readings 1, 3, 4, 5, 6, 7 and 8 above as
+> built, with these details: reading 3 (a tool that saves moves the watermark) is recorded and unchanged; reading 4's paging
+> sends `orderId` alone after the first page; reading 5's accounting is by slots, each absorbing one sale (`M5o-147`); reading
+> 6 is built, and `ReplayClient`, `FakeExchangeClient` and `ReadOnlyClient` refuse by name or by `NotImplementedError`.

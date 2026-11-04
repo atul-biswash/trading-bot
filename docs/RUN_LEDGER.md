@@ -9607,3 +9607,65 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 
 - `M5o-159`: 25 net new tests against a predicted 16 to 28 and a gate of 5783 against a predicted 5774 to 5786, both inside the range; the design divergence (a timer task for the subscriber) is the one prediction that did not hold. MEASURED.
 - `M5o-160`: the survey's four unsurveyed items above, none of them closable by a one-anchor mutation. REASONED.
+
+## 106. M5o P165 H2c: section 105's survey scored, the halt and its explanation, and where H2c stands (P165 C9)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. HEAD at the second survey is `9b1eee6`. **No venue call was made in P165.** The weights quoted in section 105 are DOCUMENTED figures multiplied by call counts a fake recorded.
+
+### 1. The first survey run HALTED, and the halt was right
+
+`scripts/worktree_survey.py` in a detached worktree of `0252b29` at `C:\Users\User\AppData\Local\Temp\p165_survey_wt`, outside the repository; both packages proved imported from it, the baseline green (685 passed over the six files), every restore SHA-equal. **r01 to r08 matched** (4, 1, 1, 1, 1, 1, 2, 5). **r09 predicted 1 and observed 0: FEWER, so the survey halted**, as the rule requires, and exit status was 1.
+
+**The explanation, from tracing both loops.** r09 adds `last = clock()` after the retry sleep in the failure branch. The unmutated loop, after a failed save, sleeps 60 s and then saves AT ONCE (its wait is already negative), and only then waits an interval; the mutated loop sleeps 60 s, moves `last`, and waits an interval BEFORE the retry. **Both sleep 3600, 60, 3600**, and both reach a second attempt inside the test's three hours, so the test's two assertions (`sleeps[:3]` and `len(attempts) >= 2`) held under the mutation. Only WHEN the second attempt ran differs: a minute after the failure, or an hour. The prediction reasoned about `last` moved BEFORE the retry sleep, which is not where the mutation put it. A reach error, in the expensive direction (a mutation the test could not see), found by the survey and not by the gate. Fixed at `9b1eee6`, which records the clock at each attempt and asserts the retry at T0 + 1 h 1 min; its message committed the prediction (r09 killed by that test) before the re-run.
+
+### 2. The second run, whole, against `9b1eee6`
+
+A second detached worktree at `C:\Users\User\AppData\Local\Temp\p165_survey_wt2`; imports proved inside, baseline 685 passed, every restore SHA-equal, every copied file intact, `git worktree list` afterwards showing the main worktree only, the primary working tree clean throughout. Exit 0.
+
+| # | Label | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| r01 | a-full-page-is-never-continued | 4 | 4 | MATCH |
+| r02 | the-cursor-is-the-last-id-and-not-the-next | 1 | 1 | MATCH (a CRASH-class kill, below) |
+| r03 | an-order-past-the-windows-end-is-read | 1 | 1 | MATCH |
+| r04 | a-continuation-that-does-not-advance-is-trusted | 1 | 1 | MATCH |
+| r05 | a-slot-absorbs-every-sale-of-its-id | 1 | 1 | MATCH |
+| r06 | a-booking-does-not-use-its-positions-slot | 1 | 1 | MATCH |
+| r07 | a-held-orphan-does-not-claim-its-sale | 2 | 2 | MATCH |
+| r08 | the-watermark-loop-never-saves | 5 | 5 | MATCH |
+| r09 | a-failed-save-moves-the-watermark | 1 | 1 | MATCH (now killed by the strengthened retry test) |
+| r10 | a-file-with-no-save-time-waits-an-interval-first | 1 | 1 | MATCH |
+| r11 | the-executor-hands-out-no-records | 1 | 1 | MATCH |
+| r12 | a-combined-window-and-cursor-is-sent | 2 | 2 | MATCH |
+| r13 | a-call-with-no-bound-is-sent | 3 | 3 | MATCH |
+| r14 | the-replay-client-answers-no-orders | 1 | 1 | MATCH |
+
+**14 of 14 MATCH, 25 kills observed against 25 predicted, none MORE, none FEWER.** **One kill is classified a CRASH, not an assertion:** r02 kills `test_f2_...` by a `ConfigError` escaping `live_system`, because the off-by-one cursor returns the previous order, trips the advance check and refuses a boot the test requires not to refuse. A test whose contract is that nothing raises fails by the exception escaping (`M5i-115`), so the harness counts it; a reader scoring by `[kill]` alone would see 24 (`M5o-162`). **The fourteen mutations' abstentions held:** every test named in an `abstain` list passed under the mutation it was declared for.
+
+### 3. What each R-OG-2 item now has, and what holds it
+
+| Item | Built | Held by (mutation) |
+|---|---|---|
+| (a) the entry id derived, pinned | no `src` change; the derivation was H1's | literals in `test_the_entry_order_id_is_derived_...`; **no mutation was surveyed** (the pin is a literal, and changing the scheme in `exchange/ids.py` fails it at once; `ids.py` was not mutated) |
+| (b) the watermark | `_watermark_loop`, a timer task | r08, r09, r10, r11 |
+| (c) paging by order id | `_list_window` | r01 to r04 |
+| (d) accounting by sale order id | slots in `_scan_orphan_sales` | r05, r06, r07 |
+| (e) `get_all_orders` abstract | the port, `BinanceClient`, `ReplayClient`, three doubles | r12, r13, r14, and the abstractness and census tests (not mutated: removing `@abstractmethod` is a one-line change they fail) |
+
+### 4. Annotations made by this commit, and the audit that found them
+
+A search of `CLAUDE.md`, `README.md`, the charter, `NEXT_MILESTONE.md`, `M5_NUMBERS.md`, `QB_ESCALATION.md`, `QC_PROTECTIVE_ORDERS.md` and `src` for the phrases P165 could have falsified (*non-abstract*, *page limit*, *a page that comes back full*, *scans the whole gap*, *symbol and entry bar*, *raising default*) found text made false in **one file, the charter**, and annotated it in place under section 15: four sentences, including the P164 C6 annotation's two and this milestone's own reading 2 (the watermark as a candle subscriber). `src` already says it correctly: the docstrings of `get_all_orders` and `_scan_orphan_sales` were rewritten in the commits that changed them. The ledger's earlier sections (101 to 105) are observations and are left standing (`M5o-164`, MEASURED).
+
+### 5. What stays open after H2c, for the owner
+
+- **The watermark is a timer task, not the candle subscriber section 104 designed** (`M5o-154`). The owner may prefer the subscriber; it would require overturning the handler-order test.
+- **`orderId` alone after the first page, and ascending ids, are DOCUMENTED, not measured** (`M5o-146`). A descending or non-advancing venue refuses the boot; a venue that ignores `orderId` and returns the same page refuses it too ("did not advance").
+- **The page cap of 50 is a bound by reasoning** (`M5o-151`).
+- **A tool that saves moves the watermark** (`M5o-145`), unchanged.
+- **Which of two sales sharing a derived id is the record's own** is read by lowest id (`M5o-147`).
+- **`save_state` writes the executor's pending set, and no test runs it with a non-empty set** (`M5o-156`, `M5o-160`).
+- **H5 now precedes H3 and H4** (charter section 5, annotated). Site B's partial close still drops the record while base remains (`M5o-116`), pinned by two tests.
+
+### 6. Findings recorded by this section
+
+- `M5o-163`: the P165 survey scored 14 of 14 MATCH and 25 of 25 on the second run, after halting at r09 on the first with 0 of 1 predicted; the explanation is a retry test that could not see a late retry (`M5o-161`). MEASURED.
+- `M5o-164`: a search of seven documents and `src` for the phrases P165 could falsify found text made false in the charter only, annotated in place; no other file needed it. MEASURED.
