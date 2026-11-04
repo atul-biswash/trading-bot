@@ -217,3 +217,97 @@ class TestTheVerdictCarriesItsReason:
         assert CloseAction.ALREADY_CLOSED.value == "already_closed"
         assert CloseAction.HALT.value == "halt"
         assert len(list(CloseAction)) == 3
+
+
+def _partial_leg(*, status: str = "EXPIRED", order_id: str | None = "L1") -> LegReport:
+    return LegReport(
+        leg="SL",
+        executed=D("0.00387000"),
+        requested=D("0.02327000"),
+        status=status,
+        order_id=order_id,
+    )
+
+
+class TestABookedPartialLeg:
+    """M5o P166 (H5, R-OA and R-OH): a partial leg whose part is BOOKED and which is TERMINAL no longer halts.
+
+    The owner's ruling: *"Q-C section 4b's 'never sold against' is superseded for these cases by
+    R-OA and R-OH."* An unbooked or a live partial leg halts exactly as before.
+    """
+
+    def test_a_booked_terminal_partial_plans_sell(self) -> None:
+        """MUTATION: ignore `booked` (it halts, so the remainder is never sold)."""
+        plan = plan_close((_partial_leg(),), booked=("L1",))
+
+        assert plan.action is CloseAction.SELL
+
+    @pytest.mark.parametrize(
+        ("leg_report", "booked"),
+        [
+            (_partial_leg(), ()),
+            (_partial_leg(order_id="OTHER"), ("L1",)),
+            (_partial_leg(order_id=None), ("L1",)),
+            (_partial_leg(status="PARTIALLY_FILLED"), ("L1",)),
+            (_partial_leg(status="NEW"), ("L1",)),
+            (_partial_leg(status="NOT_A_STATUS"), ("L1",)),
+        ],
+        ids=[
+            "not-booked",
+            "another-order",
+            "no-order-id",
+            "still-working",
+            "resting",
+            "unknown-status",
+        ],
+    )
+    def test_anything_short_of_booked_and_terminal_still_halts(
+        self, leg_report: LegReport, booked: tuple[str, ...]
+    ) -> None:
+        """H5's HALT: a leg is sold against only once it is terminal AND its part is booked.
+
+        An unknown status reads as live, the cheap error. MUTATION: drop the booked test, the
+        terminal test, or let an unknown status through.
+        """
+        plan = plan_close((leg_report,), booked=booked)
+
+        assert plan.action is CloseAction.HALT
+        assert "UNMEASURED" in plan.reason
+
+    def test_a_booked_partial_beside_a_full_fill_still_reads_already_closed(self) -> None:
+        """The full-fill row is untouched: a booked partial is not a full fill.
+
+        MUTATION: treat a booked partial as full (ALREADY_CLOSED for a lone one).
+        """
+        full = LegReport(
+            leg="TP", executed=D("0.02327000"), requested=D("0.02327000"), status="FILLED"
+        )
+
+        assert (
+            plan_close((_partial_leg(), full), booked=("L1",)).action is CloseAction.ALREADY_CLOSED
+        )
+
+    def test_an_unreadable_leg_beside_a_booked_partial_still_halts(self) -> None:
+        """MUTATION: let a booked partial override an unreadable sibling."""
+        unreadable = LegReport(leg="TP", executed=None, requested=D("0.02327000"))
+
+        assert plan_close((_partial_leg(), unreadable), booked=("L1",)).action is CloseAction.HALT
+
+    def test_a_zero_executed_expiry_is_unchanged_and_sells(self) -> None:
+        """F7 (the list 218102 shape, 2026-10-23): both legs EXPIRED with nothing executed plan SELL.
+
+        No part exists to book, so the strategy `CLOSE` still applies. MUTATION: halt on an
+        expired leg.
+        """
+        legs = tuple(
+            LegReport(
+                leg=name,
+                executed=D("0"),
+                requested=D("0.02327000"),
+                status="EXPIRED",
+                order_id=name,
+            )
+            for name in ("SL", "TP")
+        )
+
+        assert plan_close(legs).action is CloseAction.SELL

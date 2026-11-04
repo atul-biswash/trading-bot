@@ -38,6 +38,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from typing import TYPE_CHECKING
+
+from trading_bot.core.enums import OrderStatus
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 __all__ = ["CloseAction", "ClosePlan", "LegReport", "plan_close"]
 
@@ -94,8 +100,14 @@ class LegReport:
     executed: Decimal | None
     #: What we asked this leg to protect.
     requested: Decimal
-    #: The venue's word for it. Reported, never decided on.
+    #: The venue's word for it. Reported, never decided on -- **except** that a booked partial
+    #: leg (below) must be TERMINAL, so a leg that may still execute can never be sold against.
     status: str | None = None
+    #: **M5o P166 (H5, R-OH): THE VENUE ORDER ID THIS LEG IS.** Compared with the ids a position
+    #: has already booked as parts, so a leg whose executed part is booked is not read again as
+    #: an unmeasured partial fill. ``None`` for a leg the caller cannot name, which is never
+    #: booked and so halts as it always did.
+    order_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +123,22 @@ class ClosePlan:
     reason: str
 
 
-def plan_close(legs: tuple[LegReport, ...]) -> ClosePlan:
+def _booked_and_terminal(leg: LegReport, booked: Collection[str]) -> bool:
+    """Whether a partly executed leg's executed part is already BOOKED and the leg can execute no more.
+
+    **BOTH HALVES ARE REQUIRED**, and the second is what keeps H5's HALT true: a leg is sold
+    against only once it is terminal. An unknown status is read as live -- the cheap error --
+    and a status the enum does not know is the same.
+    """
+    if leg.order_id is None or leg.order_id not in booked or leg.status is None:
+        return False
+    try:
+        return OrderStatus(leg.status).is_closed
+    except ValueError:
+        return False
+
+
+def plan_close(legs: tuple[LegReport, ...], *, booked: Collection[str] = ()) -> ClosePlan:
     """Q-C section 4b's confirming-query table, and nothing else.
 
     ``legs`` is the protective legs the confirm step read -- the ones that were
@@ -126,11 +153,24 @@ def plan_close(legs: tuple[LegReport, ...]) -> ClosePlan:
     what the legs report            plan
     ==============================  ==========================================
     any leg unreadable              ``HALT`` -- the venue state is unknown
-    any leg partially executed      ``HALT`` -- UNMEASURED, section 10
+    any leg partially executed      ``HALT`` -- UNMEASURED, section 10 -- unless
+                                    its part is BOOKED and the leg is terminal
     any leg executed in full        ``ALREADY_CLOSED`` -- record, do not sell
-    no leg executed                 ``SELL`` -- the position is still open
+    no leg executed (or only        ``SELL`` -- the position is still open
+    booked, terminal partials)
     no legs at all                  ``HALT`` -- see below
     ==============================  ==========================================
+
+    **ANNOTATED AT M5o P166 (H5, R-OA and R-OH): THE PARTIAL ROW IS NO LONGER ABSOLUTE.** The
+    owner's ruling, verbatim: *"Q-C section 4b's 'never sold against' is superseded for these
+    cases by R-OA and R-OH."* ``booked`` is the venue order ids the position has already booked
+    as parts (``Position.booked_exit_order_ids``). A partly executed leg whose id is among them
+    AND whose status is terminal is a leg that executed what it executed and will execute no
+    more; its part is in the ledger, so it reads as a leg that executed nothing MORE and the
+    remainder may be sold. **A partial leg that is not booked, or is still live, halts exactly as
+    before.** ``requested`` must then be the quantity the position was OPENED with
+    (``quantity + exited_quantity``), because a position that has booked a part has a smaller
+    ``quantity`` than the leg was placed for.
 
     **UNREADABLE IS TESTED FIRST, and the order is load-bearing rather than
     stylistic.** A pass that checked full fills first would answer
@@ -143,7 +183,10 @@ def plan_close(legs: tuple[LegReport, ...]) -> ClosePlan:
     why: the state is UNMEASURED, deferred to section 10, and ``FOK`` removes
     partial fills from the entry path but NOT from a triggered protective leg.
     Selling the remainder would be acting on arithmetic nobody has verified
-    against a venue.
+    against a venue. **ANNOTATED AT M5o P166 (H5): THAT IS NO LONGER ABSOLUTE.** The
+    owner's R-OA and R-OH supersede it for a leg that is TERMINAL and whose executed part
+    is BOOKED (the table's annotation above); for a leg that is live, or not booked, it
+    stands as written.
 
     **AN EMPTY TUPLE IS ``HALT``, and it is the row most likely to be got
     wrong.** "No leg executed" and "no leg was asked about" are different
@@ -185,7 +228,11 @@ def plan_close(legs: tuple[LegReport, ...]) -> ClosePlan:
     # establishes it, and the local rebind is what lets mypy see it.
     read = [(leg, leg.executed) for leg in legs if leg.executed is not None]
 
-    partial = [(leg, qty) for leg, qty in read if Decimal(0) < qty < leg.requested]
+    partial = [
+        (leg, qty)
+        for leg, qty in read
+        if Decimal(0) < qty < leg.requested and not _booked_and_terminal(leg, booked)
+    ]
     if partial:
         return ClosePlan(
             action=CloseAction.HALT,
