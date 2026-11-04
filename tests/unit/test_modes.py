@@ -6218,7 +6218,10 @@ class TestTheBootRestoresASaleOwedToTheBooks:
 
         after = store.load()
         assert after is not None
-        (record,) = after.positions
+        assert (
+            len(after.positions) == 1
+        )  # asserted before indexing: a wrong count is a failure, not a crash
+        record = after.positions[0]
         assert record.pending_booking == owed.pending_booking
         assert record.settlement == "pending_settlement"
         assert record.settlement_attempts == 0

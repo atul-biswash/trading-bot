@@ -3144,3 +3144,66 @@ async def test_a_sale_leg_is_read_on_its_own_symbols_bar_and_on_no_other() -> No
     await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle("BTCUSDT"))
     assert client.settled == [SALE_ORDER_ID]
     assert "BTCUSDT" not in portfolio.positions
+
+
+# --------------------------------------------------------------------------
+# M5o H2c (R-OG-2 a): the entry order id is DERIVED, not stored, and the derivation is pinned
+# --------------------------------------------------------------------------
+#: The derived ids as LITERALS. They are what the scheme (Q-C section 6) produces for BTCUSDT
+#: and the bar `BAR` (2026-08-15T11:00Z, 1786791600000 ms), computed once and written out so a
+#: change to the scheme fails here and does not silently address another order.
+WORKING_GEN_0 = "tb1-BTCUSDT-1786791600000-0-W"
+WORKING_GEN_3 = "tb1-BTCUSDT-1786791600000-3-W"
+
+
+def test_the_entry_order_id_is_derived_from_the_symbol_the_bar_and_the_generation_and_pinned() -> (
+    None
+):
+    """R-OG-2 (a): the id is a pure function of the position's own ids, and these are its values.
+
+    The literals are the pin. The function is deterministic (the same arguments, the same
+    string), and each argument moves the result: another generation, another symbol, another
+    leg. MUTATION: change the scheme's separator, suffix or millisecond base (a literal here
+    fails); read the generation from the wrong place (the generation case fails).
+    """
+    first = client_order_id("BTCUSDT", BAR, OrderListLeg.WORKING, generation=0)
+
+    assert first == WORKING_GEN_0
+    assert client_order_id("BTCUSDT", BAR, OrderListLeg.WORKING, generation=0) == first
+    assert client_order_id("BTCUSDT", BAR, OrderListLeg.WORKING, generation=3) == WORKING_GEN_3
+    assert (
+        client_order_id("ETHUSDT", BAR, OrderListLeg.WORKING, generation=0)
+        == "tb1-ETHUSDT-1786791600000-0-W"
+    )
+    assert (
+        client_order_id("BTCUSDT", BAR, OrderListLeg.STOP_LOSS, generation=0)
+        == "tb1-BTCUSDT-1786791600000-0-SL"
+    )
+    assert WORKING_ID == WORKING_GEN_0
+
+
+async def test_the_entry_read_addresses_the_derived_id_with_the_generation_the_list_id_carries() -> (
+    None
+):
+    """R-OG-2 (a): `_retry_one_entry` stores no entry id; it derives it, and from the right inputs.
+
+    The position's list id names generation 3 and its `entry_bar_time` is `BAR`, so the order
+    asked for by client id is exactly `WORKING_GEN_3`, once, and never the generation-0 id.
+    MUTATION: ignore the generation (the generation-0 id is asked for); derive from the list id's
+    bar instead of the position's; store an id and ask for that.
+    """
+    position = _pending_entry()
+    position.order_list_id = "tb1-BTCUSDT-1786791600000-3-L"
+    portfolio = _ledgered(position)
+    entry = _entry_order().model_copy(update={"client_order_id": WORKING_GEN_3})
+    client = _StubClient(
+        {"BTCUSDT": [_order("BTCUSDT", OrderListLeg.STOP_LOSS)]},
+        {WORKING_GEN_3: entry},
+        trades={ENTRY_ORDER_ID: [_entry_trade()]},
+    )
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    assert client.queried.count(WORKING_GEN_3) == 1
+    assert WORKING_GEN_0 not in client.queried
+    assert position.entry_settlement is EntrySettlementState.SETTLED
