@@ -9390,3 +9390,74 @@ Nothing was changed. Whether the census, or a companion that does not touch the 
 - `M5o-136`: orphan sales are invisible to `scripts/trade_census.py`: a capture holding one reports zero anomalies. MEASURED.
 - `M5o-137`: the arming audit ran after C3 to C6 and not in each, and five firings were recorded here. MEASURED.
 - `M5o-138`: the survey does not cover the schema-5 store, the models or the `BinanceClient` request, and recognition by parsing has no mutation. REASONED.
+
+## 103. M5o P164 H2b: sections 101 and 102 scored, the fixture table, and the survey (P164 C10)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. HEAD is `b8c04b5`. **No venue call was made in P164**: every client in every test, the fixture generator and both surveys is a fake, and the boot's added calls and weights below are DOCUMENTED figures multiplied by the call counts a fake recorded, not measurements.
+
+### 1. Section 101's fixture table, scored
+
+Each row is the outcome section 101 predicted and the test that now holds it at HEAD. All of them pass in the gate at `b8c04b5` (5758 passed, 4 skipped, credentials blanked).
+
+| # | Predicted outcome | Held by | Result |
+|---|---|---|---|
+| G1 | the close defers five bars, the position stays with an UNMEASURED booking, the driver reads the sale by its id and books it with `booked_after_pending` and the exact realised figure | **whole:** `test_g1_end_to_end_the_bound_records_the_sale_and_the_driver_books_it_later` (`b8c04b5`). Halves: `test_a_deferred_close_is_kept_through_bar_five_and_recorded_at_bar_six[transport, empty]` and `test_a_sale_whose_fills_were_unreadable_is_read_on_a_later_bar_and_booked_once` | **MET, but only through the seam from C9.** C4 and C5 held the halves; the whole was written when scoring this table found nothing crossing between them (`M5o-139`) |
+| G2 | both legs unreadable, then each read on a different pass; booked once, after both; `trades_count` rises by one | `test_both_legs_unreadable_then_each_read_on_a_different_pass_books_once_after_both` | MET. The prediction said pass 1 measures the sale and fails the entry; the test fails BOTH on pass 1 (the driver reads the sale first and the entry second inside the one pass's spare calls), measures the sale on pass 2 and the entry on pass 3. The order of the legs differs from the prediction, the outcome does not |
+| G3 | a filled SELL with our close id and no record: one CRITICAL, one persisted record, the symbol not blocked; the next boot reports nothing | `test_g3_an_orphan_sale_is_one_critical_one_record_and_reported_once` | MET |
+| G4 | a SELL with a foreign client id: no CRITICAL, no record | `test_g4_a_sale_without_our_ids_and_the_other_look_alikes_are_ignored` (foreign id, `tb1-garbage`, a BUY, an unexecuted order, an empty id) | MET, and wider than predicted |
+| G5 | two restarts before a booking lands: restored untrusted, `pending_booking_in_balance` True, equity the seeded balance, the booking accrues once and credits `free_quote` zero times | `TestTwoRestartsBeforeABookingLands::test_g5_two_restarts_in_a_row_count_equity_and_the_credit_once` | MET. The M5o-097 condition holds by construction and this is its test |
+| G6 | a partial sale: Site A unchanged (`_go_naked` with `close_partial_fill`), Site B unchanged and asserted for H5 | Site A: the pre-existing `test_a_partial_fill_books_nothing_and_goes_naked`, `test_a_partial_fill_with_no_cost_basis_still_goes_naked` and `test_an_unpriced_partial_sell_goes_naked_with_zero_calls_after_the_sell`, none edited. Site B: `test_a_partial_sale_is_dropped_as_it_was_and_is_not_an_orphan` (new) and `test_a_resolved_unpriced_partial_makes_no_fetch_and_releases` (pre-existing) | MET. Site B still DROPS a position though base remains (`M5o-116`), now pinned twice |
+| G7 | fact A at runtime: one CRITICAL, one orphan record, the close record released | `test_a_filled_sell_with_no_position_is_an_orphan_sale_and_costs_no_fetch`, `test_a_failing_orphan_writer_is_reported_and_the_record_is_still_released`, and the root's `test_a_held_orphan_sale_survives_both_writers_and_is_not_duplicated` and `test_an_orphan_the_executor_records_is_written_once_per_order_id` | MET. The executor hands the sale to the root, the root writes it; no single test runs both ends (the hook tests call the hook directly) |
+| G8 | a version-4 booking loads into the new shape; a version-5 file round-trips; a version-4 file carrying a version-5 key is refused; version 6 is refused | `TestSchemaFive` in `test_persistence_store.py` (`test_a_version_four_booking_loads_into_the_new_shape_measured`, `test_an_older_file_carrying_a_schema_five_file_key_is_corrupt`, `test_an_older_position_carrying_the_sale_attempts_is_corrupt`, `test_a_version_four_booking_that_already_carries_a_settlement_is_corrupt`, `test_a_version_five_position_that_lost_the_sale_attempts_is_refused`, the round-trip tests) and the edited unreadable-version test | MET |
+| G9 | a failed listing refuses the boot naming the pair; no `saved_at` skips with one INFO; 50 hours is three windows of at most 24 hours per pair | `test_g9_a_failed_listing_refuses_the_boot_naming_the_pair_and_changes_nothing`, `test_g9_a_full_page_refuses_the_boot`, `test_g9_a_file_with_no_save_time_skips_the_scan_once_and_says_so`, `test_g9_a_fifty_hour_gap_is_three_contiguous_windows_per_pair` | MET |
+
+**The boot's added calls, from the fake's record.** One `get_all_orders` per enabled pair per window: a one-hour gap is one call per pair, a fifty-hour gap three. At the DOCUMENTED weight of 20 that is **40 for two pairs on a normal restart**, as section 101 predicted, and 120 for two pairs after fifty hours. Not measured at the venue. **The schema** went 4 to 5 and `_READABLE_SCHEMAS` to `(1, 2, 3, 4, 5)`, as predicted.
+
+### 2. Section 102's survey, scored
+
+`scripts/worktree_survey.py` in a detached worktree of `a27c5b5` at `C:\Users\User\AppData\Local\Temp\p164_survey_wt`, outside the repository. **Proofs:** `trading_bot` and `tests` both imported from inside the worktree; the unmutated baseline green (929 passed over the 11 files); every restore SHA-equal; every copied file intact; `git worktree list` showing the main worktree only afterwards; the primary working tree clean throughout. Exit 0.
+
+| # | Label | Predicted | Observed | Verdict | Beyond prediction |
+|---|---|---|---|---|---|
+| p01 | the-booking-guard-is-off | 1 | 1 | MATCH | |
+| p02 | the-sale-leg-is-never-read | 8 | 8 | MATCH | |
+| p03 | a-failed-sale-read-is-counted-on-the-entry-counter | 3 | 3 | MATCH | |
+| p04 | the-totals-disagreement-is-not-reported | 1 | 1 | MATCH | |
+| p05 | a-foreign-fee-on-the-sale-is-not-held | 1 | 1 | MATCH | |
+| p06 | the-sale-completion-takes-the-fills-total-over-the-venues | 3 | 3 | MATCH | |
+| p07 | the-bound-flips-the-entry-leg-when-the-basis-is-known | 1 | 2 | MORE | `test_the_timeout_line_tells_the_operator_not_to_sell_and_names_the_leg` |
+| p08 | an-orphan-is-never-handed-to-the-root | 2 | 2 | MATCH | |
+| p09 | a-partial-fill-is-taken-for-an-orphan | 1 (floor) | 2 | MORE | `test_a_resolved_unpriced_partial_makes_no_fetch_and_releases`, the pre-existing partial test the declared abstention anticipated |
+| p10 | the-pending-writer-forgets-the-orphan-sales | 2 | 2 | MATCH | |
+| p11 | the-ledger-writer-forgets-the-orphan-sales | 1 | 1 | MATCH | |
+| p12 | a-record-of-the-same-position-does-not-account-for-its-sale | 1 | 1 | MATCH | |
+| p13 | the-side-test-is-dropped | 1 | 1 | MATCH | |
+| p14 | a-failed-listing-does-not-refuse-the-boot | 2 | 2 | MATCH | |
+| p15 | the-window-is-two-days | 1 | 1 | MATCH | |
+| p16 | a-found-orphan-is-not-written-at-once | 1 | 1 | MATCH | |
+
+**14 MATCH, 2 MORE, 0 FEWER, so nothing halted. 32 kills observed against 30 predicted, every one an assertion kill and no crash.** **Section 102 part 4 says *"Total predicted: 29 kills"*, and its own table sums to 30** (1+8+3+1+1+3+1+2+1+2+1+1+1+2+1+1): an addition error in a document this section cannot edit, annotated here and not amended. **The two extra kills are reach errors, both in the cheap direction (`M5o-141`).** p07's was missed because the prediction reasoned from the entry leg's STATE, when the timeout-line test reads the line's `resolution`, which names the owed legs by whether the basis was known; a mutation that makes the entry always owed changes the text.
+
+**The C9 survey, predicted in `b8c04b5`'s message before it ran.** A second disposable worktree of `b8c04b5`, baseline 288 passed over `test_executor.py` and `test_reconciliation_driver.py`, imports proved inside, restores SHA-equal, worktree gone, primary tree clean.
+
+| # | Label | Predicted | Observed | Verdict | Beyond prediction |
+|---|---|---|---|---|---|
+| q01 | the-recorded-booking-carries-a-wrong-order-id | 2 (at least) | 3 | MORE | `test_a_pre_sale_read_that_fails_never_blocks_the_exit_and_the_sale_is_recorded`, a P163 test that asserts the recorded id |
+| q02 | the-sale-leg-is-never-read | 9 | 9 | MATCH | |
+
+### 3. Section 101 part 1, the path table, as it stands
+
+| Row | Path | Now |
+|---|---|---|
+| 1 | the five-bar `settlement_timeout` drop | RECORDED as an unmeasured pending booking (`close_booking_pending`); pinned by the bar-six tests, G1 whole, and p07/q01 |
+| 2 | fact A, no position beside a filled close record | ORPHAN SALE, outcome `filled_and_orphaned`; pinned by G7 and p08 |
+| 3 | fact P at Site B | **UNCHANGED, a drop**; pinned by two tests, p09 |
+| 4, 5 | the booking guard refused / a cost-basis-less fill with no position | ORPHAN SALE by `_hold_orphan_sale`, **UNREACHABLE under the ladder and tested by nothing** (`M5o-142`) |
+| 6, 7, 8, 9, 10 | Site A partial; `exit_unbookable`; holds; `Gone`; booked deletions | unchanged, as section 101 said |
+
+### 4. Findings recorded by this section
+
+- `M5o-140`: the C8 survey scored 14 MATCH, 2 MORE, 0 FEWER over 16 mutations, 32 kills observed against 30 predicted, all assertion kills; the C9 survey 1 MATCH and 1 MORE, 12 kills against 11 predicted. Section 102 states 29 for the first total; its table sums to 30. MEASURED.
+- `M5o-141`: two reach errors, both extra kills: p07's (the timeout-line test reads a text that depends on whether the basis was known) and q01's (a P163 test asserts the recorded order id). Both predicted from the mutated state rather than from what the tests read. MEASURED.
+- `M5o-142`: the two defensive orphan branches in `_resolve_close` (a `NO_COST_BASIS` verdict with no position, and a refused guard with no position) are unreachable under the ladder, route to `_hold_orphan_sale`, and are exercised by no test and no mutation. UNMEASURED.
+- `M5o-143`: G2's order differs from section 101's prediction: the driver reads the sale leg first and the entry second inside one pass, so pass 1 attempts both. The outcome (booked once, after both) is as predicted. MEASURED.
