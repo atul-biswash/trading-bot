@@ -920,6 +920,16 @@ class OrderExecutor:
         #: on during other symbols' candles.
         self._settlement_deferrals: dict[str, int] = {}
 
+    def pending_records(self) -> tuple[Pending, ...]:
+        """The records this executor holds right now, as a tuple copy. R-OG-2 (b).
+
+        Read-only, so the composition root's watermark can write the same set every other
+        persistence call writes (``persist_pending`` is handed ``tuple(self._pending.values())``
+        at each mutation) without reaching into a private dict. A copy: a later mutation of
+        the executor does not alter what was returned.
+        """
+        return tuple(self._pending.values())
+
     # -- Option 4 resolution, on the candle subscription --------------------
     async def __call__(self, candle: Candle) -> None:
         """Resolve any ambiguous placement, at the START of the bar.

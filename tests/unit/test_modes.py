@@ -121,6 +121,7 @@ from trading_bot.execution.reconciliation_driver import (
 from trading_bot.execution.restoration import Restore
 from trading_bot.persistence import store
 from trading_bot.risk.manager import PairContext, RiskAssessment, RiskManager
+from trading_bot.utils.helpers import utc_now
 from trading_bot.utils.instance_lock import acquire as acquire_instance_lock
 from trading_bot.utils.logger import surplus_fields
 
@@ -6791,3 +6792,217 @@ class TestTwoRestartsBeforeABookingLands:
                     assert system.portfolio.ledger is not None
                     assert system.portfolio.ledger.trades_count == count + 1
                     assert system.portfolio.ledger.realised_pnl == D("37.61000000")
+
+
+# --------------------------------------------------------------------------
+# M5o H2c (R-OG-2 b): the scan watermark is written at least hourly
+# --------------------------------------------------------------------------
+_T0 = datetime(2026, 11, 1, 0, 0, tzinfo=timezone.utc)
+
+
+class _FakeTime:
+    """A clock and a sleep that moves it, so a loop that waits an hour runs in a moment."""
+
+    def __init__(self, start: datetime, *, stop_at: datetime | None = None) -> None:
+        self.now = start
+        self.sleeps: list[float] = []
+        self._stop_at = stop_at
+
+    def clock(self) -> datetime:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += timedelta(seconds=seconds)
+        if self._stop_at is not None and self.now >= self._stop_at:
+            raise asyncio.CancelledError
+
+
+class TestTheScanWatermark:
+    """F1: a quiet run writes the file hourly, so the next boot scans an hour and not the run."""
+
+    async def test_f1_a_three_day_quiet_run_saves_every_hour(self) -> None:
+        """72 simulated hours, no trade: a save per hour and no gap longer than an hour.
+
+        MUTATION: sleep twice the interval; save only after a trade (no save at all here);
+        let `last` move on a failure (see the retry test).
+        """
+        from trading_bot.engine.modes import _watermark_loop
+
+        time = _FakeTime(_T0, stop_at=_T0 + timedelta(hours=72))
+        saves: list[datetime] = []
+
+        with pytest.raises(asyncio.CancelledError):
+            await _watermark_loop(
+                lambda: saves.append(time.now),
+                clock=time.clock,
+                sleep=time.sleep,
+                interval_s=3600.0,
+                last=_T0,
+            )
+
+        assert 71 <= len(saves) <= 73
+        assert all(b - a <= timedelta(hours=1) for a, b in itertools.pairwise([_T0, *saves]))
+
+    @pytest.mark.parametrize(
+        "last_offset", [None, timedelta(hours=-5)], ids=["no_save_time", "old"]
+    )
+    async def test_a_file_already_an_interval_old_is_saved_before_any_wait(
+        self, last_offset: timedelta | None
+    ) -> None:
+        """After a long gap (or with no `saved_at`) the FIRST turn saves at once.
+
+        That is what advances the watermark after downtime. MUTATION: sleep an interval
+        before the first save.
+        """
+        from trading_bot.engine.modes import _watermark_loop
+
+        time = _FakeTime(_T0, stop_at=_T0 + timedelta(hours=2))
+        order: list[str] = []
+
+        async def sleep(seconds: float) -> None:
+            order.append("sleep")
+            await time.sleep(seconds)
+
+        with pytest.raises(asyncio.CancelledError):
+            await _watermark_loop(
+                lambda: order.append("save"),
+                clock=time.clock,
+                sleep=sleep,
+                interval_s=3600.0,
+                last=None if last_offset is None else _T0 + last_offset,
+            )
+
+        assert order[:2] == ["save", "sleep"]
+
+    async def test_a_failed_save_is_retried_after_a_minute_and_never_ends_the_loop(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A save that raises is a WARNING and a retry in 60 s; `last` does not move.
+
+        Sleeps: the full interval, then the retry wait, then the full interval again (the
+        successful save moved `last`). MUTATION: let the exception escape (the watermark
+        task dies silently); move `last` on the failure (the retry is skipped and the file
+        looks newer than it is).
+        """
+        from trading_bot.engine.modes import _watermark_loop
+
+        time = _FakeTime(_T0, stop_at=_T0 + timedelta(hours=3))
+        attempts: list[int] = []
+
+        def save() -> None:
+            attempts.append(len(attempts))
+            if len(attempts) == 1:
+                raise OSError("disk full")
+
+        with (
+            caplog.at_level(logging.WARNING, logger=_MODES_LOGGER),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _watermark_loop(
+                save, clock=time.clock, sleep=time.sleep, interval_s=3600.0, last=_T0
+            )
+
+        assert time.sleeps[:3] == [3600.0, 60.0, 3600.0]
+        assert len(attempts) >= 2
+        failed = [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "watermark_save_failed"
+        ]
+        assert len(failed) == 1
+        assert vars(failed[0]).get("error_type") == "OSError"
+
+    async def test_f1_the_restart_after_a_quiet_run_scans_one_window_per_pair_and_without_the_writer_four(
+        self, tmp_path: Path
+    ) -> None:
+        """The file as the writer leaves it, against the file as P164 left it, through the real store.
+
+        Frozen time, the real `store.save` as the loop's save, two pairs. After 72 quiet
+        hours the file is within an hour of the end and the scan is ONE window per pair (two
+        calls, weight 40 DOCUMENTED); a file written once and left for 72 hours and five
+        minutes is FOUR windows per pair (eight calls, weight 160). The watermark is what
+        shortens it. MUTATION: write nothing in the loop (four windows both times).
+        """
+        from freezegun import freeze_time
+
+        from trading_bot.engine.modes import _scan_orphan_sales, _watermark_loop
+
+        pairs = (SYMBOL, _OTHER)
+        with freeze_time(_T0, tick=False) as frozen:
+            store.save(store.PersistedState())
+            first = store.load()
+            assert first is not None and first.saved_at is not None
+            lazy = first  # the file as a run that never wrote again leaves it
+
+            class _Sleeper:
+                async def sleep(self, seconds: float) -> None:
+                    frozen.tick(timedelta(seconds=seconds))
+                    if utc_now() >= _T0 + timedelta(hours=72):
+                        raise asyncio.CancelledError
+
+            with pytest.raises(asyncio.CancelledError):
+                await _watermark_loop(
+                    lambda: store.save(store.PersistedState()),
+                    clock=utc_now,
+                    sleep=_Sleeper().sleep,
+                    interval_s=3600.0,
+                    last=first.saved_at,
+                )
+            written = store.load()
+            assert written is not None and written.saved_at is not None
+            assert utc_now() - written.saved_at <= timedelta(hours=1)
+
+            frozen.tick(timedelta(minutes=5))
+            now = utc_now()
+            kept = FakeRootClient()
+            await _scan_orphan_sales(kept, restored=written, symbols=pairs, now=now, deadline_s=3.0)
+            lazy_client = FakeRootClient()
+            await _scan_orphan_sales(
+                lazy_client, restored=lazy, symbols=pairs, now=now, deadline_s=3.0
+            )
+
+        assert len(kept.all_orders_calls) == 2
+        assert sorted({call[0] for call in kept.all_orders_calls}) == sorted(pairs)
+        assert len(lazy_client.all_orders_calls) == 8
+        for symbol in pairs:
+            windows = [c for c in lazy_client.all_orders_calls if c[0] == symbol]
+            assert len(windows) == 4
+            assert all(end - start <= timedelta(hours=24) for _s, start, end, _l in windows)
+
+    async def test_the_root_runs_the_writer_and_cancels_it_at_teardown(
+        self, tmp_path: Path
+    ) -> None:
+        """`live_system` starts one watermark task and its saves keep what a trade would keep.
+
+        A held orphan sale in the file survives `save_state`, `saved_at` moves, and the task is
+        cancelled when the root exits. MUTATION: never create the task; never cancel it (a
+        sleeping task outlives the root); `save_state` written from a thinner state than
+        `_persist_pending`'s.
+        """
+        settings = write_settings(tmp_path)
+        held = store.OrphanSaleRecord(
+            symbol=SYMBOL,
+            order_id="9100",
+            client_order_id=_OUR_CLOSE,
+            quantity=_QTY,
+            quote_total=None,
+            order_time=_LIST_BAR,
+            recorded_at=_LIST_BAR,
+        )
+        store.save(store.PersistedState(orphan_sales=(held,)))
+        stamped = store.load()
+        assert stamped is not None and stamped.saved_at is not None
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            task = system.watermark
+            assert task is not None and not task.done()
+            assert task.get_name() == "scan-watermark"
+            assert system.save_state is not None
+            system.save_state()
+            after = store.load()
+            assert after is not None and after.saved_at is not None
+            assert after.saved_at >= stamped.saved_at
+            assert after.orphan_sales == (held,)
+
+        assert task.cancelled()

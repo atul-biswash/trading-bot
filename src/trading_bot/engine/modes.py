@@ -137,9 +137,10 @@ so passing the member itself makes the two sinks disagree about the same field.
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import logging
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from typing import TYPE_CHECKING, Final, assert_never
@@ -226,7 +227,15 @@ from trading_bot.utils.instance_lock import acquire as acquire_instance_lock
 from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+    from collections.abc import (
+        AsyncIterator,
+        Awaitable,
+        Callable,
+        Collection,
+        Iterable,
+        Mapping,
+        Sequence,
+    )
     from datetime import date, datetime
 
     from trading_bot.config.settings import Settings
@@ -299,6 +308,14 @@ _ORPHAN_SCAN_LIMIT: Final = 1000
 #: run reaches, and a venue that never returns a short page must not loop the boot for ever.
 #: A bound chosen from reasoning, not measured (`M5o-151`).
 _ORPHAN_SCAN_MAX_PAGES: Final = 50
+#: R-OG-2 (b): how often the scan watermark is written when nothing else has written it.
+#: *"persisted at least hourly, quiet runs included"*, so a restart after a run with no trade
+#: scans about an hour and not the whole run.
+_WATERMARK_INTERVAL_S: Final = 3600.0
+#: How long the watermark waits to retry after a failed save, before its next attempt.
+_WATERMARK_RETRY_S: Final = 60.0
+#: A save of the watermark failed. WARNING; retried after `_WATERMARK_RETRY_S`.
+_EVENT_WATERMARK_FAILED = "watermark_save_failed"
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -350,6 +367,11 @@ class LiveSystem:
     intent_logger: IntentLogger
     reconciler: ReconciliationDriver
     executor: OrderExecutor
+    #: R-OG-2 (b): the hourly watermark writer, a task cancelled when the root tears down, and
+    #: the save it makes (the same call as every other persistence site, callable on demand).
+    #: Defaults, so a caller that builds the dataclass by hand is unchanged.
+    watermark: asyncio.Task[None] | None = None
+    save_state: Callable[[], None] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -1281,6 +1303,54 @@ async def _read_order_lists(client: ExchangeClient) -> list[OrderList] | Trading
         return await client.get_all_order_lists()
     except TradingBotError as exc:
         return exc
+
+
+async def _watermark_loop(
+    save: Callable[[], None],
+    *,
+    clock: Callable[[], datetime],
+    sleep: Callable[[float], Awaitable[None]],
+    interval_s: float,
+    last: datetime | None,
+) -> None:
+    """Write the state at least every ``interval_s``, for ever, until cancelled. R-OG-2 (b).
+
+    **THE WATERMARK IS ``PersistedState.saved_at``**, which ``store.save`` stamps on every
+    write; the boot scan lists orders created since it. Every real save moves it, so a run that
+    trades keeps it fresh. A QUIET run writes nothing, so without this a three-day run with no
+    trade leaves the file three days old and the next boot scans three days (``M5o-144``).
+    This is the writer: ``save`` is the same call every other persistence site makes (the
+    pending set read from the executor, the ledger, history, positions and orphan sales read
+    LIVE), so the watermark never writes a thinner file than a trade would.
+
+    ``last`` is the file's ``saved_at`` at boot, or ``None`` when it has none: if the file is
+    already an interval old the first save is immediate, which is what advances the watermark
+    after a long gap. **A failed save never ends the loop:** it is a WARNING and is retried
+    after :data:`_WATERMARK_RETRY_S`, and ``last`` does not move, so no failure can make the
+    watermark LOOK newer than it is. ``sleep`` and ``clock`` are injected so a test runs three
+    days in a moment. A timer and not a candle subscriber, because the candle handlers' order
+    is pinned (reconciler, executor, engine) and a dead feed must not be able to stop the
+    watermark from being written.
+    """
+    while True:
+        wait = 0.0 if last is None else interval_s - (clock() - last).total_seconds()
+        if wait > 0:
+            await sleep(wait)
+        try:
+            save()
+        except Exception as exc:  # the loop must outlive one failed write
+            _log.warning(
+                "The scan watermark could not be saved; retrying",
+                extra={
+                    "event": _EVENT_WATERMARK_FAILED,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "retry_s": _WATERMARK_RETRY_S,
+                },
+            )
+            await sleep(_WATERMARK_RETRY_S)
+            continue
+        last = clock()
 
 
 def _scan_windows(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
@@ -2838,6 +2908,10 @@ async def live_system(
             watchdog = FeedWatchdog()
             provider.observe_chain(watchdog.on_chain)
             engine = await TradingEngine.create(settings, provider=provider, watchdog=watchdog)
+            # Bound before the `try` whose `finally` cancels it, so a boot that fails before the
+            # task exists cannot raise an unbound name over the real error (the nested-teardown
+            # rule, stated in this module's docstring).
+            watermark: asyncio.Task[None] | None = None
             try:
                 risk = RiskManager(
                     config=settings.config.risk,
@@ -3220,6 +3294,23 @@ async def live_system(
                     portfolio.free_quote,
                     portfolio.quote_asset,
                 )
+
+                def _save_state() -> None:
+                    """The watermark's write: the pending set the executor holds, and the rest live."""
+                    _persist_pending(executor.pending_records())
+
+                # R-OG-2 (b): the hourly watermark. It starts from the file's own `saved_at`, so a
+                # file already an hour old is saved on the first turn of the loop.
+                watermark = asyncio.create_task(
+                    _watermark_loop(
+                        _save_state,
+                        clock=utc_now,
+                        sleep=asyncio.sleep,
+                        interval_s=_WATERMARK_INTERVAL_S,
+                        last=None if restored is None else restored.saved_at,
+                    ),
+                    name="scan-watermark",
+                )
                 yield LiveSystem(
                     settings=settings,
                     client=resolved_client,
@@ -3231,8 +3322,14 @@ async def live_system(
                     intent_logger=intent_logger,
                     reconciler=reconciler,
                     executor=executor,
+                    watermark=watermark,
+                    save_state=_save_state,
                 )
             finally:
+                if watermark is not None:
+                    watermark.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await watermark
                 await engine.stop()
         finally:
             # Covers the narrow window in which the provider exists but the

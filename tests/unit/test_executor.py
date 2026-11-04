@@ -6390,6 +6390,26 @@ class TestTheEntrySettlement:
         assert position.entry_settlement_attempts == 3
 
 
+def test_pending_records_is_a_read_only_tuple_copy_of_what_the_executor_holds() -> None:
+    """R-OG-2 (b): the watermark writes the executor's pending set through this accessor.
+
+    A tuple, in insertion order, and a COPY: a record added afterwards is not in what was
+    returned. MUTATION: return the live dict's view or the dict (a later mutation changes what
+    was handed out); return an empty tuple (the watermark would erase the pending set from
+    the file); return only placements.
+    """
+    executor, _, _ = build()
+    assert executor.pending_records() == ()
+
+    executor._pending[SYMBOL] = _close()
+    held = executor.pending_records()
+    executor._pending["ETHUSDT"] = _close("ETHUSDT")
+
+    assert isinstance(held, tuple)
+    assert [record.symbol for record in held] == [SYMBOL]
+    assert [record.symbol for record in executor.pending_records()] == [SYMBOL, "ETHUSDT"]
+
+
 class TestNoSaleEndsUnbooked:
     """M5o H2b (R-OG-1): every sale that filled ends as a booking, a pending booking or an orphan.
 
