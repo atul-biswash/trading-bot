@@ -285,6 +285,48 @@ class TestTheLastExitCarriesTheParts:
         )
 
 
+_LATCH_MARKS = {SYMBOL: D("78000")}
+
+
+class TestTheEntryLatchHoldsWhileTheRemainderIsUnsoldAndClearsAfter:
+    """R-OH step (d): `committed_risk_unknown` holds for a part-exited position, then clears.
+
+    The risk manager refuses every entry while committed risk has an uncomputable position, and a
+    position is uncomputable while its protection is untrusted. Booking a part writes `UNKNOWN`
+    (the legs are terminal and nothing rests for the remainder); the latch therefore holds until
+    the position leaves the portfolio, by the final sale or by the dust close. MUTATION: leave
+    `protection` alone in `record_partial_exit` (the latch would not hold: a trusted position with
+    a stop that no longer rests); fail to delete on the close (the latch would never clear).
+    """
+
+    def _trusted(self) -> Portfolio:
+        position = _position()
+        position.protection = ProtectionState.ACTIVE
+        position.stop_loss = D("78596.12")  # a resting stop, so committed risk is computable
+        return Portfolio(free_quote=D("1000"), positions={SYMBOL: position})
+
+    def test_the_latch_is_off_before_a_part_holds_after_it_and_clears_on_the_final_sale(
+        self,
+    ) -> None:
+        portfolio = self._trusted()
+        assert portfolio.committed_risk(_LATCH_MARKS)[1] == 0
+
+        _book_part(portfolio)
+        assert portfolio.committed_risk(_LATCH_MARKS)[1] == 1  # the latch: entries refused
+
+        portfolio.close_position(SYMBOL, exit_quote_total=REST_TOTAL, now=NOW, fee=REST_FEE)
+        assert portfolio.committed_risk(_LATCH_MARKS)[1] == 0  # cleared
+
+    def test_the_latch_clears_on_the_dust_close_too(self) -> None:
+        portfolio = self._trusted()
+        _book_part(portfolio, quantity=D("0.02325000"))
+        assert portfolio.committed_risk(_LATCH_MARKS)[1] == 1
+
+        portfolio.close_dust(SYMBOL, now=NOW)
+
+        assert portfolio.committed_risk(_LATCH_MARKS)[1] == 0
+
+
 class TestDust:
     def _after_a_part(self, **kwargs: object) -> Portfolio:
         position = _position(**kwargs)  # type: ignore[arg-type]
