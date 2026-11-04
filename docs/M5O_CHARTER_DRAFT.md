@@ -4,6 +4,8 @@
 
 **P159 STATUS (kept as written): DRAFT, until the project owner ratifies it.** Written at P159 on `main`, after the ledger commit `b534cb8` (HEAD at the survey: `0f78bb1`, the `milestone/M5n` tag commit). **Nothing in it is a ruling except the text quoted in section 1.** The items, their order, the tiers and the HALT conditions are the executing session's proposals, REASONED from the survey; section 7 lists the questions that are the owner's and decides none of them. The survey this rests on is `docs/RUN_LEDGER.md` section 84 (findings `M5o-001` to `M5o-019`); every `file:line` there is at `0f78bb1`.
 
+**Amended at P165 on `main` (HEAD `6f43388`).** Section 15 records R-OG-2 (the scan watermark, order paging, accounting by sale order id, an abstract `get_all_orders`), the new order of H5, and the sed rule, verbatim, with the executing session's readings marked as the owner's to overrule. Section 5's order sentence carries an annotation.
+
 **Amended at P164 on `main` (HEAD `17a8ef2`).** Section 14 records R-OG-1 (every branch that ends a sale unbooked ends in a persisted record) and the M5o-097 condition, verbatim, with the executing session's readings marked as the owner's to overrule.
 
 **Amended at P163 on `main` (HEAD `3db3508`).** Section 13 records R-OF-1 (reading B of R-OF), R-DZ kept, R-OG (an exit is never blocked by missing bookkeeping, and a sale is never dropped from the books) and H7 (proposed, not authorised), verbatim, with the executing session's readings marked as the owner's to overrule. Section 12's reading 1 (reading A, `M5o-067`) is superseded by R-OF-1 and is left standing as written.
@@ -129,6 +131,8 @@ The survey supports a partial order and not a total one:
 **Proposed linear order: H1, H2, H3, H4, H5, H6.** It follows the dependencies and then the owner's own listing order of the blockers. **The one reordering the survey supports:** H6 may move to second place. H3's closing evidence is gated by U9, H4 by the rate source and OR-5, and H5 by OR-1 and the authorisations, while H6 is gated by none of them; if rulings are pending, H6 is the item that can proceed. A reordering is the owner's.
 
 > **ANNOTATED AT P160: THE OWNER ORDERED THE ITEMS, AND THE LINEAR ORDER ABOVE IS SUPERSEDED.** The order is **H1, H6, H2, H3, H4, H5** (section 10, verbatim). It is the reordering this section said the survey supported, with H5 last. **What survives:** the dependency edges, unchanged (H2 and H3 after H1, H4 after H3, H3 and H5 coordinating their schema changes, H1 and H6 not built at the same time); what changes is only the sequence the owner has chosen among independent items.
+>
+> **ANNOTATED AT P165: THE OWNER MOVED H5 AHEAD OF H3 AND H4, AND THE P160 ORDER IS SUPERSEDED IN THAT ONE PLACE.** Section 15, verbatim: *"Order H5 precedes H3 and H4: Site B's partial close drops the record while base remains, unprotected (M5o-116)."* The order is now **H1, H6, H2, H5, H3, H4**. **What survives:** the dependency edges (H3 and H5 still coordinate their schema changes, OR-8) and every other item's position. H5's own gates stand: OR-1 and the authorisations in section 10 and H5's HALT.
 
 ## 6. Standing HALT conditions, every item
 
@@ -290,3 +294,22 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 > `scripts/release_position.py` releases an orphan sale by symbol. **What survives:** reading 4's question is answered by the
 > schema-5 `saved_at`, which the owner may overrule for a fixed look-back, and a quiet run does not advance `saved_at`, so the
 > next boot scans the whole gap.
+
+## 15. Rulings recorded at P165, verbatim
+
+**R-OG-2, the order of H5, and the sed rule, as the P165 prompt states them.** Quoted exactly; nothing is reworded. **The readings after the block are the executing session's, REASONED, and each is the owner's to overrule.**
+
+> R-OG-2  (a) The entry order id is derived, not stored, from the position's own ids (Q-C section 6); the derivation is deterministic and pinned by a test. (b) A scan watermark is persisted at least hourly, quiet runs included; the boot scan runs from it in windows of at most 24 hours (allOrders' limit). (c) The scan pages by orderId; it refuses the boot only if paging fails. (d) Orphan accounting is by sale order id: every filled SELL of ours maps to exactly one record. (e) get_all_orders is abstract; an adapter that cannot serve it implements an explicit refusal.
+> Order  H5 precedes H3 and H4: Site B's partial close drops the record while base remains, unprotected (M5o-116).
+> sed  From P165, editing any file with sed is a HALT condition, as a heredoc is.
+
+**Readings, REASONED, the owner's to overrule.**
+
+1. **(a) is a statement of what H1 built, plus a pin.** `_retry_one_entry` already derives the entry's working-leg client id with `client_order_id(symbol, entry_bar_time, OrderListLeg.WORKING, generation)` from the position's own `entry_bar_time` and `order_list_id`, and nothing stores it (P164 C3 kept it that way on purpose). What (a) adds is a test that fixes the derivation to literal strings, so a change of the scheme fails a test instead of silently addressing another order.
+2. **(b)'s watermark is read as `PersistedState.saved_at`, with no schema change.** `store.save` already stamps it on every write, so the ruling's new content is the WRITER: a save at least once an hour when nothing else has saved. It is read as a candle subscriber in the composition root, not a timer task, so a dead feed advances nothing; that is conservative (the next boot scans a longer gap). A timer task is the alternative, and the owner may prefer it.
+3. **A tool that saves also moves the watermark.** `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` call `store.save`, which stamps `saved_at`, so a tool run between a stop and a restart advances the watermark past the downtime with no scan. The bot is down in that window, so no sale of its own is made in it; the window before the stop is covered by the hourly watermark. Recorded, not changed.
+4. **(c)'s paging uses `orderId` ALONE after the first page.** The first page is the windowed query; a full page continues with `orderId` set to the last id plus one and no `startTime` or `endTime`, because the combination of the two is not documented as supported and cannot be measured here (no venue call). The documented form is *"If orderId is set, it will get orders >= that orderId"* (the account-endpoints page, read at P164). Paging stops at a short page or at the first order created after the window's end. A page that does not advance, ids that do not ascend, a page cap, or a failed call is a paging failure and refuses the boot.
+5. **(d) is read as one record per filled SELL of ours, by order id where a record carries one and by the derived client id otherwise, with each derived id absorbing ONE sale.** A held orphan and a pending booking carry the sale's order id and claim it. A position or pending record carries no sale id, so it holds slots for the ids it derives (the close sell, the two protective legs), each absorbing the lowest-numbered filled sale that carries it. The second is an orphan. Which of two sales sharing a derived id is the record's own cannot be read from the listing, so the lowest id is taken as the record's; the operator gets both.
+6. **(e) makes the method abstract in `ExchangeClient`.** `ReplayClient` gets an explicit refusal in its existing `_unsupported` pattern (it was last edited at P162, `b901254`, and is not one of the frozen S4 or M5n files); the two test doubles that subclass the port get one too.
+7. **The order sentence is a record, not a task.** H5 is not started by this prompt.
+8. **The sed rule binds this prompt's own tooling.** Edits are made with the editor tools; a shell is used for commands only.
