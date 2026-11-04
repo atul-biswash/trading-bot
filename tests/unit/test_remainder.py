@@ -55,8 +55,12 @@ def test_a_remainder_is_sold_for_the_quantity_rounded_down_to_the_step() -> None
 @pytest.mark.parametrize(
     ("quantity", "info", "needle"),
     [
-        (D("0.000009"), _info(), "lot step"),
-        (D("0.0005"), _info(step="0.001", min_qty="0.001"), "lot step"),
+        # **THE NEEDLE IS "nothing of it can be sold", NOT "lot step"** (`M5o-194`): the
+        # minimum-quantity branch's own reason says "on the lot step" too, so "lot step" could not
+        # tell the two branches apart, and the survey's e1 (no rounding) was not killed by these
+        # two rows until the needle named the step branch's own words.
+        (D("0.000009"), _info(), "nothing of it can be sold"),
+        (D("0.0005"), _info(step="0.001", min_qty="0.001"), "nothing of it can be sold"),
         (D("0.00020"), _info(min_qty="0.0005"), "minimum quantity"),
         (D("0.00006"), _info(min_notional="5"), "minimum notional"),
     ],
