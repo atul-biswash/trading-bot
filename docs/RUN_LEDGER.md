@@ -9528,3 +9528,82 @@ The register is run before each code commit and the result is recorded in that c
 - `M5o-146`: after its first page the scan sends `orderId` alone, because the combination of `orderId` with `startTime` and `endTime` is not documented as supported and cannot be measured here; the port refuses the combination. DOCUMENTED, UNMEASURED.
 - `M5o-147`: a record that holds a slot absorbs the lowest-numbered filled SELL carrying its derived id, and the second is an orphan; the listing cannot say which of two is the record's own, so the choice is by order id and the operator is given both. REASONED.
 - `M5o-148`: the hourly watermark shortens a quiet run's scan to one window per pair (weight 40 for two pairs) and cannot shorten downtime, which is 4 windows per pair (weight 160) after three days. REASONED.
+
+## 105. M5o P165 H2c: the code as built against section 104, the arming audit, and the survey's predicted kills, committed before the survey runs (P165 C7, R-T, R-DQ)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. HEAD is `f734f21`, the commit after the last code. **Nothing is mutated or run in the survey until this section is committed.** No venue call was made in P165: every client in every test is a fake, and the weights below are DOCUMENTED figures multiplied by call counts a fake recorded.
+
+### 1. What was built, against section 104's predictions
+
+| Commit | Subject | Gate (credentials blanked) | Numstat |
+|---|---|---|---|
+| `710bae9` C1 | charter section 15: R-OG-2, the order of H5, the sed rule, verbatim | docs only | 23 |
+| `5d92a07` C2 | ledger section 104: the predictions | docs only | 67 |
+| `fd8e738` C3 | `get_all_orders` abstract, window or continuation, every adapter serves or refuses | 5767 passed, 4 skipped | 294 |
+| `b98b82d` C4 | the scan pages by order id; accounting by sale order id with slots | 5774 passed, 4 skipped | 402 |
+| `9a83c8d` C5 | the scan watermark written at least hourly | 5781 passed, 4 skipped | 346 |
+| `f734f21` C6 | the derivation pin and the P163 unpack | 5783 passed, 4 skipped | 68 |
+
+**Section 104 predicted about 22 new tests (range 16 to 28) and a gate of about 5780 (range 5774 to 5786). Observed: 25 net new tests (9 + 7 + 7 + 2) and 5783**, both inside the range. `ruff format` stayed at 275 files and `mypy` at 136: no new file in `src`, `tests` or `scripts`. **Existing tests changed, predicted 2 assertions and 3 helpers:** the two assertions were the P164 abstractness test and the P164 full-page test, both replaced with their old assertions quoted in the commit that replaced them; the helpers were `FakeRootClient`, `FakeExchangeClient` and `ReadOnlyClient`; `test_a_sale_a_record_accounts_for_is_not_an_orphan` was predicted unchanged and is unchanged, though it failed once against the first draft of the CODE (`M5o-152`). A ninth change was not predicted: the P163 unpack, on the owner's instruction. No file under `backtesting/` other than `replay.py` changed, and none of the frozen S4 or M5n files: `git diff --name-only 6f43388..HEAD` lists 13 files, none of them `scripts/`.
+
+**One divergence from section 104's design, and it is the owner's to rule on.** Section 104 part 1 item 4 designed the watermark as `_WatermarkWriter`, a CANDLE SUBSCRIBER. C5 built a TIMER TASK (`_watermark_loop`) instead, because `test_candle_subscribers_run_reconcile_then_resolve_then_decide` pins the handler order and no ruling overturns it, and because a timer is what "at least hourly" says (`M5o-154`). The charter's reading 2 had called the subscriber a choice and named the timer as the alternative.
+
+### 2. The fixtures, scored
+
+| # | Predicted | Held by | Result |
+|---|---|---|---|
+| F1 | a quiet three-day run saves once per hour, no gap over an hour; the file ends within an hour of the end; the restart scans ONE window and one call per pair | `test_f1_a_three_day_quiet_run_saves_every_hour` (71 to 73 saves, no gap over an hour) and `test_f1_the_restart_after_a_quiet_run_scans_one_window_per_pair_and_without_the_writer_four` (through the real store under frozen time) | MET. The save count is asserted as a range, not 72 |
+| F1b | the same file left alone for 72 h 5 min: four windows per pair | the same test, eight calls for two pairs, no window over 24 hours | MET |
+| F2 | a 1,000 page then 5: no refusal, the second call carries the last id plus one and no times, two calls, an orphan on page two found | `test_f2_a_full_page_is_continued_by_order_id_and_does_not_refuse` | MET, and the last order (created after the window's end) is not read, which §104 did not predict |
+| F3a, F3b, F3c | a failed second page, a page that does not advance, descending ids, a non-numeric id, the cap: each refuses naming the pair and window; the file is byte-identical after the first | `test_f3a_...`, `test_f3b_...` (three cases), `test_f3c_...` (the cap lowered to 2) | MET. F3b gained the non-numeric case |
+| F4 | a recorded position's booking `7001` and a second sale `7002`: `7002` flagged by its order id; a position with no sale absorbs the lower of two and flags the higher | `test_f4_...` and `test_f4b_...` (which also covers the stop slot) | MET |
+| F5 | `ReplayClient` refuses by name; a subclass lacking the method raises `TypeError`; a census finds the method defined on each adapter | `test_the_replay_client_refuses_get_all_orders_by_name`, `test_a_client_missing_only_get_all_orders_cannot_be_instantiated_and_the_error_names_it`, `test_every_concrete_adapter_defines_get_all_orders_itself` | MET |
+| F6 | the derivation pinned by literals; the entry read addresses the derived id with the generation parsed from `order_list_id` | `test_the_entry_order_id_is_derived_from_the_symbol_the_bar_and_the_generation_and_pinned` and `test_the_entry_read_addresses_the_derived_id_with_the_generation_the_list_id_carries` | MET |
+| F7 | the P163 unpack asserts the length and indexes | `test_f7_the_restored_sale_survives_the_boot_save_exactly` | MET |
+
+**The boot's calls for a three-day gap, from the fake's record** (DOCUMENTED weight 20 per call; two pairs): a quiet RUN then a restart, **2 calls, weight 40**; the file left alone for 72 h 5 min, **8 calls, weight 160**. A three-day STOP is the second case by construction (the watermark is the stop time) and is not a separate test: it cannot be shorter. As §104 said, the writer shortens a quiet run and does not shorten downtime (`M5o-148`).
+
+### 3. The arming audit, per commit
+
+`scripts/check_arming_conditions.py` was run over `CLAUDE.md`, `docs/NEXT_MILESTONE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md` and the charter before each code commit, filtered for the sites that commit edits, and the result is in that commit's message. At this section the register exits 0, 1, 1, 0 on the four documents, **as it did at P164**, each with the one UNPARSED condition it had.
+
+| Commit | Sites edited | Conditions naming them | Outcome |
+|---|---|---|---|
+| C3 | `ExchangeClient`, `BinanceClient`, `ReplayClient`, three doubles | `NEXT_MILESTONE.md` lines 451 and 3420 (`ExchangeClient.get_klines`) | **NOT FIRED**: `get_klines` untouched, the start time added is on `get_all_orders` |
+| C4 | `_scan_orphan_sales`, `_list_window` and helpers in `engine/modes.py` | those naming `_persist_pending`, `_persist_ledger`, `PersistedState`, the snapshots and the event constants | **NOT FIRED**: the commit reads persisted state and writes none |
+| C5 | `live_system`, `LiveSystem`, `OrderExecutor.pending_records`, a new loop | the same, plus `_settle`, `_open_position`, `dispatch`'s except chain, the placement site | **NOT FIRED**: the new write CALLS `_persist_pending` and changes neither it nor what it writes |
+| C6 | `test_reconciliation_driver.py`, `test_modes.py` | line 3849, a single-element unpack of `_records` in the first of them | **REAFFIRMED, not fired in kind**: neither new test unpacks anything |
+
+**The rule's cheaper form was used this time**, where P164 recorded five firings late (`M5o-137`): no condition fired, and each commit says so.
+
+### 4. The survey, predicted before it runs
+
+**Procedure.** `scripts/worktree_survey.py` in a detached worktree of HEAD outside the repository, the spec `p165_spec.json` built by `make_p165_spec.py`, which asserts every anchor occurs EXACTLY ONCE in the formatted file at HEAD (all 14 do). `ruff format` ran over `src tests scripts` before every gate and changed no file after the last. The harness proves `trading_bot` and `tests` resolve inside the worktree, takes an unmutated baseline over the six test files the spec names, restores each file from an out-of-tree snapshot shown SHA-equal, and HALTS on any mutation that kills fewer than predicted; more is recorded. Nothing in the primary working tree is mutated.
+
+| # | Label | File | What the mutated code now does | Predicted kills |
+|---|---|---|---|---|
+| r01 | a-full-page-is-never-continued | `modes.py` | `_list_window` returns after the first page | **4**: F2, F3a, F3c, F3b's stale case |
+| r02 | the-cursor-is-the-last-id-and-not-the-next | `modes.py` | the continuation asks from the last id, so it returns that order again | **1**: F2 |
+| r03 | an-order-past-the-windows-end-is-read | `modes.py` | the stop at the window's end is off | **1**: F2 |
+| r04 | a-continuation-that-does-not-advance-is-trusted | `modes.py` | the advance check is off | **1**: F3b's stale case |
+| r05 | a-slot-absorbs-every-sale-of-its-id | `modes.py` | a slot is never consumed | **1**: F4b |
+| r06 | a-booking-does-not-use-its-positions-slot | `modes.py` | a booking claims its id and leaves the slot free | **1**: F4 |
+| r07 | a-held-orphan-does-not-claim-its-sale | `modes.py` | held orphans claim nothing | **2**: the accounted-for test and G3 |
+| r08 | the-watermark-loop-never-saves | `modes.py` | the loop's save is a no-op | **5**: the 72-hour loop, the two interval-old cases, the retry test, the frozen-store test |
+| r09 | a-failed-save-moves-the-watermark | `modes.py` | `last` advances on a failure | **1**: the retry test |
+| r10 | a-file-with-no-save-time-waits-an-interval-first | `modes.py` | `last=None` waits | **1**: the no-save-time case |
+| r11 | the-executor-hands-out-no-records | `executor.py` | `pending_records()` returns `()` | **1**: the accessor test |
+| r12 | a-combined-window-and-cursor-is-sent | `binance_client.py` | the combination check is off | **2**: the both and half-window-and-id cases |
+| r13 | a-call-with-no-bound-is-sent | `binance_client.py` | the neither check is off | **3**: the neither, no-end and no-start cases |
+| r14 | the-replay-client-answers-no-orders | `replay.py` | `ReplayClient.get_all_orders` returns `[]` | **1**: the refusal test |
+
+**Total predicted: 25 kills over 14 mutations.** The sum of the column is 4+1+1+1+1+1+2+5+1+1+1+2+3+1 = 25.
+
+**Abstentions, stated in advance** (each is also on the spec's `abstain` list): F3b's descending and non-numeric cases under r01 (their checks run before the return); F3a, F3b and F3c under r02 (the failing call or the scripted pages ignore the cursor); F4b under r06 and F4 under r05; the root-wiring test under r08 (it calls `save_state` directly and never the loop's own save); the loop and file tests under r09 and r10 (their saves succeed, their `last` is set).
+
+**Not surveyed, and said so.** (1) The root-wiring test's `save_state` closure writes the executor's pending set, but the set is empty in every test that runs it, so a writer that wrote nothing would pass it: the accessor test pins the accessor and nothing pins its use (`M5o-156`, UNMEASURED; r11 asserts as much). (2) The task's real one-hour sleep: no test runs it. (3) The cancellation in `live_system`'s `finally` has no clean one-anchor mutation, because removing the `cancel()` makes the following `await` hang for an hour, and a hang is not a measurement. (4) The non-numeric and descending checks have no mutation whose failure is an assertion: with the check off the next line raises `ValueError` or the scripted pages run out, which is a crash and not a kill.
+
+### 5. Findings recorded by this section
+
+- `M5o-159`: 25 net new tests against a predicted 16 to 28 and a gate of 5783 against a predicted 5774 to 5786, both inside the range; the design divergence (a timer task for the subscriber) is the one prediction that did not hold. MEASURED.
+- `M5o-160`: the survey's four unsurveyed items above, none of them closable by a one-anchor mutation. REASONED.
