@@ -365,6 +365,17 @@ each leg, not merely `status`:
 > sell against a partially executed leg -- and the question of whether a limit-type stop would bound the fill, which is
 > `docs/NEXT_MILESTONE.md` U10's.
 
+> **ANNOTATED AT M5o P166 (C1): "A leg executed partially -> ... do not sell" IS SUPERSEDED FOR A LEG THAT IS TERMINAL, BY R-OA AND
+> R-OH, AND THE ANNOTATION ABOVE'S "WHAT SURVIVES" IS NARROWED TO THE LEG THAT IS STILL LIVE.** The owner's ruling, verbatim: *"Q-C
+> section 4b's 'never sold against' is superseded for these cases by R-OA and R-OH; annotate it in place."* R-OH (`docs/M5O_CHARTER_DRAFT.md`
+> section 16): book the executed part (settled by its own order's fills), market-sell the remainder with bounded attempts, treat a
+> remainder below the venue's minimum notional or lot step as dust that closes the position with the dust recorded and no trade invented,
+> and after the bound hold the record, latched, with one `CRITICAL`, never dropping it. "Halt entries" is unchanged until the executed
+> part is booked and the remainder is sold or closed as dust. **What survives:** the rule for a partially executed leg that is still
+> LIVE -- the bot does not sell against it, because the leg may still execute and two sells would then work against the same base --
+> and the three-way decision's other branches. The code that implements R-OH lands in the commits after this one; until then this
+> annotation records the ruling and the tree still halts.
+
 **The discretionary SELL is `MARKET`.** A `CLOSE` is a decision that the position
 should not be held; a limit that misses would leave it held and unprotected, which
 is the state this sequence exists to minimise. This is the one place the design
