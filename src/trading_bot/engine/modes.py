@@ -143,6 +143,7 @@ import logging
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import timedelta, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final, assert_never
 
 from trading_bot.core.assessment import EntryIntent, ExitIntent
@@ -726,7 +727,10 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         symbol=position.symbol,
         entry_bar_time=position.entry_bar_time,
         generation=parts.generation,
-        quantity=position.quantity,
+        # R-OH: the record's quantity stays what was REQUESTED, the whole entry, so the
+        # classifier's comparisons against a leg's `origQty` are unchanged; the position's
+        # current quantity is the record's less what was sold in parts.
+        quantity=position.quantity + position.exited_quantity,
         entry_limit=position.entry_price,
         stop_loss=position.stop_loss,
         take_profit=position.take_profit,
@@ -734,6 +738,9 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         settlement_attempts=position.entry_settlement_attempts,
         pending_booking=_to_booking_record(position.pending_booking),
         sale_settlement_attempts=position.sale_settlement_attempts,
+        exited_quantity=position.exited_quantity,
+        exited_net_quote=position.exited_net_quote,
+        booked_exit_order_ids=position.booked_exit_order_ids,
     )
 
 
@@ -1989,10 +1996,21 @@ def _restored_position(
         and source.settlement == EntrySettlementState.PENDING_SETTLEMENT.value
         and decision.entry_quote_total is None
     )
+    # R-OH: a record that sold part of itself restores with what is LEFT, and with the parts
+    # it remembers, so the remainder is sold once and the realised figure is whole. A
+    # placement source has sold nothing.
+    exited = source.exited_quantity if isinstance(source, store.PositionRecord) else Decimal(0)
     return Position(
         symbol=source.symbol,
         side=PositionSide.LONG,
-        quantity=source.quantity,
+        quantity=source.quantity - exited,
+        exited_quantity=exited,
+        exited_net_quote=(
+            source.exited_net_quote if isinstance(source, store.PositionRecord) else Decimal(0)
+        ),
+        booked_exit_order_ids=(
+            source.booked_exit_order_ids if isinstance(source, store.PositionRecord) else ()
+        ),
         entry_price=source.entry_limit,
         entry_fill_price=decision.entry_fill_price,
         # P-3h, from the SAME GET as the price (the owner's R2, "re-fetched at
@@ -2041,7 +2059,10 @@ def _owed_position(record: store.PositionRecord) -> Position:
     return Position(
         symbol=record.symbol,
         side=PositionSide.LONG,
-        quantity=record.quantity,
+        quantity=record.quantity - record.exited_quantity,
+        exited_quantity=record.exited_quantity,
+        exited_net_quote=record.exited_net_quote,
+        booked_exit_order_ids=record.booked_exit_order_ids,
         entry_price=record.entry_limit,
         entry_bar_time=record.entry_bar_time,
         protection=ProtectionState.UNKNOWN,
@@ -2081,6 +2102,10 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         settlement_attempts=0,
         pending_booking=None,
         sale_settlement_attempts=0,
+        # A placement was never a position, so it has sold nothing.
+        exited_quantity=Decimal(0),
+        exited_net_quote=Decimal(0),
+        booked_exit_order_ids=(),
     )
 
 

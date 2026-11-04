@@ -2813,6 +2813,13 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
 
+> **ANNOTATED AT M5o P166 (C4, R-OH): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit changes what `PersistedState` persists: a
+> position record gains `exited_quantity`, `exited_net_quote` and `booked_exit_order_ids` (the parts of a position already sold,
+> their net proceeds and the venue orders booked as them), and the schema moves 5 to 6. **The three bullets above are not made
+> false by it:** nothing in C4 changes R3's synthetic `CLOSE` or the base read. They are re-read again by the boot commit of
+> P166 (C7), which does change how a restored record meets a partly executed leg and which sells the remainder through the same
+> `_BootCloser`. The condition stays armed.
+
 ### K3. Four pre-existing false sentences in `src/` and `tests/`, reported and not edited
 
 Declared, each made false by something other than the commit that found it, and left

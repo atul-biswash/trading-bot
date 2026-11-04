@@ -228,14 +228,24 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: at its next whole-file save -- losing a sale from the books. :func:`load` reads 1 to
 #: 5, refuses everything else, maps a version-4 booking into the new shape, and refuses
 #: a version 1 to 4 file already carrying a version-5 key.
-SCHEMA_VERSION = 5
+#:
+#: **BUMPED TO 6 AT M5o P166 (H5, R-OH), by the same rule and for the same reason.** A position
+#: record gains ``exited_quantity``, ``exited_net_quote`` and ``booked_exit_order_ids`` (the
+#: parts of a position already sold, their net proceeds, and the venue orders booked as
+#: them). A version-5 build would load a file carrying them, ignore them, and erase them at
+#: its next whole-file save -- and a position whose parts it forgot would sell them again.
+#: :func:`load` reads 1 to 6, refuses everything else, supplies ``0``, ``0`` and ``()`` for a
+#: version 1 to 5 record, and refuses a version 1 to 5 record already carrying a version-6
+#: key. **H5's HALT on a schema change not coordinated with H3 is met by H3 following H5**
+#: (``docs/RUN_LEDGER.md`` section 107): H3 adds its own fields at its own bump.
+SCHEMA_VERSION = 6
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -440,6 +450,44 @@ class PositionRecord(_Frozen):
     #: so a truncated record raises. Files of version 1 to 4 carry none, and
     #: :func:`_load_positions` supplies ``0``.
     sale_settlement_attempts: int = Field(ge=0)
+    #: **ANNOTATED AT M5o P166 (H5, R-OH): THE INCLUSION TEST ADMITS THESE THREE, AND THEY ARE
+    #: VENUE-REPORTED FIGURES.** ``exited_quantity`` is how much of the position's base was
+    #: sold in parts, ``exited_net_quote`` what those parts brought in net of their fees
+    #: (summed by addition, so exact), and ``booked_exit_order_ids`` the venue orders already
+    #: booked as parts. The test excludes what the venue reported because a restart can
+    #: re-fetch it; these cannot be re-fetched cheaply and must not be forgotten, for the
+    #: reason :class:`PendingBookingRecord` gives -- a restart that lost them would sell the
+    #: part again, or book its proceeds twice, or drop the realised figure of the trade.
+    #: **``quantity`` ABOVE STAYS WHAT WAS REQUESTED, the whole entry**, so the classifier's
+    #: comparisons against a leg's ``origQty`` are unchanged; the position's current quantity
+    #: is ``quantity - exited_quantity``. **Required keys**, like the fields above: a
+    #: truncated record raises rather than reading as "nothing sold". Files of version 1 to 5
+    #: carry none, and :func:`_load_positions` supplies ``0``, ``0`` and ``()``.
+    exited_quantity: Money = Field(ge=0)
+    exited_net_quote: Money = Field(ge=0)
+    booked_exit_order_ids: tuple[str, ...]
+
+    @model_validator(mode="after")
+    def _check_exits(self) -> PositionRecord:
+        """A position cannot have sold all of what it requested, or sold nothing for something."""
+        if self.exited_quantity >= self.quantity:
+            raise ValueError(
+                f"{self.symbol} records {self.exited_quantity} sold in parts against "
+                f"{self.quantity} requested; the part that empties a position is a close"
+            )
+        if (self.exited_quantity > 0) != (len(self.booked_exit_order_ids) > 0):
+            raise ValueError(
+                f"{self.symbol} records {self.exited_quantity} sold in parts with "
+                f"{len(self.booked_exit_order_ids)} booked order id(s); a part has an order, "
+                "and an order is a part"
+            )
+        if (self.exited_quantity > 0) != (self.exited_net_quote > 0):
+            raise ValueError(
+                f"{self.symbol} records {self.exited_quantity} sold in parts with "
+                f"{self.exited_net_quote} brought in; a part brings in something, and "
+                "proceeds come from a part"
+            )
+        return self
 
 
 class LedgerRecord(_Frozen):
@@ -762,6 +810,9 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "settlement_attempts": record.settlement_attempts,
         "pending_booking": _dump_pending_booking(record.pending_booking),
         "sale_settlement_attempts": record.sale_settlement_attempts,
+        "exited_quantity": _dump_money(record.exited_quantity),
+        "exited_net_quote": _dump_money(record.exited_net_quote),
+        "booked_exit_order_ids": list(record.booked_exit_order_ids),
     }
 
 
@@ -810,6 +861,8 @@ _SCHEMA_3_POSITION_KEYS = ("settlement", "settlement_attempts")
 _SCHEMA_4_POSITION_KEYS = ("pending_booking",)
 #: The key schema 5 added to a position record.
 _SCHEMA_5_POSITION_KEYS = ("sale_settlement_attempts",)
+#: The keys schema 6 added to a position record.
+_SCHEMA_6_POSITION_KEYS = ("exited_quantity", "exited_net_quote", "booked_exit_order_ids")
 #: The top-level keys schema 5 added to the file.
 _SCHEMA_5_FILE_KEYS = ("saved_at", "orphan_sales")
 #: The flat figures a version-4 booking carried and a version-5 booking nests.
@@ -901,6 +954,27 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 }
             )
         entries = upgraded_entries
+    if version in (1, 2, 3, 4, 5):
+        # M5o H5 (the rule once more): the keys arrived at schema 6. An older file that
+        # carries them is a shape no build writes, and reading it as the older version would
+        # be reading past a key -- here, a part of a position already sold.
+        sixth_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_6_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "those keys arrived at schema 6, so no build writes that shape"
+                )
+            sixth_entries.append(
+                {
+                    **entry,
+                    "exited_quantity": Decimal(0),
+                    "exited_net_quote": Decimal(0),
+                    "booked_exit_order_ids": (),
+                }
+            )
+        entries = sixth_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 

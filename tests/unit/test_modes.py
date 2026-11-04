@@ -86,6 +86,7 @@ from trading_bot.core.models import (
     OrphanSale,
     OtocoOrderListRequest,
     OtoOrderListRequest,
+    PendingBooking,
     Position,
     Signal,
     SymbolInfo,
@@ -4666,6 +4667,9 @@ def _position_record(
         settlement_attempts=0,
         pending_booking=None,
         sale_settlement_attempts=0,
+        exited_quantity=D("0"),
+        exited_net_quote=D("0"),
+        booked_exit_order_ids=(),
     )
 
 
@@ -5111,6 +5115,9 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         settlement_attempts=0,
         pending_booking=None,
         sale_settlement_attempts=0,
+        exited_quantity=D("0"),
+        exited_net_quote=D("0"),
+        booked_exit_order_ids=(),
     )
 
 
@@ -7083,3 +7090,90 @@ class TestTheScanWatermark:
         after = store.load()
         assert after is not None
         assert [o.order_id for o in after.orphan_sales] == ["5001"]
+
+
+class TestAPartExitedPositionCrossesTheRoot:
+    """M5o P166 (H5, R-OH): the parts of a position survive the store, and the record stays the request."""
+
+    @staticmethod
+    def _sold_position() -> Position:
+        position = Position(
+            symbol=SYMBOL,
+            side=PositionSide.LONG,
+            quantity=D("0.01940000"),
+            entry_price=D("60123.45"),
+            entry_bar_time=_LIST_BAR,
+            protection=ProtectionState.UNKNOWN,
+            order_list_id=list_client_order_id(SYMBOL, _LIST_BAR, generation=0),
+            stop_loss=D("58000"),
+            take_profit=D("63000"),
+            exited_quantity=D("0.00370000"),
+            exited_net_quote=D("222.50000000"),
+            booked_exit_order_ids=("7022204",),
+        )
+        return position
+
+    def test_the_record_keeps_the_whole_entry_as_its_quantity_and_the_parts_beside_it(self) -> None:
+        """`quantity` is what was REQUESTED, so the classifier's comparisons are unchanged.
+
+        MUTATION: write the position's current quantity (a restart then restores the remainder
+        as the whole, and the parts are sold again); drop any one of the three fields.
+        """
+        from trading_bot.engine.modes import _to_position_record
+
+        record = _to_position_record(self._sold_position())
+
+        assert record.quantity == D("0.02310000")
+        assert record.exited_quantity == D("0.00370000")
+        assert record.exited_net_quote == D("222.50000000")
+        assert record.booked_exit_order_ids == ("7022204",)
+
+    def test_a_record_that_sold_a_part_restores_with_what_is_left_and_remembers_the_parts(
+        self,
+    ) -> None:
+        """A `Restore` of a part-sold record: the current quantity is the record's less the parts.
+
+        MUTATION: restore the record's quantity whole; forget the totals or the ids; restore
+        the parts of a placement (which has sold nothing).
+        """
+        from trading_bot.engine.modes import _restored_position, _to_position_record
+        from trading_bot.execution.restoration import Restore
+
+        record = _to_position_record(self._sold_position())
+        decision = Restore(
+            record=record,
+            order_list=_live_list_for(SYMBOL),
+            entry_fill_price=None,
+            entry_quote_total=None,
+        )
+
+        position = _restored_position(record, decision)
+
+        assert position.quantity == D("0.01940000")
+        assert position.exited_quantity == D("0.00370000")
+        assert position.exited_net_quote == D("222.50000000")
+        assert position.booked_exit_order_ids == ("7022204",)
+
+    def test_an_owed_sale_beside_a_sold_part_restores_the_remainder_it_sold(self) -> None:
+        """`_owed_position`: the booking's quantity is the remainder, so the position must be too.
+
+        MUTATION: restore the record's whole quantity (the booking then refuses a sale of a
+        different quantity than the position records).
+        """
+        from trading_bot.engine.modes import _owed_position, _to_position_record
+
+        sold = self._sold_position()
+        sold.pending_booking = PendingBooking(
+            order_id="9100",
+            quantity=D("0.01940000"),
+            quote_total=D("1500.00000000"),
+            total_source="venue",
+        )
+        record = _to_position_record(sold)
+
+        position = _owed_position(record)
+
+        assert position.quantity == D("0.01940000")
+        assert position.pending_booking is not None
+        assert position.pending_booking.quantity == position.quantity
+        assert position.exited_net_quote == D("222.50000000")

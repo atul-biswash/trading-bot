@@ -1070,6 +1070,34 @@ class Position(BaseModel):
     #: are counted apart so one leg's failures never spend the other's ceiling. **PERSISTED**
     #: (schema 5), and restarted at zero by the boot, which is the operator's retry.
     sale_settlement_attempts: int = Field(default=0, ge=0)
+    #: **M5o H5 (R-OH): HOW MUCH OF THIS POSITION'S BASE HAS ALREADY BEEN SOLD, in parts.** A
+    #: partly executed exit (a protective leg that expired short, the bot's own sale that
+    #: filled in part) books the part that executed and leaves the rest held; ``quantity``
+    #: falls by each part and this is what fell. ``Decimal(0)`` is every position that has
+    #: not been partly exited, which is every position at birth. **Never negative, and
+    #: always strictly less than the quantity requested** (``quantity + exited_quantity``),
+    #: because the part that empties a position is a close and not a part. **PERSISTED**
+    #: (schema 6): a restart must not forget that part of a position is sold, or the part
+    #: would be sold again and its proceeds booked twice.
+    exited_quantity: Money = Decimal(0)
+    #: **WHAT THE PARTS BROUGHT IN, NET OF THEIR FEES, in the quote asset, by ADDITION.** The
+    #: cost basis is ACCUMULATED, not allocated (``docs/M5O_CHARTER_DRAFT.md`` section 16,
+    #: reading 4): the whole entry cost stays on the position until its remainder is zero,
+    #: and the realised figure is booked once, at the last exit, as ``final total - final fee
+    #: + exited_net_quote - entry total``. Exact by summation and containing no quotient, so
+    #: it keeps the M5l ruling that no quotient reaches the ledger. **Not realised P&L**: the
+    #: cash is credited to ``free_quote`` when a part is booked, and the realised figure
+    #: follows at the close. **PERSISTED** (schema 6), with :attr:`exited_quantity`.
+    exited_net_quote: Money = Decimal(0)
+    #: The venue order ids already booked as parts, so a part is booked ONCE however many
+    #: passes read the same expired leg. **PERSISTED** (schema 6).
+    booked_exit_order_ids: tuple[str, ...] = ()
+    #: **HOW MANY SALES OF THE REMAINDER HAVE BEEN SENT** (R-OH (2)), counted when each is sent
+    #: so an attempt whose outcome is unknown still counts. At ``REMAINDER_ATTEMPT_LIMIT`` the
+    #: position is held and one ``CRITICAL`` says so (R-OH (4)). **MEMORY ONLY**, like
+    #: :attr:`failed_settlement_passes` and for the same reason: a restart is the operator's
+    #: retry, and a persisted count would carry one process's failures into the next.
+    remainder_attempts: int = Field(default=0, ge=0)
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None
@@ -1214,6 +1242,44 @@ class Position(BaseModel):
         """
         self.protection = ProtectionState.UNKNOWN
         self.settlement_hold = True
+
+    def record_partial_exit(self, *, order_id: str, quantity: Decimal, net_quote: Decimal) -> None:
+        """Take one executed part out of this position: its quantity, its proceeds, its order id. R-OH (1).
+
+        **One method rather than five assignments**, for the reason
+        :meth:`record_reconciliation` gives: with ``validate_assignment`` on, separate
+        statements are observable between each other. ``quantity`` is written LAST, so a write
+        that stopped early would leave the part recorded against a position still claiming
+        its whole quantity -- over-stated, which is the direction the ledger checks catch -- and
+        never a position that had lost base it had not recorded selling. All five writes are
+        plain assignments of values the caller built, so nothing here can raise on a
+        ``Decimal``; the ordering is stated, not demonstrated.
+
+        **Protection is written ``UNKNOWN`` FIRST.** The part executed because the legs
+        triggered or were cancelled, so nothing rests for the remainder, and an untrusted
+        position refuses every entry portfolio-wide until it is closed. Like
+        :meth:`hold_settlement`'s, this ordering is UNPROVABLE by mutation: both orders end in
+        the same state.
+
+        This method checks nothing: the guards (a quantity strictly between zero and the
+        position's, a quote-asset fee, an order id not yet booked) live in
+        ``Portfolio.book_partial_exit``, the one caller, which runs them before it writes.
+        """
+        self.protection = ProtectionState.UNKNOWN
+        self.exited_quantity = self.exited_quantity + quantity
+        self.exited_net_quote = self.exited_net_quote + net_quote
+        self.booked_exit_order_ids = (*self.booked_exit_order_ids, order_id)
+        self.quantity = self.quantity - quantity
+
+    def record_remainder_attempt(self) -> int:
+        """Count one sale of the remainder as SENT and return the new count. R-OH (2) and (4).
+
+        **One write**, so the count is never observable between a read and its increment under
+        ``validate_assignment``. The caller compares the result with
+        ``execution.remainder.REMAINDER_ATTEMPT_LIMIT``; this object holds no limit.
+        """
+        self.remainder_attempts += 1
+        return self.remainder_attempts
 
     def record_failed_settlement(self) -> int:
         """Count one failed settlement pass and return the new count. P-3b.

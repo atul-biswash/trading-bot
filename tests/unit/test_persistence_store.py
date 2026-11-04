@@ -671,13 +671,17 @@ class TestThePendingClose:
         **ANNOTATED AT M5o P164 (H2b, R-OG-1): THE SCHEMA IS NOW 5**, bumped for
         ``saved_at``, ``orphan_sales``, ``sale_settlement_attempts`` and the reshaped
         booking. **MUTATION: bump ``SCHEMA_VERSION`` to 6.**
+
+        **ANNOTATED AT M5o P166 (H5, R-OH): THE SCHEMA IS NOW 6**, bumped for a position
+        record's ``exited_quantity``, ``exited_net_quote`` and ``booked_exit_order_ids``.
+        Old: both integers read 5. **MUTATION: bump ``SCHEMA_VERSION`` to 7.**
         """
         path = tmp_path / "state.json"
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 5
-        assert s.SCHEMA_VERSION == 5
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 6
+        assert s.SCHEMA_VERSION == 6
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1075,6 +1079,9 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "settlement_attempts": 0,
         "pending_booking": None,
         "sale_settlement_attempts": 0,
+        "exited_quantity": D("0"),
+        "exited_net_quote": D("0"),
+        "booked_exit_order_ids": (),
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
@@ -1093,6 +1100,10 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
     payload.pop("orphan_sales", None)
     for entry in payload["positions"]:
         entry.pop("sale_settlement_attempts", None)
+        # Schema 6 (M5o P166) added the three keys of a part-exited position; every older
+        # build wrote none of them, and an older file that carries them is refused.
+        for key in ("exited_quantity", "exited_net_quote", "booked_exit_order_ids"):
+            entry.pop(key, None)
         booking = entry.get("pending_booking")
         if version == 4 and booking is not None:
             nested = booking.pop("settlement")
@@ -1134,6 +1145,9 @@ class TestThePositionRecord:
                 "settlement_attempts": 0,
                 "pending_booking": None,
                 "sale_settlement_attempts": 0,
+                "exited_quantity": "0",
+                "exited_net_quote": "0",
+                "booked_exit_order_ids": [],
             }
         ]
         loaded = s.load(path)
@@ -1170,15 +1184,15 @@ class TestThePositionRecord:
     def test_a_version_this_build_cannot_read_is_refused(self, tmp_path: Path) -> None:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
-        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 5,
-        which makes 6 readable. (This test said 5 until M5o H2b made 5 the
-        current version, 4 until M5o H2 made 4 the current one, and 3 until M5o H1
-        made 3 the current one; the boundary moves with each bump.)
+        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 6,
+        which makes 7 readable. (This test said 6 until M5o H5 made 6 the current
+        version, 5 until M5o H2b made 5 the current one, 4 until M5o H2 made 4 the current
+        one, and 3 until M5o H1 made 3 the current one; the boundary moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 6, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 7, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 6"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 7"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1240,6 +1254,11 @@ class TestThePositionRecord:
             "pending_booking",
             # M5o H2b, R-OG-1 (a): the sale leg's failed reads, counted apart from the entry's.
             "sale_settlement_attempts",
+            # M5o H5, R-OH: the parts of a position already sold, venue-reported and not
+            # cheaply re-fetched, admitted by the record's annotated inclusion test.
+            "exited_quantity",
+            "exited_net_quote",
+            "booked_exit_order_ids",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1324,15 +1343,16 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_five(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_six(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-6 refusal above this is the whole boundary:
+        Together with the version-7 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 6 to ``_READABLE_SCHEMAS``. (Renamed at M5o H2b: it said "one through
-        four" until schema 5 made its name false, and "one, two and three" before.)
+        add 7 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5: it said "one through
+        five" until schema 6 made its name false, "one through four" before that,
+        and "one, two and three" before that.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1491,6 +1511,124 @@ def _orphan(**overrides: object) -> s.OrphanSaleRecord:
     }
     fields.update(overrides)
     return s.OrphanSaleRecord(**fields)  # type: ignore[arg-type]
+
+
+class TestSchemaSix:
+    """M5o P166 (H5, R-OH): a position record remembers the parts of itself already sold."""
+
+    @staticmethod
+    def _sold(**overrides: object) -> s.PositionRecord:
+        fields: dict[str, object] = {
+            "quantity": D("0.02327000"),
+            "exited_quantity": D("0.00387000"),
+            "exited_net_quote": D("303.10459200"),
+            "booked_exit_order_ids": ("7022204",),
+        }
+        fields.update(overrides)
+        return _position_record(**fields)
+
+    def test_a_record_that_sold_a_part_round_trips_exactly(self, tmp_path: Path) -> None:
+        """The three fields are written key by key as exact strings and read back equal.
+
+        `quantity` stays the whole entry that was requested. MUTATION: write money as a
+        number; drop any one of the three from `_dump_position`; write the ids as a string.
+        """
+        path = tmp_path / "state.json"
+        state = s.PersistedState(positions=(self._sold(),))
+
+        s.save(state, path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["quantity"] == "0.02327000"
+        assert entry["exited_quantity"] == "0.00387000"
+        assert entry["exited_net_quote"] == "303.10459200"
+        assert entry["booked_exit_order_ids"] == ["7022204"]
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.model_copy(update={"saved_at": None}) == state
+
+    def test_a_version_five_file_loads_with_nothing_sold(self, tmp_path: Path) -> None:
+        """No build before 6 wrote the keys, so an older record has sold nothing.
+
+        MUTATION: stop supplying the defaults for version 5 (the record is refused as lacking
+        a required key); supply a non-zero.
+        """
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
+        for entry in payload["positions"]:
+            for key in ("exited_quantity", "exited_net_quote", "booked_exit_order_ids"):
+                del entry[key]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        record = loaded.positions[0]
+        assert record.exited_quantity == D("0")
+        assert record.exited_net_quote == D("0")
+        assert record.booked_exit_order_ids == ()
+
+    def test_a_version_five_record_carrying_the_new_keys_is_corrupt(self, tmp_path: Path) -> None:
+        """A shape no build writes is refused rather than read past a key.
+
+        MUTATION: drop the schema-6 refusal for version 5 (a part already sold is ignored).
+        """
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(self._sold(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 5
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 6"):
+            s.load(path)
+
+    @pytest.mark.parametrize(
+        "key", ["exited_quantity", "exited_net_quote", "booked_exit_order_ids"]
+    )
+    def test_a_version_six_record_that_lost_a_key_is_refused(
+        self, tmp_path: Path, key: str
+    ) -> None:
+        """A truncated record raises rather than reading as "nothing sold" (which re-sells it).
+
+        MUTATION: default the key in the model.
+        """
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        del payload["positions"][0][key]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError):
+            s.load(path)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"exited_quantity": D("0.02327000")},
+            {"exited_quantity": D("0.03")},
+            {"exited_quantity": D("0")},
+            {"exited_quantity": D("0"), "booked_exit_order_ids": ()},
+            {"exited_net_quote": D("0")},
+            {"exited_net_quote": D("-1")},
+        ],
+        ids=[
+            "sold-all-of-it",
+            "sold-more-than-requested",
+            "ids-and-proceeds-without-a-part",
+            "proceeds-without-a-part",
+            "a-part-that-brought-in-nothing",
+            "negative-proceeds",
+        ],
+    )
+    def test_an_impossible_record_is_refused(self, overrides: dict[str, object]) -> None:
+        """A position cannot have sold all it requested, nor a part with no order, nor an order with no part.
+
+        MUTATION: drop any branch of `_check_exits`, or the `ge=0` on the proceeds.
+        """
+        with pytest.raises(ValidationError):
+            self._sold(**overrides)
 
 
 class TestAToolsSaveCarriesTheWatermark:

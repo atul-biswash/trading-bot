@@ -408,6 +408,9 @@ _POSITION_MONEY_FIELDS = [
     "entry_fill_price",
     "entry_quote_total",
     "entry_debit_estimate",
+    # M5o P166 (H5, R-OH): the parts of a position already sold, and what they brought in.
+    "exited_quantity",
+    "exited_net_quote",
     "stop_loss",
     "take_profit",
     "trailing_stop",
@@ -441,6 +444,51 @@ def test_a_position_is_settled_with_no_attempts_and_no_estimate_by_default() -> 
     assert position.entry_settlement is EntrySettlementState.SETTLED
     assert position.entry_settlement_attempts == 0
     assert position.entry_debit_estimate is None
+
+
+def test_a_position_has_sold_nothing_by_default() -> None:
+    """M5o P166 (H5): the parts of a position are zero, empty and unattempted at birth.
+
+    MUTATION: default `exited_quantity` or `exited_net_quote` to anything but zero (every
+    fixture would read as part-sold), or `booked_exit_order_ids` to a non-empty tuple.
+    """
+    position = _open_position()
+
+    assert position.exited_quantity == 0
+    assert position.exited_net_quote == 0
+    assert position.booked_exit_order_ids == ()
+    assert position.remainder_attempts == 0
+
+
+def test_record_partial_exit_takes_the_part_out_of_the_position() -> None:
+    """One method, five writes: quantity falls, the totals and the id accumulate, protection untrusted.
+
+    MUTATION: write the quantity before the others and leave one out (each assertion below
+    names one write); skip `protection`; accumulate by assignment.
+    """
+    position = _open_position()
+    whole = position.quantity
+    position.protection = ProtectionState.ACTIVE
+
+    position.record_partial_exit(order_id="A", quantity=Decimal("0.5"), net_quote=Decimal("40"))
+    position.record_partial_exit(order_id="B", quantity=Decimal("0.25"), net_quote=Decimal("21"))
+
+    assert position.quantity == whole - Decimal("0.75")
+    assert position.exited_quantity == Decimal("0.75")
+    assert position.exited_net_quote == Decimal("61")
+    assert position.booked_exit_order_ids == ("A", "B")
+    assert position.protection is ProtectionState.UNKNOWN
+
+
+def test_a_remainder_attempt_is_counted_one_at_a_time_and_cannot_go_negative() -> None:
+    """MUTATION: increment by two; drop `ge=0` (an assignment of -1 would be accepted)."""
+    position = _open_position()
+
+    assert position.record_remainder_attempt() == 1
+    assert position.record_remainder_attempt() == 2
+    assert position.remainder_attempts == 2
+    with pytest.raises(ValidationError):
+        position.remainder_attempts = -1
 
 
 def test_the_attempt_count_cannot_go_negative() -> None:
