@@ -3513,6 +3513,20 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > **What it adds to the question R-BV widened.** A partly executed `STOP_LOSS` is now three of the six cases (orders `1867449`, `5431129` and `7022204`, at 9.9%, 46.6% and 16.6%), one more is a stop that executed nothing (list `218102`), and the unprotected remainder was left for the owner to sell in each of the three partial ones. The fail-closed cost this time was 2 h 53 min of refused entries against about 43 h for case 4; in both the state lasted until the bot was stopped, and the owner's sale came after. The earlier count in the P128 annotation, *"2 of 14 protective-leg exits since `T0`"*, was not re-counted here and is not extended.
 > **What stops being true:** nothing in this item. R-BV's *"three Testnet cases"*, the P128 annotation's *"the count is four"* and the P133 annotation's *"the count is five"* are records of those rulings and stand; the count is six from this annotation. **What survives:** R-BO's no-change ruling for S4 and S7 parameters, the review's question about `STOP_LOSS_LIMIT`, and the item's status as not a gate.
 
+> **ANNOTATED AT M5o P166 (C11), UNDER R-OH: WHAT THE BOT DOES WITH A PARTLY EXECUTED STOP LEG IS NO LONGER "REFUSE TO BOOK, HOLD,
+> AND LET THE OWNER SELL THE REST".** The P87 paragraph's *"today it refuses to book the partial fill and the position stays
+> `UNKNOWN`; the owner sells the rest by hand"* and the P128 annotation's 1,702 refusals, 33 `close_halted` and 36
+> `committed_risk_unknown` describe the tree before `192de26` to `d8e7867`. **Now:** an expired, partly executed leg has its own fills
+> settled once and its executed part booked (the reconciler, `5961393`; the bot's own sale, Sites A and B, `5405d8e`; a boot,
+> `d8e7867`); the executor re-reads the legs and sells the remainder with `MARKET` orders, one attempt per bar of the symbol, at most
+> `REMAINDER_ATTEMPT_LIMIT` (5, PLACEHOLDER, `docs/M5_NUMBERS.md` section 8); a remainder the venue would refuse is closed as dust with
+> no trade invented; after the bound the position is held at one `CRITICAL`, never dropped. The cost basis is ACCUMULATED, so the
+> realised figure of the whole trade is booked once at the last exit, by addition. **What this does NOT answer, and the review
+> still owns:** whether a `STOP_LOSS` can be left partly executed (that it can is the three cases), what bounds the venue's fill,
+> and the `STOP_LOSS_LIMIT` question. **UNMEASURED:** every fill price in P166's fixtures is invented; nothing has sold a remainder at a
+> venue; H5a's read-only GET of orders `1867449`, `5431129` and `7022204` has not been made. Recorded in `docs/RUN_LEDGER.md` sections
+> 107 to 109.
+
 *Arming condition:* **whoever next edits `build_placement` in `execution/placement.py`, which fixes the protective leg types, or rules on N6's preconditions.**
 
 ### U13. OPEN: `close_sold_unbooked` after a venue "Internal error" on the entry fill read -- added at M5m P152 (post-M5m)

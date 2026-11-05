@@ -9834,3 +9834,100 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 ### 4. Findings recorded by this section
 
 - `M5o-193`: the survey's 37 mutations and their predicted kills are committed here before it runs; the four gaps in section 3 are named as unsurveyed rather than held. MEASURED (the spec builder asserts all 37 anchors occur exactly once at HEAD).
+
+## 109. M5o P166 H5: the survey scored (P166 C11)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **No venue call was made in P166.** Section 108 committed the 37 mutations and their predicted kills before any ran.
+
+### 1. The three runs, and why there were three
+
+- **Run 1 (against `6762994`) HALTED at `d2`.** Predicted 12, observed 12, but the spec's `prefix:` row named `test_f9_...` without its class, and node ids carry the class, so the row matched nothing and the three kills were listed BEYOND prediction. **An instrument defect, `M5o-195`: all twelve predicted kills had fired.** The spec builder was corrected (class-qualified prefixes, section 108's text left standing because the prediction was unchanged) and the survey rerun whole.
+- **Run 2 (against `6762994`) HALTED at `e1`: predicted 4, observed 2.** `c1` to `d11` and `p1` had matched. The two absent kills were the 'below-the-step' and 'rounds-to-zero' rows of `test_a_remainder_the_venue_would_refuse_is_dust_and_says_which_filter`. **Traced:** with the step rounding removed they change BRANCH, from the lot-step branch to the minimum-quantity branch, as predicted; but that branch's reason also says 'on the lot step', and the rows' needle was 'lot step', so it was present in both and the assertion could not see the change. A reach error in the expensive direction, found by the survey and not by the gate (`M5o-194`). Fixed at `4cbf444` (the needle is now 'nothing of it can be sold', the step branch's own words) and the survey rerun whole.
+- **Run 3 (against `4cbf444`) COMPLETED, exit 0.**
+
+### 2. Run 3, whole
+
+`scripts/worktree_survey.py` in a detached worktree of `4cbf444` at `C:\Users\User\AppData\Local\Temp\p166_survey_wt3`, outside the repository. **Proofs:** `trading_bot` and `tests` both imported from inside the worktree; the unmutated baseline green (947 passed over the 13 files); every one of the 37 restores shown SHA-equal to before; every copied file intact; `git worktree list` afterwards showing the main worktree only; the primary working tree clean throughout. Exit 0.
+
+| # | Label | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| 1 | `c1-save-ignores-keep-saved-at` | 6 | 6 | MATCH |
+| 2 | `c2-release-drops-the-flag` | 4 | 4 | MATCH |
+| 3 | `c3-normalise-drops-the-flag` | 1 | 1 | MATCH |
+| 4 | `d1-a-part-is-never-credited` | 10 | 10 | MATCH |
+| 5 | `d2-the-parts-proceeds-leave-the-realised-figure` | 12 | 12 | MATCH |
+| 6 | `d3-the-fallback-entry-term-uses-the-remainder-only` | 1 | 1 | MATCH |
+| 7 | `d5-the-already-booked-guard-is-removed` | 1 | 1 | MATCH |
+| 8 | `d6-the-quantity-guard-allows-the-whole-position` | 1 | 1 | MATCH |
+| 9 | `d7-the-record-validator-allows-selling-all-of-it` | 2 | 2 | MATCH |
+| 10 | `d9-the-record-writes-the-current-quantity` | 4 | 4 | MATCH |
+| 11 | `d10-a-restored-position-keeps-the-whole-quantity` | 2 | 2 | MATCH |
+| 12 | `d11-a-part-does-not-record-its-order-id` | 5 | 20 | MORE |
+| 13 | `p1-a-part-does-not-mark-protection-untrusted` | 4 | 4 | MATCH |
+| 14 | `e1-the-remainder-is-not-rounded-to-the-step` | 4 | 4 | MATCH |
+| 15 | `e2-the-notional-boundary-is-excluded` | 1 | 1 | MATCH |
+| 16 | `e6-a-booked-partial-leg-is-sold-against-whatever-its-status` | 4 | 4 | MATCH |
+| 17 | `e7-booked-membership-is-ignored` | 3 | 4 | MORE |
+| 18 | `f1-a-settled-part-is-reported-booked-but-not-booked` | 7 | 8 | MORE |
+| 19 | `f2-a-sale-that-executed-nothing-reaches-the-settlement` | 1 | 1 | MATCH |
+| 20 | `f4-the-dust-branch-is-removed` | 4 | 4 | MATCH |
+| 21 | `f5-the-bound-allows-one-more-attempt` | 1 | 1 | MATCH |
+| 22 | `f6-an-attempt-is-not-counted-when-sent` | 3 | 3 | MATCH |
+| 23 | `f7-the-legs-are-not-re-read-before-the-first-sale` | 5 | 7 | MORE |
+| 24 | `f8-a-strategy-close-is-allowed-beside-a-remainder` | 1 | 1 | MATCH |
+| 25 | `f9-the-legs-are-reported-at-the-remainder` | 1 | 1 | MATCH |
+| 26 | `f10-site-b-does-not-settle-a-partial-sale` | 3 | 3 | MATCH |
+| 27 | `f11-site-a-does-not-book-a-partial-sale` | 4 | 5 | MORE |
+| 28 | `g1-a-booked-leg-is-read-again` | 1 | 1 | MATCH |
+| 29 | `g2-a-live-partial-leg-is-booked` | 5 | 5 | MATCH |
+| 30 | `g3-no-leg-is-terminal` | 3 | 4 | MORE |
+| 31 | `g5-a-booked-part-is-not-persisted` | 1 | 1 | MATCH |
+| 32 | `h1-the-boot-never-recognises-a-partial-leg` | 7 | 9 | MORE |
+| 33 | `h2-a-live-partial-leg-is-booked-at-boot` | 1 | 1 | MATCH |
+| 34 | `h3-the-boot-ignores-what-the-record-has-booked` | 2 | 2 | MATCH |
+| 35 | `h4-the-boot-needs-the-whole-quantity-in-base` | 3 | 8 | MORE |
+| 36 | `h5-an-unprotected-part-sold-record-needs-the-whole-quantity` | 1 | 1 | MATCH |
+| 37 | `h8-the-boot-credits-a-part-it-was-already-given` | 2 | 2 | MATCH |
+
+**37 of 37 scored: 29 MATCH, 8 MORE, 0 FEWER.** Predicted 121, observed 149. No mutation killed fewer than predicted, so none of the predictions' sure-kills was absent.
+
+### 3. The MORE rows, each diagnosed (a MORE is real coverage and is recorded)
+
+- `d11-a-part-does-not-record-its-order-id`: predicted 5, observed 20. Beyond the prediction: `test_a_leg_whose_part_is_booked_is_not_read_again_even_if_it_equals_what_is_left`, `test_a_terminal_partial_fill_books_its_part_and_never_sells`, `test_the_boots_ledger_only_part_credits_nothing_and_writes_the_rest`, `test_a_tail_under_the_step_is_sold_for_the_rounded_part_and_closed_as_dust_next_bar`, `test_an_unknown_outcome_keeps_its_record_and_is_never_resent_blind`, `test_f3_every_attempt_failing_holds_the_position_once_with_the_part_already_booked`, `test_f8_both_pairs_at_once_are_completed_independently`, `test_there_is_one_attempt_per_bar_of_the_symbol_and_other_symbols_bars_do_not_count`, `test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books`, `test_the_executed_part_is_booked_ledger_only_and_the_rest_restored`, `test_a_part_larger_than_the_remainder_is_still_a_booked_partial_and_the_rest_is_sold`, `test_f1_the_s4_shape_of_order_7022204_is_closed_by_one_sale_and_booked_exactly`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-1867449]`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-5431129]`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-7022204]`.
+- `e7-booked-membership-is-ignored`: predicted 3, observed 4. Beyond the prediction: `test_a_partial_fill_plans_a_halt`.
+- `f1-a-settled-part-is-reported-booked-but-not-booked`: predicted 7, observed 8. Beyond the prediction: `test_a_tail_under_the_step_is_sold_for_the_rounded_part_and_closed_as_dust_next_bar`.
+- `f7-the-legs-are-not-re-read-before-the-first-sale`: predicted 5, observed 7. Beyond the prediction: `test_a_resolved_unpriced_partial_books_its_part_from_one_fetch_and_releases`, `test_a_partial_sale_is_booked_and_kept_and_is_not_an_orphan_or_dropped`.
+- `f11-site-a-does-not-book-a-partial-sale`: predicted 4, observed 5. Beyond the prediction: `test_a_tail_under_the_step_is_sold_for_the_rounded_part_and_closed_as_dust_next_bar`.
+- `g3-no-leg-is-terminal`: predicted 3, observed 4. Beyond the prediction: `test_a_part_the_ledger_refuses_is_a_critical_and_leaves_the_position_as_it_was`.
+- `h1-the-boot-never-recognises-a-partial-leg`: predicted 7, observed 9. Beyond the prediction: `test_a_base_short_of_the_remainder_refuses_the_boot`, `test_fills_that_do_not_account_for_the_part_refuse_the_boot`.
+- `h4-the-boot-needs-the-whole-quantity-in-base`: predicted 3, observed 8. Beyond the prediction: `test_a_booked_leg_restores_with_what_is_left_and_books_nothing_twice`, `test_a_canceled_partial_leg_is_admitted_too`, `test_a_terminal_unbooked_partial_leg_is_a_book_part_when_the_base_covers_the_rest`, `test_a_leg_whose_part_is_already_in_the_record_is_not_booked_twice`, `test_fills_that_do_not_account_for_the_part_refuse_the_boot`.
+
+Every MORE is a reach error of the cheap kind: the prediction listed the tests the session was sure of, and the mutated line sits on a path (a credit, a booked order id, the legs re-read, the base check) that more of the new tests drive than the commit message named.
+
+### 4. Crash-class kills
+
+**12 of the 149 kills are CRASHES, not assertions** (`M5i-115`): the mutation made the test raise something other than an assertion failure, which the harness counts because a test whose contract is that nothing raises fails by the exception escaping. A reader scoring by `[kill]` alone would count 137. They are:
+
+- `d11-a-part-does-not-record-its-order-id`: `test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books` raised `pydantic_core._pydantic_core.ValidationError`
+- `d11-a-part-does-not-record-its-order-id`: `test_the_executed_part_is_booked_ledger_only_and_the_rest_restored` raised `pydantic_core._pydantic_core.ValidationError`
+- `d11-a-part-does-not-record-its-order-id`: `test_a_tail_under_the_step_is_sold_for_the_rounded_part_and_closed_as_dust_next_bar` raised `IndexError`
+- `d11-a-part-does-not-record-its-order-id`: `test_a_part_larger_than_the_remainder_is_still_a_booked_partial_and_the_rest_is_sold` raised `IndexError`
+- `f9-the-legs-are-reported-at-the-remainder`: `test_a_part_larger_than_the_remainder_is_still_a_booked_partial_and_the_rest_is_sold` raised `IndexError`
+- `h1-the-boot-never-recognises-a-partial-leg`: `test_a_leg_whose_part_is_already_in_the_record_is_not_booked_twice` raised `trading_bot.core.exceptions.ConfigError`
+- `h1-the-boot-never-recognises-a-partial-leg`: `test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books` raised `trading_bot.core.exceptions.ConfigError`
+- `h1-the-boot-never-recognises-a-partial-leg`: `test_the_executed_part_is_booked_ledger_only_and_the_rest_restored` raised `trading_bot.core.exceptions.ConfigError`
+- `h3-the-boot-ignores-what-the-record-has-booked`: `test_a_leg_whose_part_is_already_in_the_record_is_not_booked_twice` raised `ValueError`
+- `h4-the-boot-needs-the-whole-quantity-in-base`: `test_a_leg_whose_part_is_already_in_the_record_is_not_booked_twice` raised `trading_bot.core.exceptions.ConfigError`
+- `h4-the-boot-needs-the-whole-quantity-in-base`: `test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books` raised `trading_bot.core.exceptions.ConfigError`
+- `h4-the-boot-needs-the-whole-quantity-in-base`: `test_the_executed_part_is_booked_ledger_only_and_the_rest_restored` raised `trading_bot.core.exceptions.ConfigError`
+
+### 5. What the survey established, and what it did not
+
+- **Established, MEASURED:** each of C3 to C8's behaviours listed in section 108 is held by at least one test that fails when its line is mutated, with the exceptions of section 108 section 3.
+- **Not established:** the five gaps section 108 named stay unsurveyed. The foreign-asset fee at boot (`M5o-190`), `_complete_exits`' own-symbol filter, the prose of the CRITICAL and dust lines, the `persist_positions` wiring and the part-booked label are held, if at all, by a test no mutation here proves.
+- **Fill prices in every fixture are INVENTED** (the capture holds none for a leg that expired short), so the survey shows the ledger arithmetic is exact and the paths compose; it shows nothing about what a thin Testnet book does to a remainder. The attempt bound of 5 is a PLACEHOLDER and remains UNMEASURED.
+- **Nothing here ran against a venue.** H5a (the read-only GET of orders `1867449`, `5431129` and `7022204`) was not part of the prompt and stays unmeasured.
+
+### 6. Findings recorded by this section
+
+- `M5o-196`: the P166 survey scored 37 of 37 with 29 MATCH and 8 MORE, none FEWER, after two halts that were an instrument defect (`M5o-195`) and a non-discriminating needle (`M5o-194`), each explained and fixed before the complete run. MEASURED.

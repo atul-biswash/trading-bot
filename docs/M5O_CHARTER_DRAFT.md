@@ -359,4 +359,17 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 9. **R-OH is read as the ruling H5's HALT waited for.** Section 4's H5 says "Any H5b code before OR-1 is ruled" halts; R-OA (section 10) is OR-1's ruling and R-OH is its implementation order, so H5b code is now authorised, and H5a (the read-only GET of the three orders) is not part of this prompt and stays unmeasured. H5's other HALT clauses stand, including "A `Position` or store schema change not coordinated with H3": a schema change in P166 is a proposal to be coordinated, and the predictions section says whether one is needed.
 > **ANNOTATED AT P166 (C2): READING 6 ABOVE IS WRONG IN ONE CLAUSE.** It reads that dust is recorded on *"the booking line and the persisted trade record of the close"*. The store keeps no trade history (`persistence/store.py:45`), so there is no persisted trade record: the dust is recorded on the position until it is deleted and on the `close_dust_booked` log line (`docs/RUN_LEDGER.md` section 107, `M5o-167`). **What survives:** the rest of the reading, including the filters that define dust and that no trade is invented.
 
+> **ANNOTATED AT P166 (C11): R-OG-3 AND R-OH ARE BUILT, AND SEVEN READINGS ABOVE ARE STILL THE OWNER'S TO RULE.** Built in `35d986b`
+> (R-OG-3), `46f7fdf` (the ledger operation, dust close, schema 6), `192de26`, `5405d8e` and `be2ba5b` (the remainder decision and the
+> executor at Sites A and B), `5961393` (the reconciler, U10) and `d8e7867` (the boot), with the latches pinned at `e6a03fc`; the
+> survey is ledger sections 108 and 109. **Reading 4 stands as PROPOSED, and is built as (A), accumulation**: the cost basis stays whole
+> on the position and the realised figure is booked once, at the last exit; (B), allocation, was not built. **Still the owner's:**
+> (i) (A) against (B) and the lag it leaves in the day's realised figure while a remainder is unsold (`M5o-176`); (ii) the attempt
+> bound, 5, a PLACEHOLDER (`M5o-171`); (iii) schema 6, whose coordination with H3 is that H3 follows H5 (`M5o-172`); (iv) reading 1's
+> choice that the bot's own booking saves still advance the watermark (`M5o-174`); (v) reading 6 as corrected at C2, the dust recorded
+> on a log line and not a persisted record (`M5o-167`); (vi) a strategy `CLOSE` refused `close_exit_in_progress` while a remainder is
+> being sold (`M5o-182`); (vii) the boot refusing, not holding, a part whose fee it cannot subtract, and a part-sold record beside a
+> pending close (`M5o-190`, `M5o-191`). Reading 9's HALT on a schema change not coordinated with H3 is met as (iii) says. **H5a, the
+> read-only GET of the three orders, was not part of P166 and is unmeasured.**
+
 10. **Q-C section 4b's sentence is annotated in place, not edited.** It reads, in `docs/QC_PROTECTIVE_ORDERS.md`, "A leg executed partially -> UNMEASURED (section 10). Treat as CRITICAL, halt entries, do not sell." R-OH supersedes the last clause for a leg that is terminal; the clause stands for a leg that is live.
