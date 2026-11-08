@@ -9931,3 +9931,60 @@ Every MORE is a reach error of the cheap kind: the prediction listed the tests t
 ### 6. Findings recorded by this section
 
 - `M5o-196`: the P166 survey scored 37 of 37 with 29 MATCH and 8 MORE, none FEWER, after two halts that were an instrument defect (`M5o-195`) and a non-discriminating needle (`M5o-194`), each explained and fixed before the complete run. MEASURED.
+
+## 110. M5o P167 H5b: the predictions, before any code (P167 C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. Written at `main` HEAD `ce46e14`, ahead of every P167 code commit (R-T, R-DQ). **Nothing here has been run; every figure below is arithmetic done by hand on invented prices, REASONED**, and the tests that carry them are written to these figures, not the figures to the tests.
+
+### 1. What changes, and why it is not a re-run of P166
+
+R-OH-1 (`docs/M5O_CHARTER_DRAFT.md` section 17) rules section 16's reading 4 for (B), allocation. P166 built (A): the whole entry cost stayed on the position, the parts' net proceeds were summed in `exited_net_quote`, and the realised figure was booked once, at the last exit. From P167:
+
+- `Portfolio.book_partial_exit` gains `now` and books a REALISED figure for the part: `net - share`, where `net = quote_total - fee` and `share = quantise_up(entry_cost x part_quantity / (quantity + exited_quantity), 1E-8)`. It refuses a position with no `entry_fill_price` (charter section 17, reading 2), so it no longer "needs no cost basis".
+- `Position` gains `exited_cost`: the entry cost already allocated to parts, by addition. `record_partial_exit` adds the share to it.
+- The LAST exit, `close_position` or `close_dust`, takes the exact remainder of the entry cost, `entry_cost - exited_cost`, so a whole sale realises `gross - fee - (entry_cost - exited_cost)` and a dust close realises `-(entry_cost - exited_cost)`. `exited_net_quote` stays as the cash the parts brought in and leaves the realised arithmetic.
+- The share is the ledger's one quotient (R-OH-1 (1)); the last exit never is.
+
+### 2. The fixtures, worked by hand
+
+**Fixture A, exact shares.** Entry `0.03000000` BTC for `2400.00000000` USDT. Part 1: a stop leg executed `0.01000000` for `780.00000000`, fee `0.78000000`, net `779.22000000`, share `2400 x 0.01 / 0.03 = 800.00000000`, realised **-20.78000000**. Part 2: an attempt sold `0.00700000` for `546.00000000`, fee `0.54600000`, net `545.45400000`, share `560.00000000`, realised **-14.54600000**. The remainder `0.01300000` sold for `1000.10000000`, fee `1.00010000`, remaining cost `2400 - 800 - 560 = 1040.00000000`, realised **-40.90010000**. **Sum -76.22610000**, and the whole trade is `(780 + 546 + 1000.1) - (0.78 + 0.546 + 1.0001) - 2400 = 2323.7739 - 2400 = -76.2261`. They agree.
+
+**Fixture B, a share that does not divide.** Entry `0.03000000` for `1000.00000000`. Three equal parts of `0.01000000` sold for `330`, `340` and `335` (fees `0.33`, `0.34`, `0.335`; nets `329.67`, `339.66`, `334.665`). Each share is `333.333...` quantised UP to `333.33333334`; the last takes the exact remainder `1000 - 666.66666668 = 333.33333332`. Realised: **-3.66333334**, **+6.32666666**, **+1.33166668**; **sum +3.99500000**, and the whole trade is `1005 - 1.005 - 1000 = 3.995`. The ceiling overstates the cost of the first two parts by `4E-9` each and the last part gives it back, which is why the sum is exact.
+
+**Fixture C, the daily-loss input.** Fixture A after part 1 and before the remainder sells: `realised_today` is **-20.78000000**. Under P166's accumulation it was `0`. After part 2 it is **-35.32600000**, and after the remainder **-76.22610000**.
+
+**Fixture D, a dust close persisted and reloaded.** Entry `0.03000000` for `2400.00000000`. A part of `0.02999500` sold for `2399.60000000`, fee `2.39960000`, share `2400 x 0.029995 / 0.03 = 2399.60000000`, realised **-2.39960000**. The remainder `0.00000500` is below the minimum quantity `0.00001`, so it is dust: remaining cost `2400 - 2399.6 = 0.40000000`, realised **-0.40000000**; the sum is **-2.79960000**. The closed record carries the quantity `0.00000500`, the reason, the realised `-0.40000000` and the time, and a save then a load returns the quantity as the string `0.00000500`.
+
+**Fixture E, the boot holds by symbol, two cases.** (a) A position record whose stop leg expired having executed part of it, and whose fills carry a fee in `BNB`: the boot does not refuse, the symbol is blocked, the record is on disk unchanged, one `CRITICAL` with the event `boot_symbol_blocked` names the symbol and the order, and nothing is booked. (b) A record that has sold `0.00700000` beside a pending close for the remainder: the boot does not refuse, the symbol is blocked, the record and the close record are on disk, one `CRITICAL` names the symbol. **In both, a second enabled pair is not blocked and its entry is evaluated.**
+
+**Fixture F, the two pins.** (1) The `persist_positions` wiring: a booked part reaches `data/state.json` in the same pass, so a loaded file shows `exited_quantity`, `exited_cost` and the order id. Breaking the wiring (`persist_positions=None`) leaves the file without the part, and the test fails. (2) The foreign-asset fee at boot is Fixture E (a).
+
+**The real quantities (F9 of P166), recomputed under allocation, order `7022204`.** P166 booked it at **-44.67250010** in one attempt and **-45.67120040** over two. Under allocation the SAME total must come out, split across the part and the last exit, and the sum of the booked figures equals those two numbers to the last digit. REASONED, and the test asserts both sums.
+
+### 3. The schema change
+
+**One bump, 6 to 7, for two keys.** A position record gains `exited_cost` (required). The file gains `dust_closes` (a list, empty at birth). The loader reads 1 to 7, refuses everything else, supplies `0` and `[]` for a version 1 to 6 file, refuses a version 1 to 6 file that already carries a version-7 key, and **refuses a version-6 position record that has sold a part** (`exited_quantity > 0`), because it was written under the accumulated basis and no cost was allocated to it. A test loads a version-6 file and a version-7 file and refuses a version-8 one. Every site that rebuilds a `PersistedState` (the three in `engine/modes.py`, `scripts/release_position.py`, `scripts/normalize_ledger_exponents.py`) carries `dust_closes` through, or a save erases the list.
+
+### 4. Which existing tests change, predicted
+
+Each change is under the ruled-overturn authority, because R-OH-1 (1) names the behaviour overturned: an assertion that a part books NO realised figure, that realised waits for the last exit, or that a part needs no cost basis. The report will list each with the old assertion quoted. Predicted files, REASONED and to be re-derived at the green baseline once the tests exist (`M5e-051`):
+
+- `tests/unit/test_partial_exit.py`: the ledger operation's tests (the part's realised figure now exists; the unpriced-entry part now refuses).
+- `tests/unit/test_remainder_exit.py`: the fixtures' realised figures at each step.
+- `tests/unit/test_executor.py`, `tests/unit/test_reconciliation_driver.py`: where a booked part is asserted to leave the ledger untouched.
+- `tests/unit/test_restoration.py`: a record beside a pending close with parts decides to hold and not to refuse.
+- `tests/unit/test_modes.py`: the boot's refusals for a foreign-fee part and a part-sold record beside a close become holds; the schema-pinned assertions.
+- `tests/unit/test_persistence_store.py`, `tests/unit/test_release_position.py`, `tests/unit/test_normalize_ledger_exponents.py`, `tests/unit/test_models.py`: the schema number, the new required keys on every `PositionRecord` fixture, `record_partial_exit`'s new argument.
+
+**Not predicted to change:** `test_remainder.py` (the pure remainder decision), `test_close_plan.py`, the latch tests of C8 (they assert entry refusal, which R-OH-1 does not touch), and everything outside the files named.
+
+### 5. Decisions the code will take that the prompt did not state, REASONED
+
+- The share is `ROUND_CEILING` to `1E-8`; the first and middle parts may overstate cost by one quantum and the last exit takes the exact remainder. **Why ceiling:** it errs toward a larger loss, the direction the daily-loss limit may err in.
+- A share larger than the cost left is clamped to the cost left, so the last exit never realises a gain from cost it was not given.
+- The boot books a part's realised figure to the fill's UTC day (R4), in ascending fill time together with the exits it books, so the day roll is right.
+- A booked part persists through the same whole-state write the executor already uses, which reads the ledger live.
+
+### 6. Findings recorded by this section
+
+- `M5o-199`: the fixtures' realised figures (A: -20.78, -14.546, -40.9001, sum -76.2261; B: -3.66333334, +6.32666666, +1.33166668, sum +3.995; C: -20.78 after part 1; D: -2.3996 and -0.4) are worked by hand and committed before the code that must reproduce them. REASONED.
