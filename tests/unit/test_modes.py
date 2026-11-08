@@ -7061,6 +7061,12 @@ class TestTheScanWatermark:
         root hands the driver a writer of the whole state. Calling it must write the store, with
         the executor's pending set carried. MUTATION: do not pass `persist_positions` (a part
         booked by the reconciler is lost to a restart).
+
+        **ANNOTATED AT P167 (C9, R-OH-1 (1)): "A booked part books no realised figure, so it
+        cannot go through `persist_ledger`" IS NO LONGER TRUE.** A part books its own realised
+        figure now. The writer is still the whole-state writer, which reads the ledger live, and
+        this test's subject is unchanged; `TestTheReconcilersPartReachesDisk` pins the same
+        wiring end to end, and the survey's `m11` is killed by both.
         """
         settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
         store.save(store.PersistedState(pending=(_STORED_CLOSE,)))
@@ -7720,10 +7726,16 @@ class TestTheReconcilersPartReachesDisk:
     """M5o P167 (step 3 pin): the root's `persist_positions` wiring, the only carrier of a booked part.
 
     A part the reconciliation driver books reaches disk through ONE path: the `persist_positions`
-    callable the root hands the driver. Drop that argument and the part is in memory only; a
-    restart then meets the record as it was before the part, finds the leg's executed part
-    unbooked, and books it a SECOND time. So the test drives a real driver pass through the real
-    root and reads the FILE.
+    callable the root hands the driver. Drop that argument and the part is in memory only, and the
+    file is stale until something else writes. So the test drives a real driver pass through the
+    real root and reads the FILE.
+
+    **ANNOTATED AT P167 (C9, `M5o-216`): THIS DOCSTRING SAID A RESTART THEN "books it a SECOND
+    time", AND THAT IS WRONG.** The first pass's booking lived in memory and is lost with the
+    process, so the second boot books the part ONCE, ledger-only, from the venue's own fills
+    (`BookPart`): the restart is consistent, which is the second test below, and it holds only while
+    the venue can still be read. The loss the wiring prevents is a stale file during the run and a
+    dependence on that recovery, not a double booking. MEASURED by the survey's `m11`.
     """
 
     class _ReadsByClientIdToo(_ResolvingRootClient):
@@ -7797,11 +7809,18 @@ class TestTheReconcilersPartReachesDisk:
     async def test_a_restart_after_the_pass_does_not_book_the_part_a_second_time(
         self, tmp_path: Path
     ) -> None:
-        """The consequence the pin guards: the second boot restores the booked part and books nothing.
+        """The consequence of the pin holding: the second boot restores the booked part and books nothing.
 
         The record on disk names the leg's order among its booked ids, so the classifier answers
-        `Restore` and not `BookPart`; the ledger holds the one figure. MUTATION: as above (the
-        record is stale, the second boot books the part again, and the ledger doubles).
+        `Restore` and not `BookPart`; the ledger holds the one figure.
+
+        **ANNOTATED AT P167 (C9, `M5o-216`, MEASURED by the survey's `m11`): THIS TEST DOES NOT
+        BITE ON THE WIRING, and its docstring said it did.** It read *"MUTATION: as above (the
+        record is stale, the second boot books the part again, and the ledger doubles)"*. With the
+        wiring dropped the file is stale, the second boot answers `BookPart` and books the part
+        ONCE from the venue's fills, ledger-only, so the figure is the same and this test still
+        passes (the survey's declared abstention held). It pins the RECOVERY and the consistency
+        of a restart, not the wiring; the test above reads the file and is the pin.
         """
         settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
         store.save(store.PersistedState(positions=(_record(),)))
@@ -7822,3 +7841,85 @@ class TestTheReconcilersPartReachesDisk:
             assert position.exited_quantity == _PART
             assert again.portfolio.ledger is not None
             assert again.portfolio.ledger.realised_pnl == D("-27.34146200")
+
+    async def test_a_whole_exit_the_reconciler_books_keeps_the_dust_closes_already_on_disk(
+        self, tmp_path: Path
+    ) -> None:
+        """The driver's EXIT booking writes through `_persist_ledger`, which must carry the dust list too.
+
+        Added at P167 (C9) for the survey's `m19`, which found that closure's carry unpinned
+        (section 113). A restored position with a dust close already on disk; the venue then
+        reports the stop leg FILLED in full; one reconciler pass books the exit; the FILE is read:
+        the dust close is still there, the position is gone and the ledger holds the exit's
+        -49.253172. MUTATION: drop `dust_closes=tuple(dust_records)` from `_persist_ledger` (the
+        list is erased by the first booked exit, and H4's reconciliation loses a record the owner
+        ruled must be kept).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        kept = store.DustCloseRecord(
+            symbol="ETHUSDT",
+            entry_bar_time=_LIST_BAR,
+            quantity=D("0.00000500"),
+            reason="the remainder rounds to nothing on the lot step",
+            realised=D("-0.40000000"),
+            closed_at=_LIST_BAR,
+        )
+        store.save(store.PersistedState(positions=(_record(),), dust_closes=(kept,)))
+        client = TestTheReconcilersPartReachesDisk._ReadsByClientIdToo(
+            legs=_LIVE_LEGS,
+            order_lists=[_our_list()],
+            balances=_balances_with_base(_QTY),
+            own_open_orders=[],
+            my_trades=[_exit_trade()],
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            client._legs = {order.order_id: order for order in _stopped_legs()}
+            await system.reconciler(candle())
+            assert SYMBOL not in system.portfolio.positions
+
+        on_disk = store.load()
+        assert on_disk is not None
+        assert on_disk.dust_closes == (kept,)
+        assert on_disk.positions == ()
+        assert on_disk.ledger is not None
+        assert on_disk.ledger.realised_pnl == _EXIT_REALISED
+
+
+class TestAPartAndAnExitBookInFillTimeOrder:
+    """M5o P167 (R-OH-1 (1), R4): the boot's one ascending pass merges parts WITH exits."""
+
+    async def test_a_part_and_an_exit_are_booked_in_fill_time_order_across_days(
+        self, tmp_path: Path
+    ) -> None:
+        """A part filled on 2026-09-20 and an exit filled on 2026-09-21, the part's symbol first in the store.
+
+        Booked in fill order, the exit's later day rolls the part's figure into the history; booked
+        with the exits first, the part would land in the 21st's ledger. `test_bookings_are_applied_in_
+        ascending_fill_time` books two exits and cannot tell: the survey's `m20` found the sort
+        pinned for exits and the MERGE with parts not (section 113). MUTATION: sort bookings before
+        parts, each by time (`key=(isinstance(item[1], tuple), item[0])`); drop the parts from the
+        pass.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(), _record(_OTHER))))
+        part_at = datetime(2026, 9, 20, 10, 0, tzinfo=timezone.utc)
+        exit_at = datetime(2026, 9, 21, 10, 0, tzinfo=timezone.utc)
+        client = _ResolvingRootClient(
+            legs=[*_partly_executed_legs(), *_stopped_legs(_OTHER)],
+            order_lists=[_our_list(status="ALL_DONE"), _our_list(_OTHER, status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[
+                _part_trade().model_copy(update={"filled_at": part_at}),
+                _exit_trade(_OTHER, at=exit_at),
+            ],
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            ledger = system.portfolio.ledger
+            assert ledger is not None
+            assert ledger.pnl_date == date(2026, 9, 21)
+            assert ledger.realised_pnl == _EXIT_REALISED
+            assert system.portfolio.daily_history == {
+                date(2026, 9, 20): DaySummary(realised=D("-27.34146200"), trades_count=1)
+            }
