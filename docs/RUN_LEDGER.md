@@ -10037,3 +10037,149 @@ C6's message says *"with the wiring dropped the file is stale, the second boot a
 
 - `M5o-215`: 22 mutations with 58 predicted kills are committed before the survey runs; two (m19, m20) are predicted to be killed by nothing. REASONED.
 - `M5o-216`: C6's claim that a restart with the wiring dropped books the part twice is wrong: the second boot books it once from the venue's fills. REASONED, to be measured by m11.
+
+## 112. M5o P167 H5a: the three partly executed stop legs read from Testnet, and H5's settlement and allocation run over them offline (P167 C8)
+
+An observation log, so this section only adds; a citation names its file (R-EG). **Authorised for this item only, by the P167 prompt (step 5):** keyed Testnet `GET /api/v3/order` and `GET /api/v3/myTrades`, for orders `1867449` (ETHUSDT), `5431129` and `7022204` (BTCUSDT) and for any sale order recorded against them. **No write was made.** Marks: MEASURED (read from the venue in this run), DERIVED (arithmetic over measured figures, said as such), REASONED, UNMEASURED.
+
+### 1. What ran, and what it could not have called
+
+- **The run:** `2026-11-08T22:55:02Z` to `22:55:07Z` by the host's clock, exit status 0, standard error empty (0 bytes). **14 GETs**, counted by the script and equal to the plan: 7 `get_order` and 7 `myTrades`.
+- **The instrument:** a session-scratchpad script, `h5a_read.py`, SHA-256 `143a56b861da3b5d01b125062dca148da62cf00d4fde6ee50ced1a6e5500301b`, not committed (the M5n and P161 precedent for scratch instruments); its output, SHA-256 `99dede560660793f17c77beefaa729090d0c26982b0fb5380603787302ac491c`. **It builds the library client directly and does not call `AsyncClient.create`**, which would issue `GET /api/v3/ping` and `GET /api/v3/time`, neither of which was authorised (section 88's precedent). Its only calls are the adapter's `get_order` and `get_my_trades`, each at one attempt. The keys were read through `Secrets()` and never printed.
+- **The orders asked for:** the three stop legs by venue order id; each list's WORKING leg by the client id this tree derives (`client_order_id(symbol, entry_bar_time, WORKING, generation=0)`, from the list ids in the S4 capture), which is the entry the cost share is a fraction of; and every sale order recorded against the lists. **The S4 capture** (`F:\trading bot\deploy\45547f107715\logs\trading_bot.log`, 5,415,031 bytes, SHA-256 `94201d916846288855d31c37931812c6149c09ed59b140a53af56e3e50b5bae9`, equal to section 77's) names **no sale order against any of the three lists**: the lines carrying the three venue list ids (`71012`, `183218`, `243279`) are, apart from the repeated `exit_book_refused` lines (1702 for `5431129`, 171 for `1867449`, 112 for `7022204`), the three placement lines and one boot-refusal line, and none of them names a sale. The only recorded sale is ETHUSDT order `2272092`, from section 49's release step (the remainder of `1867449`), so it was read too. **The BTCUSDT remainders were sold by the owner and no order id for them is on record; none was searched for or inferred.**
+- **Nothing was missing.** All seven orders were found and all seven `myTrades` answered. **Testnet has not reset** for these ids as of the run, which is the answer to the prompt's "if an order is gone, report that".
+
+### 2. The table the prompt asks for
+
+"Measured price" is **DERIVED**, `cummulativeQuoteQty / executedQty`, and is for the reader only: the ledger books the totals and never a quotient (`settle_exit` sums the fills; the totals below equal the orders' own `cummulativeQuoteQty` and the fills' sum, in value). Two of the three are non-terminating quotients (28 digits), shown to the cent.
+
+| Order | Symbol | Executed of placed | Fills | Measured price (derived) | Total booked (= `cummulativeQuoteQty`) | Fee | Entry total | Cost share | Part's realised | Remainder |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `1867449` | ETHUSDT | `0.07560000` of `0.76400000` (9.9%) | 7, `2255.33` down to `2111.20` | `2214.69` | `167.43083900` | `0E-8` USDT | `1895.30828000` | `187.54621200` | `-20.11537300` | `0.68840000` |
+| `5431129` | BTCUSDT | `0.01041000` of `0.02233000` (46.6%) | 1, at `70200.00` | `70200.00` | `730.78200000` | `0E-8` USDT | `1870.13794660` | `871.83770820` | `-141.05570820` | `0.01192000` |
+| `7022204` | BTCUSDT | `0.00387000` of `0.02327000` (16.6%) | 3, `67549.95`, `67416.00`, `67000.00` | `67514.61` | `261.28152650` | `0E-8` USDT | `1864.39263270` | `310.06443870` | `-48.78291220` | `0.01940000` |
+
+The cost share is `entry total x executed / placed`, and **it divides exactly at `1E-8` for all three**, so the rounding up R-OH-1 (1) needs never fired on real data. Each order's status is `EXPIRED`. The working leg of each list is `FILLED` for its whole quantity, with a commission of `0E-8` in the BASE asset (`ETH`, `BTC`, `BTC`), the denomination section 19 recorded for every BUY fill.
+
+### 3. What the real prices say about the fixtures
+
+- **The stop legs filled far beyond their triggers.** DERIVED, against the stop prices in the capture's placement lines (`2433.59`, `82157.10`, `78596.12`): the volume-weighted fill was **8.995%**, **14.554%** and **14.099%** below. These are market-type `STOP_LOSS` legs on a thin Testnet book (U10's question, which this does not answer).
+- **P166's invented prices were not close.** F9 priced each part at 0.97 of the limit it used (`2508.41`, `83833.77`, `80200.12`); the real parts filled at 0.8829, 0.8374 and 0.8418 of those limits (DERIVED, measured price over limit). Nothing in P166 or P167 depends on the invented figures (every assertion is an arithmetic identity over whatever the figures are), but a reader should not take F9's numbers for a measurement. They are still invented; these are not.
+
+### 4. The offline run over the real responses
+
+`settle_exit` over each stop leg's fills agreed with the order: quantity equal, total equal in value (ETH: `12.855381 + 11.25455 + 74.8494 + 18.6648 + 18.388944 + 18.117204 + 13.30056 = 167.430839`), fee zero in USDT. `Portfolio.book_partial_exit` then booked the part against a portfolio holding the entry as `Position(quantity=executed entry, entry_quote_total=the working leg's total)`.
+
+- **ETHUSDT, the one trade with a recorded remainder sale.** Order `2272092`: `0.68840000` for `1723.64345600`, one fill at `2503.84`, fee `0E-8` USDT. `close_position` takes the exact remainder of the entry cost, `1895.30828 - 187.546212 = 1707.762068`, and realises **`+15.88138800`**. **The trade is `-20.11537300 + 15.88138800 = -4.23398500`**, which equals `1723.643456 + 167.430839 - 1895.30828`, the whole trade by addition. Under R-OH-1 (1) the daily-loss limit would have seen the `-20.115373` on `2026-10-13`, the day of the stop (the stop's fills are stamped `02:57:31Z`), and the `+15.881388` on `2026-10-14` (the sale is stamped `06:32:11Z`). Under P166's accumulation it would have seen nothing for this trade until the bot itself sold the remainder and booked it, which it did not do here: the owner sold it by hand.
+- **BTCUSDT `5431129` and `7022204`.** No sale is on record, so **no last exit is computed and none is inferred**: the part is booked (`-141.05570820` and `-48.78291220`) and the remainders `0.01192000` and `0.01940000` have no booked exit here.
+
+### 5. What it does not show
+
+- **It does not show the bot selling a remainder at a venue.** Every sale above was the owner's, by hand. R-OH's attempts, dust close and hold have never run against a venue.
+- **It does not show the live-leg case.** All three legs were terminal when read.
+- **The S4 fills carried no commission**, so the fee subtraction in these figures subtracted zero. Every commission any capture records is still zero (the fee capture is unmet; live trading stays blocked).
+
+### 6. Findings recorded by this section
+
+- `M5o-217`: H5a read the three orders, their working legs and the one recorded sale with 14 GETs and no write; all were found, `EXPIRED` or `FILLED`, with zero commission; Testnet had not reset. MEASURED.
+- `M5o-218`: Over the real responses `settle_exit` agrees with each order's own total, the cost share divides exactly at `1E-8` for all three, and the parts realise `-20.11537300`, `-141.05570820` and `-48.78291220`; the one trade with a recorded remainder sale totals `-4.23398500` (the part `-20.115373` and the last exit `+15.881388`). MEASURED (figures), DERIVED (shares, realised).
+- `M5o-219`: The three stops filled 8.995%, 14.554% and 14.099% below their triggers, and P166's invented prices (0.97 of the limit) were not close to the measured 0.8829, 0.8374 and 0.8418 of it. DERIVED.
+- `M5o-220`: No sale order is on record against `5431129` or `7022204` in the S4 capture or anywhere in the tree; the owner's sales of their remainders are not in any capture, so those two trades have no last exit to compute. MEASURED (absence argued from presence: every line of the capture carrying the three list ids was read, and each is a placement, a refusal or the one boot-refusal line), UNMEASURED (the sales).
+
+## 113. M5o P167 H5b: the survey scored, and what it found unpinned (P167 C8)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **No venue call was made by the survey.** Section 111 committed the 22 mutations and their predicted kills before any ran, at `main` HEAD `ae56f4a`; the survey ran against `dd5d919`, which differs from it by that section alone.
+
+### 1. The two runs, and why there were two
+
+- **Run 1 HALTED after `m3`, on an instrument-input defect and not on a mutation.** `m1`, `m2` and `m3` had scored MATCH (2, 1 and 4 kills). `m4`'s prediction named the F9 test by `prefix:` without the count the harness requires (`prefix:TEXT|N`), so `parse_predicted` raised `ValueError: invalid literal for int()`. No kill was mis-scored; the worktree was removed and the primary tree was clean. **The count is the parameter count of the test, 3 (`order-1867449`, `order-5431129`, `order-7022204`)**, and was added to the spec; section 111's table shows the prediction without it. `M5o-221`.
+- **Run 2 (against `dd5d919`) COMPLETED, exit 0.**
+
+### 2. Run 2, whole
+
+`scripts/worktree_survey.py` in a detached worktree of `dd5d919` at `C:\Users\User\AppData\Local\Temp\p167_survey_wt`, outside the repository, with the credential slots blanked. **Proofs:** `trading_bot` and `tests` both imported from inside the worktree; the unmutated baseline green (984 passed over the 14 files); every one of the 22 restores shown SHA-equal to before; every copied file intact; `git worktree list` afterwards showing the main worktree only; the primary working tree clean throughout. Exit 0.
+
+| # | Label | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| 1 | `m1-the-share-rounds-down` | 2 | 2 | MATCH |
+| 2 | `m2-the-share-is-not-clamped-to-the-cost-left` | 1 | 1 | MATCH |
+| 3 | `m3-the-share-divides-by-what-is-left-not-what-was-bought` | 4 | 4 | MATCH |
+| 4 | `m4-the-last-exit-charges-the-whole-entry-cost` | 17 | 19 | MORE |
+| 5 | `m5-a-part-books-no-realised-figure` | 9 | 26 | MORE |
+| 6 | `m6-the-boots-part-credits-the-balance-again` | 3 | 3 | MATCH |
+| 7 | `m7-a-schema-6-record-that-sold-a-part-loads` | 1 | 1 | MATCH |
+| 8 | `m8-a-schema-6-file-may-carry-dust-closes` | 1 | 1 | MATCH |
+| 9 | `m9-the-dust-list-is-not-written` | 5 | 12 | MORE |
+| 10 | `m10-the-root-does-not-wire-the-dust-writer` | 1 | 1 | MATCH |
+| 11 | `m11-the-root-does-not-wire-persist-positions` | 1 | 2 | MORE |
+| 12 | `m12-a-foreign-fee-refuses-the-boot-again` | 2 | 2 | MATCH |
+| 13 | `m13-a-part-sold-record-beside-a-close-is-not-held` | 2 | 2 | MATCH |
+| 14 | `m14-reads-needed-spends-reads-on-a-held-record` | 1 | 1 | MATCH |
+| 15 | `m15-the-boot-hold-does-not-block-the-symbol` | 3 | 3 | MATCH |
+| 16 | `m16-the-executor-does-not-call-the-dust-writer` | 3 | 3 | MATCH |
+| 17 | `m17-the-boots-save-drops-the-dust-list` | 1 | 2 | MORE |
+| 18 | `m18-the-pending-closure-drops-the-dust-list` | 1 | 1 | MATCH |
+| 19 | `m19-the-ledger-closure-drops-the-dust-list` | 0 | 0 | MATCH |
+| 20 | `m20-the-boots-writes-are-not-sorted-by-fill-time` | 0 | 1 | MORE |
+| 21 | `m21-a-part-may-carry-no-cost-in-the-record` | 1 | 1 | MATCH |
+| 22 | `m22-the-fallback-entry-cost-spans-only-the-remainder` | 1 | 1 | MATCH |
+
+**22 of 22 scored: 16 MATCH, 6 MORE, 0 FEWER.** Predicted 60 kills, observed 89. No mutation killed fewer than predicted, so the halt rule never fired.
+
+### 3. The MORE rows, each diagnosed (a MORE is real coverage and is recorded)
+
+- `m4-the-last-exit-charges-the-whole-entry-cost`: predicted 17, observed 19. Beyond the prediction: `test_a_dust_writer_that_raises_costs_a_critical_and_not_the_close`, `test_the_dust_close_is_handed_to_the_writer_with_every_figure`.
+- `m5-a-part-books-no-realised-figure`: predicted 9, observed 26. Beyond the prediction: `test_a_partial_fill_books_its_part_here_as_on_the_live_path`, `test_a_resolved_unpriced_partial_books_its_part_from_one_fetch_and_releases`, `test_a_terminal_partial_fill_books_its_part_and_never_sells`, `test_a_dust_close_after_a_part_realises_each_in_turn`, `test_dust_closes_with_the_remainders_share_of_the_entry_cost_and_credits_nothing`, `test_f4_a_remainder_below_the_minimum_notional_closes_as_dust_with_no_trade`, `test_the_dust_close_is_handed_to_the_writer_with_every_figure`, `test_an_unknown_outcome_keeps_its_record_and_is_never_resent_blind`, `test_f3_every_attempt_failing_holds_the_position_once_with_the_part_already_booked`, `test_f2_a_remainder_sold_over_two_partial_attempts_is_three_bookings`, `test_a_partial_fill_books_its_part_and_keeps_the_rest`, `test_an_unpriced_partial_sell_books_its_part_from_its_fills_with_one_settlement_and_no_requery`, `test_close_position_books_the_remainders_share_and_the_trade_sums`, `test_f1_the_s4_shape_of_order_7022204_is_closed_by_one_sale_and_booked_exactly`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-1867449]`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-5431129]`, `test_f9_each_s4_shape_closes_with_a_realised_figure_equal_to_the_sum_of_its_bookings[order-7022204]`.
+- `m9-the-dust-list-is-not-written`: predicted 5, observed 12. Beyond the prediction: `test_a_version_six_file_carrying_dust_closes_is_corrupt`, `test_a_version_six_file_loads_with_no_cost_allocated_and_no_dust`, `test_a_version_six_record_carrying_exited_cost_is_corrupt`, `test_a_version_six_record_that_sold_a_part_is_refused_and_not_guessed`, `test_a_version_five_file_loads_with_nothing_sold`, `test_a_version_five_record_carrying_the_new_keys_is_corrupt`, `test_g9_a_file_with_no_save_time_skips_the_scan_once_and_says_so`.
+- `m11-the-root-does-not-wire-persist-positions`: predicted 1, observed 2. Beyond the prediction: `test_the_reconciler_is_wired_to_write_the_state_when_it_books_a_part`.
+- `m17-the-boots-save-drops-the-dust-list`: predicted 1, observed 2. Beyond the prediction: `test_a_remainder_closed_as_dust_is_persisted_and_reloaded_with_its_quantity`.
+- `m20-the-boots-writes-are-not-sorted-by-fill-time`: predicted 0, observed 1. Beyond the prediction: `test_bookings_are_applied_in_ascending_fill_time`.
+
+- **`m4`, `m9`, `m17`** are reach errors of the cheap kind: the prediction listed the tests the session was sure of, and the mutated line sits on a path (the last exit's figure, the dust list's write, the boot's save) that more of the new tests drive than the table named. `m4`'s extras are the two dust-writer tests of C4, which book a dust close through the same `_realised_from_total`.
+- **`m5` (observed 26 against 9)** is the widest, and it is the property R-OH-1 (1) exists for: a part books a realised figure, and about every test that books one now asserts it, in `test_executor.py` (Site A, Site B and the resolution), `test_reconciliation_driver.py` and `test_remainder_exit.py` as well as the ones named.
+- **`m11` (observed 2 against 1) is a finding about the pin and not a reach error.** The extra kill is `TestTheScanWatermark::test_the_reconciler_is_wired_to_write_the_state_when_it_books_a_part`, a P166 test that reaches the writer through `system.reconciler._persist_positions` and calls it. **The wiring was already pinned**; `TestTheReconcilersPartReachesDisk` pins it end to end (a real pass, the file read), and the two agree. **The abstention declared for `test_a_restart_after_the_pass_does_not_book_the_part_a_second_time` held**: with the wiring dropped it still passes, because the second boot books the part once from the venue's fills (`M5o-216`'s reasoning, now MEASURED).
+- **`m20` (observed 1 against 0) CORRECTS a prediction, and the prediction was wrong.** Section 111 said no test pins the boot's ascending fill-time pass. `TestTheBootResolvesRestoredRecords::test_bookings_are_applied_in_ascending_fill_time` does, for EXITS (it is I9's test). **What stays unpinned is narrower:** the MERGE of a part with an exit, since that test books two exits and no part. A part's day is what R4 puts it on, and a part booked out of order with an exit lands in the wrong day's ledger. `M5o-222`.
+
+### 4. Crash-class kills
+
+**14 of the 89 kills are CRASHES, not assertions** (`M5i-115`): the mutation made the test raise something other than an assertion failure, which the harness counts because a test whose contract is that nothing raises fails by the exception escaping. A reader scoring by `[kill]` alone would count 75. They are:
+
+- `m5-a-part-books-no-realised-figure`: `test_f6_the_restored_remainder_is_sold_on_the_symbols_first_candle_and_the_trade_books` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_g9_a_file_with_no_save_time_skips_the_scan_once_and_says_so` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_lossless_values_are_normalised_and_nothing_else_moves` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_dust_close_is_persisted_and_reloaded_with_its_quantity_exact` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_six_file_carrying_dust_closes_is_corrupt` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_six_file_loads_with_no_cost_allocated_and_no_dust` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_six_record_carrying_exited_cost_is_corrupt` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_six_record_that_sold_a_part_is_refused_and_not_guessed` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_five_file_loads_with_nothing_sold` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_a_version_five_record_carrying_the_new_keys_is_corrupt` raised `KeyError`
+- `m9-the-dust-list-is-not-written`: `test_only_the_named_symbols_records_are_removed_and_the_rest_kept_byte_for_byte` raised `KeyError`
+- `m12-a-foreign-fee-refuses-the-boot-again`: `test_a_held_record_rides_the_next_boot_and_is_still_held` raised `trading_bot.core.exceptions.ConfigError`
+- `m12-a-foreign-fee-refuses-the-boot-again`: `test_a_part_whose_fee_is_in_another_asset_holds_the_symbol_and_books_nothing` raised `trading_bot.core.exceptions.ConfigError`
+- `m13-a-part-sold-record-beside-a-close-is-not-held`: `test_a_part_sold_record_beside_a_pending_close_holds_the_symbol_without_reading` raised `trading_bot.core.exceptions.ConfigError`
+
+### 5. What the survey established, and what it did not
+
+- **Established, MEASURED:** the share's rounding direction, clamp and denominator (`m1` to `m3`), the last exit's exact remainder (`m4`), the part's realised figure (`m5`), the boot's ledger-only credit (`m6`), the loader's three refusals (`m7`, `m8`, `m21`), the dust list's write and the root's and the executor's wiring of it (`m9`, `m10`, `m16`), the boot's and the pending closure's carry of it (`m17`, `m18`), both boot holds and the symbol block (`m12` to `m15`), and the fallback entry cost (`m22`) are each held by at least one test that fails when its line is mutated.
+- **UNPINNED, MEASURED:** `m19`. The `_persist_ledger` closure rebuilds the whole state and its `dust_closes` line can be dropped with no test failing. The driver's ledger writer is reached by a reconciler-booked EXIT, and no test drives one through the root with a dust close on disk. The carry is pinned for the other two writers.
+- **UNPINNED, REASONED from `m20`:** the merge of a part with an exit in the boot's ascending pass (above).
+- **Nothing here ran against a venue.** The fill prices in every fixture are invented except where section 112 reads them; the attempt bound of 5 stays a PLACEHOLDER and UNMEASURED.
+
+### 6. The follow-up, with its predictions committed BEFORE it is written or run
+
+Two pins close the two unpinned items, in a tests-only commit (C9), and a two-mutation survey scores them. **Predicted before either exists:**
+
+| # | Mutation | File | Predicted kills | Abstentions |
+|---|---|---|---|---|
+| m19b | the `_persist_ledger` closure drops `dust_closes` (section 111's `m19`, unchanged) | `src/trading_bot/engine/modes.py` | `test_a_whole_exit_the_reconciler_books_keeps_the_dust_closes_already_on_disk` | every other test, as before |
+| m23 | the boot's writes sort bookings before parts, each by fill time (`key=(isinstance(item[1], tuple), item[0])`) | `src/trading_bot/engine/modes.py` | `test_a_part_and_an_exit_are_booked_in_fill_time_order_across_days` | `test_bookings_are_applied_in_ascending_fill_time`: it books two exits, which the key keeps in time order |
+
+The new tests: (1) a restored position, a dust close already on disk, the venue then reporting the stop leg FILLED in full, one reconciler pass, and the FILE read: the dust list is still there, the position is gone and the ledger holds the exit; (2) at one boot a part filled on 2026-09-20 and an exit filled on 2026-09-21, the part's symbol first in the store: the ledger is the exit's figure on the 21st and the history holds the part's `-27.34146200` on the 20th. Two docstrings made false are corrected in the same commit: the second pin's *"the ledger doubles"* (`M5o-216`) and the P166 wiring test's *"A booked part books no realised figure"*.
+
+### 7. Findings recorded by this section
+
+- `M5o-221`: the P167 survey scored 22 of 22 with 16 MATCH and 6 MORE, none FEWER (predicted 60, observed 89; 14 kills crash-class), after one halt that was an instrument-input defect (a `prefix:` prediction without its count). MEASURED.
+- `M5o-222`: the boot's ascending fill-time pass IS pinned for exits, which corrects section 111's prediction that nothing pins it; the merge of a part with an exit across days is not. MEASURED.
+- `M5o-223`: the `persist_positions` wiring was already pinned by a P166 test; the end-to-end pin duplicates its subject and adds the file read, and `m11` kills both. MEASURED.
+- `M5o-224`: the `_persist_ledger` closure's carry of the dust list is pinned by no test (`m19`, observed 0). MEASURED.
