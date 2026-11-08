@@ -244,6 +244,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from trading_bot.core.models import (
         Balance,
         Candle,
+        DustClose,
         ExitSettlement,
         HeldExit,
         Money,
@@ -3357,6 +3358,25 @@ async def live_system(
                         )
                     )
 
+                def _record_dust(dust: DustClose) -> None:
+                    """Hold a remainder the bot closed as dust, for good. R-OH-1 (5).
+
+                    Appended to the list EVERY save carries (``dust_closes``) and never pruned,
+                    and written by the save that follows it: the executor persists right after
+                    handing it over, in the same write that deletes the position. The ledger is
+                    not touched here (the close already booked its figure).
+                    """
+                    dust_records.append(
+                        store.DustCloseRecord(
+                            symbol=dust.symbol,
+                            entry_bar_time=dust.entry_bar_time,
+                            quantity=dust.quantity,
+                            reason=dust.reason,
+                            realised=dust.realised,
+                            closed_at=dust.closed_at,
+                        )
+                    )
+
                 def _persist_ledger(ledger: Ledger) -> None:
                     """Write the accrued ledger, preserving the pending set.
 
@@ -3447,6 +3467,9 @@ async def live_system(
                     ),
                     persist_pending=_persist_pending,
                     record_orphan=_record_orphan,
+                    # R-OH-1 (5): a remainder closed as dust is kept for good, in the list every
+                    # save carries.
+                    record_dust=_record_dust,
                     # M5o H5 (R-OH (3)): each symbol's venue filters, which decide whether the
                     # unsold remainder of a partly executed exit is sold or is dust -- the
                     # same objects the risk manager's pair contexts hold.

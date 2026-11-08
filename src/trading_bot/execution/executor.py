@@ -47,6 +47,7 @@ from trading_bot.core.exceptions import (
     OrderNotFoundError,
 )
 from trading_bot.core.models import (
+    DustClose,
     ExitSettlement,
     HeldExit,
     Money,
@@ -342,6 +343,7 @@ _EVENT_REMAINDER_HELD = "remainder_unsold_held"
 #: not be closed and the position is held (CRITICAL).
 _EVENT_CLOSE_DUST_BOOKED = "close_dust_booked"
 _EVENT_CLOSE_DUST_FAILED = "close_dust_failed"
+_EVENT_CLOSE_DUST_RECORD_FAILED = "close_dust_record_failed"
 
 #: The working leg expired: the venue ANSWERED and said nothing filled, so no
 #: trade happened. Its own reason rather than reusing an existing one, because
@@ -799,6 +801,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     #: ``execution/`` never imports ``persistence/``, for the reason ``PendingWriter`` states.
     OrphanWriter = Callable[[OrphanSale], None]
 
+    #: Hands the composition root a remainder closed as DUST (M5o P167, R-OH-1 (5)). The root
+    #: persists it in the list of dust closes, which is never pruned; ``execution/`` never imports
+    #: ``persistence/``, for the reason ``PendingWriter`` states.
+    DustWriter = Callable[[DustClose], None]
+
 
 @dataclass(frozen=True, slots=True)
 class _EntryFill:
@@ -869,6 +876,7 @@ class OrderExecutor:
         settlement_bounds: CallBounds,
         persist_pending: PendingWriter | None = None,
         record_orphan: OrphanWriter | None = None,
+        record_dust: DustWriter | None = None,
         restored_pending: Sequence[Pending] = (),
         entry_retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -944,6 +952,10 @@ class OrderExecutor:
         #: composition root supplies the real one, and it writes before the close record's
         #: release persists the state.
         self._record_orphan = record_orphan
+        #: R-OH-1 (5). ``None`` means the dust close is LOGGED (``close_dust_booked``) and kept
+        #: nowhere else, which is what a caller that predates the hook gets; the composition root
+        #: supplies the real one, and it writes before the close's own persist.
+        self._record_dust = record_dust
         self._pending: dict[str, Pending] = {record.symbol: record for record in restored_pending}
         #: THE RETENTION TRACKER, ruled by the project owner: symbol -> the
         #: symbol's OWN candles seen since its close first deferred settlement.
@@ -3416,15 +3428,21 @@ class OrderExecutor:
 
         The realised figure is the exact remainder of the entry cost the parts were not
         allocated, negated (``Portfolio.close_dust``), so the dust's cost is a loss the ledger
-        carries. It is recorded on the ``close_dust_booked`` line, which is the durable record:
-        the store keeps no trade history and the position is deleted. A position whose cost
-        basis is unknown cannot be
-        closed against it, and is HELD with a ``CRITICAL`` (once: the scan skips a held position).
+        carries. It is recorded on the ``close_dust_booked`` line and, from M5o P167 (R-OH-1
+        (5)), handed to the root's ``record_dust`` writer, which persists it in the list of dust
+        closes: the store keeps no trade history and the position is deleted, so that list is the
+        durable record H4's base reconciliation reads. **THE WRITER IS CALLED BEFORE THE CLOSE'S
+        OWN PERSIST**, so the same save carries the deletion and the dust; a writer that raises is
+        a ``CRITICAL`` (``close_dust_record_failed``) naming every figure, and the close stands,
+        because the ledger is already right and the position is already gone. A position whose
+        cost basis is unknown cannot be closed against it, and is HELD with a ``CRITICAL`` (once:
+        the scan skips a held position).
         """
         symbol = position.symbol
         dust = position.quantity
+        closed_at = utc_now()
         try:
-            realised = self._portfolio.close_dust(symbol, now=utc_now())
+            realised = self._portfolio.close_dust(symbol, now=closed_at)
         except Exception as exc:
             position.hold_settlement()
             _log.critical(
@@ -3458,6 +3476,35 @@ class OrderExecutor:
                 "candle_time": candle.close_time.isoformat(),
             },
         )
+        if self._record_dust is not None:
+            try:
+                self._record_dust(
+                    DustClose(
+                        symbol=symbol,
+                        entry_bar_time=position.entry_bar_time,
+                        quantity=dust,
+                        reason=reason,
+                        realised=realised,
+                        closed_at=closed_at,
+                    )
+                )
+            except Exception as exc:
+                _log.critical(
+                    "%s: the dust close could not be recorded; it is on this line only",
+                    symbol,
+                    extra={
+                        "event": _EVENT_CLOSE_DUST_RECORD_FAILED,
+                        "symbol": symbol,
+                        "dust_quantity": dust,
+                        "reason": reason,
+                        "realised": realised,
+                        "entry_bar_time": position.entry_bar_time.isoformat(),
+                        "closed_at": closed_at.isoformat(),
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "candle_time": candle.close_time.isoformat(),
+                    },
+                )
         self._persist_quietly(tuple(self._pending.values()), symbol)
 
     def _go_naked(self, signal: Signal, position: Position, candle: Candle, reason: str) -> None:

@@ -768,6 +768,24 @@ class OrphanSale(_Frozen):
     order_time: datetime
 
 
+class DustClose(_Frozen):
+    """A remainder the bot closed as DUST, handed to the composition root to be persisted. R-OH-1 (5).
+
+    The position is deleted by the close and the store keeps no trade history, so this is the
+    only durable record that base was left behind: the symbol and the entry bar that name the
+    position, the ``quantity`` left unsold, the ``reason`` (the filter that made it dust), the
+    ``realised`` figure the close booked (the exact remainder of the entry cost, negated) and
+    when. H4's reconciliation of the account's base against the bot's records reads the list.
+    """
+
+    symbol: str
+    entry_bar_time: datetime
+    quantity: Money = Field(gt=0)
+    reason: str
+    realised: Money
+    closed_at: datetime
+
+
 class PendingBooking(_Frozen):
     """A SALE that happened and has not been booked, because a leg of it is not measured. R-OG, R-OG-1.
 

@@ -7476,3 +7476,104 @@ class TestTheBootBooksAPartlyExecutedLeg:
         with pytest.raises(ConfigError, match="free"):
             async with live_system(settings, client=client, stream=FakeStream()):
                 pass  # pragma: no cover - the boot refuses before the body runs
+
+
+class TestADustCloseSurvivesARestart:
+    """M5o P167 (R-OH-1 (5)): a remainder closed as dust is a quantity ON DISK, and reloads exact."""
+
+    async def test_a_remainder_closed_as_dust_is_persisted_and_reloaded_with_its_quantity(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """FIXTURE D, end to end through the root, the store and the real executor.
+
+        A record that sold 0.0221 of 0.0231 is restored (its legs cancelled, base 0.001 held); the
+        executor's first candle at a price of 5000 finds the remainder worth 5 against a minimum
+        notional of 10 and closes it as dust, sending nothing. The same save deletes the position
+        and carries the dust, which `store.load` returns with its quantity as the exact string
+        `0.00100000`. The realised figure is the exact remainder of the entry cost the part was
+        not allocated, negated: -(1388.312772 - 1300) = -88.312772. MUTATION: do not wire
+        `record_dust` in the root (the list stays empty and the position is simply gone); write the
+        list before the position's deletion is persisted (a restart sees both); prune it.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        sold = _record().model_copy(
+            update={
+                "exited_quantity": D("0.02210000"),
+                "exited_net_quote": D("1000.00000000"),
+                "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("1300.00000000"),
+            }
+        )
+        earlier = store.DustCloseRecord(
+            symbol="ETHUSDT",
+            entry_bar_time=_LIST_BAR,
+            quantity=D("0.00000500"),
+            reason="the remainder rounds to nothing on the lot step",
+            realised=D("-0.40000000"),
+            closed_at=_LIST_BAR,
+        )
+        store.save(store.PersistedState(positions=(sold,), dust_closes=(earlier,)))
+        client = _ResolvingRootClient(
+            legs=_cancelled_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(D("0.00100000")),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger="trading_bot.execution.executor"):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert system.portfolio.positions[SYMBOL].quantity == D("0.00100000")
+                await system.executor(candle("5000"))
+                assert SYMBOL not in system.portfolio.positions
+
+        assert "create_order" not in client._journal  # no trade is invented
+        after = store.load()
+        assert after is not None
+        assert after.positions == ()
+        # The earlier close (another symbol, already on disk) rides the same save: the closure
+        # seeds its list from the file and appends, never replaces.
+        assert [d.symbol for d in after.dust_closes] == ["ETHUSDT", SYMBOL]
+        assert after.dust_closes[0] == earlier
+        dust = after.dust_closes[1]
+        assert dust.symbol == SYMBOL
+        assert dust.quantity == D("0.00100000")
+        assert str(dust.quantity) == "0.00100000"
+        assert "minimum notional" in dust.reason
+        assert dust.realised == D("-88.3127720000")
+        assert dust.closed_at.tzinfo is not None
+
+    async def test_the_boots_own_save_carries_the_dust_closes_already_on_disk(
+        self, tmp_path: Path
+    ) -> None:
+        """A boot that resolves a record saves once, and that save must not erase the dust list.
+
+        The seed is a file with one dust close and one open position whose list still rests, so
+        the boot restores it and writes the resolved state. MUTATION: drop `dust_closes` from the
+        boot's `PersistedState(...)` (a restart erases the reconciliation record the owner ruled
+        must be kept).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        kept = store.DustCloseRecord(
+            symbol="ETHUSDT",
+            entry_bar_time=_LIST_BAR,
+            quantity=D("0.00000500"),
+            reason="the remainder rounds to nothing on the lot step",
+            realised=D("-0.40000000"),
+            closed_at=_LIST_BAR,
+        )
+        store.save(store.PersistedState(positions=(_record(),), dust_closes=(kept,)))
+        client = _ResolvingRootClient(
+            legs=[
+                _leg(_W, OrderStatus.FILLED, _QTY),
+                _leg(_SL, OrderStatus.NEW),
+                _leg(_TP, OrderStatus.NEW),
+            ],
+            order_lists=[_our_list()],
+            balances=_balances_with_base(_QTY),
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert SYMBOL in system.portfolio.positions
+            boot_saved = store.load()
+
+        assert boot_saved is not None
+        assert boot_saved.dust_closes == (kept,)

@@ -75,6 +75,19 @@ def _state(*, open_day: str = OPEN_DAY, lifetime: str | None = LIFETIME) -> stor
             date(2026, 9, 14): store.DayRecord(realised=D(DAY_10), trades_count=4),
         },
         lifetime_realised=None if lifetime is None else D(lifetime),
+        # M5o P167 (R-OH-1 (5)): a dust close at a coarser exponent than the ledger's, which this
+        # tool does not touch (it normalises the ledger, the history and the lifetime only) and
+        # which a save through `model_copy` must carry through.
+        dust_closes=(
+            store.DustCloseRecord(
+                symbol="BTCUSDT",
+                entry_bar_time=datetime(2026, 9, 20, 10, 0, tzinfo=timezone.utc),
+                quantity=D("0.00000500"),
+                reason="the remainder rounds to nothing on the lot step",
+                realised=D("-0.4000000000"),
+                closed_at=datetime(2026, 9, 20, 10, 9, tzinfo=timezone.utc),
+            ),
+        ),
     )
 
 
@@ -159,6 +172,10 @@ class TestNormalising:
         # Everything else is the same bytes: positions, pending, dates, counts.
         assert after["positions"] == before["positions"]
         assert after["pending"] == before["pending"]
+        # P167 (R-OH-1 (5)): the dust list rides the tool's save untouched, exponent included.
+        # MUTATION: rebuild the state without `dust_closes` (the list is erased by a whole-file save).
+        assert before["dust_closes"] != []
+        assert after["dust_closes"] == before["dust_closes"]
         assert after["ledger"]["pnl_date"] == before["ledger"]["pnl_date"]
         assert after["ledger"]["trades_count"] == before["ledger"]["trades_count"]
         assert after["daily_history"]["2026-09-10"]["trades_count"] == 2

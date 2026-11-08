@@ -67,6 +67,17 @@ OTHER_PLACEMENT = store.PendingRecord(
 )
 
 
+def _dust(symbol: str) -> store.DustCloseRecord:
+    return store.DustCloseRecord(
+        symbol=symbol,
+        entry_bar_time=BAR,
+        quantity=D("0.00000500"),
+        reason="the remainder rounds to nothing on the lot step",
+        realised=D("-0.40000000"),
+        closed_at=BAR,
+    )
+
+
 def _state() -> store.PersistedState:
     """BTC: a position and a close. ETH: a placement. SOL: a position.
 
@@ -80,6 +91,10 @@ def _state() -> store.PersistedState:
             realised_pnl=D("-12.50000000"), pnl_date=date(2026, 9, 20), trades_count=2
         ),
         lifetime_realised=D("100.50000000"),
+        # M5o P167 (R-OH-1 (5)): a dust close for the symbol that is released AND one for the
+        # symbol that is kept. A dust close is never pruned (H4's base reconciliation reads
+        # every one), so a release removes neither.
+        dust_closes=(_dust(SYMBOL), _dust(KEPT)),
     )
 
 
@@ -311,6 +326,10 @@ class TestTheRelease:
             return json.dumps(others, sort_keys=True)
 
         assert kept(before) == kept(after)
+        # P167: both dust closes survive the release, the released symbol's included.
+        # MUTATION: drop `dust_closes` from the rebuilt state, or prune the released symbol's.
+        assert [d["symbol"] for d in after["dust_closes"]] == [SYMBOL, KEPT]
+        assert after["dust_closes"] == before["dust_closes"]
         assert after["saved_at"] is not None
         assert after["saved_at"] == before["saved_at"]
         assert after["ledger"] == before["ledger"]

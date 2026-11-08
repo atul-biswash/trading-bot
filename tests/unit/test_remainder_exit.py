@@ -14,6 +14,7 @@ that expired short. Each test names the mutation it exists for.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -28,7 +29,16 @@ from trading_bot.core.enums import (
     ProtectionState,
 )
 from trading_bot.core.exceptions import ExchangeConnectionError
-from trading_bot.core.models import Candle, Fee, Order, OrderRequest, Position, SymbolInfo, Trade
+from trading_bot.core.models import (
+    Candle,
+    DustClose,
+    Fee,
+    Order,
+    OrderRequest,
+    Position,
+    SymbolInfo,
+    Trade,
+)
 from trading_bot.core.portfolio import Portfolio
 from trading_bot.exchange.ids import close_client_order_id
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
@@ -243,6 +253,7 @@ def _executor(
     info: SymbolInfo | None = None,
     persisted: list[tuple[Any, ...]] | None = None,
     symbol: str = SYMBOL,
+    record_dust: Callable[[DustClose], None] | None = None,
 ) -> OrderExecutor:
     async def no_sleep(_seconds: float) -> None:
         return None
@@ -253,6 +264,7 @@ def _executor(
         budget=DispatchBudget(deadline_s=9.0),
         settlement_bounds=CallBounds(timeout_s=3.0, attempts=1),
         persist_pending=None if persisted is None else persisted.append,
+        record_dust=record_dust,
         sleep=no_sleep,
         symbol_infos={symbol: info} if info is not None else None,
     )
@@ -670,6 +682,68 @@ class TestDust:
         assert len(dust) == 1
         assert vars(dust[0]).get("dust_quantity") == D("0.00002000")
         assert "minimum notional" in str(vars(dust[0]).get("reason"))
+
+    async def test_the_dust_close_is_handed_to_the_writer_with_every_figure(self) -> None:
+        """R-OH-1 (5): the dust is a quantity the root can persist, not only a log line.
+
+        The F4 fixture: 0.02325 of 0.02327 sold as a part for 1820 (fee 1.82), leaving 0.00002
+        below the minimum notional. The part's share is 1866.2567924 x 0.02325 / 0.02327 =
+        1864.65279 exactly, so the part realised -46.47279 and the dust close takes the exact
+        remainder: -(1866.2567924 - 1864.65279) = -1.6040024. They sum to the old whole-trade
+        figure -48.0767924. MUTATION: do not call the writer; call it with the wrong quantity
+        (the position's, not the dust: here the same, so the fixture also holds the reason and the
+        realised figure); call it before the close (a record for a close that then failed).
+        """
+        portfolio = _held_after_a_part(
+            part="0.02325000", part_total="1820.00000000", part_fee="1.82000000"
+        )
+        venue = ScriptedVenue(legs=_legs(), sales=[])
+        written: list[DustClose] = []
+        executor = _executor(venue, portfolio, info=_info(), record_dust=written.append)
+
+        await executor(_bar(0))
+
+        assert len(written) == 1
+        dust = written[0]
+        assert (dust.symbol, dust.entry_bar_time) == (SYMBOL, ENTRY_BAR)
+        assert dust.quantity == D("0.00002000")
+        assert "minimum notional" in dust.reason
+        assert dust.realised == D("-1.60400240")
+        assert dust.closed_at.tzinfo is not None
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("-48.07679240")
+
+    async def test_a_dust_writer_that_raises_costs_a_critical_and_not_the_close(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The ledger is already right and the position already gone, so the close stands.
+
+        The CRITICAL carries every figure, so an operator can enter the dust by hand. MUTATION:
+        let the exception escape (the candle handler would log a failure and the persist would
+        not run); swallow it silently.
+        """
+
+        def broken(_dust: DustClose) -> None:
+            raise OSError("disk full")
+
+        portfolio = _held_after_a_part(
+            part="0.02325000", part_total="1820.00000000", part_fee="1.82000000"
+        )
+        venue = ScriptedVenue(legs=_legs(), sales=[])
+        executor = _executor(venue, portfolio, info=_info(), record_dust=broken)
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            await executor(_bar(0))
+
+        assert SYMBOL not in portfolio.positions
+        failed = _records(caplog, "close_dust_record_failed")
+        assert len(failed) == 1
+        assert failed[0].levelno == logging.CRITICAL
+        assert vars(failed[0]).get("dust_quantity") == D("0.00002000")
+        assert vars(failed[0]).get("realised") == D("-1.60400240")
+        assert vars(failed[0]).get("error_type") == "OSError"
+        assert len(_records(caplog, "close_dust_booked")) == 1
 
     async def test_a_remainder_below_the_lot_step_is_dust_too(self) -> None:
         """A step of 0.001 leaves nothing of 0.0005. MUTATION: drop the step test."""

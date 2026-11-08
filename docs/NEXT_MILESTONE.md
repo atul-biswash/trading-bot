@@ -2791,6 +2791,11 @@ indexed below.
 > `state.model_copy(update=...)`, which carries every field they do not name (REASONED from reading the two call sites; **no
 > test pins that for the tools until C4 of P167**, which writes the list and adds the carry-through tests). **What survives:** the
 > item entire, and R-OG-3's `keep_saved_at`, untouched. The instance lock is not edited.
+>
+> **ANNOTATED AT M5o P167 (C4): THE CARRY-THROUGH IS NOW PINNED.** `tests/unit/test_release_position.py` seeds a dust close for
+> the released symbol and one for the kept symbol and asserts both survive the release byte for byte, and
+> `tests/unit/test_normalize_ledger_exponents.py` seeds one at a coarser exponent and asserts the normaliser leaves it exactly
+> as it was. The sentence above that said no test pinned it is true of C3 and no longer of the tree.
 
 > **ANNOTATED AT M5o P166 (C3, R-OG-3): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit edits `store.save`: it gains a
 > keyword-only `keep_saved_at`, default false, and both tools above pass it true, so a tool's save carries the file's
@@ -3639,6 +3644,12 @@ that.
 > live at serialisation time like `orphan_records`, so a dust close (R-OH-1 (5)) rides every save. **What survives:** the carry
 > `pending=persisted.pending` is untouched, and a dust close is not a pending placement. The writer that fills the list is a
 > later commit of P167 (C4); this one only makes sure no save can erase it.
+>
+> **FIRED AT M5o P167 (C4, R-OH-1 (5)) AND REAFFIRMED BY CONTENT.** The writer landed: a sibling closure, `_record_dust`, appends
+> to the list the two closures above already read, and the executor hands it each remainder it closes as dust. Neither
+> closure's own text changed in C4. **What survives:** the carry `pending=persisted.pending`, and that a dust close is not a
+> pending placement. Pinned by `TestADustCloseSurvivesARestart` in `tests/unit/test_modes.py`, which reloads the quantity as
+> the exact string and shows an earlier close riding the same save.
 
 > **FIRED AT M5o P164 (C5, `f4eff5b`) AND RECORDED AT ITS CLOSING AUDIT (`docs/RUN_LEDGER.md` section 102); REAFFIRMED BY
 > CONTENT.** Both closures now name `orphan_sales=tuple(orphan_records)`, a list the root holds, seeds from the file and
