@@ -1064,6 +1064,14 @@ unprotected position and refused entries while a thin book is retried. **The cou
 operator's retry, as for `failed_settlement_passes`. **UNMEASURED:** how many attempts a thin Testnet book needs; nothing has
 sold a remainder at a venue. The owner's to change.
 
+> **ANNOTATED AT M5o P167 (C10): THE BOUND IS RATIFIED AT 5, AND "THE OWNER'S TO CHANGE" HAS BEEN EXERCISED ONCE, TO KEEP IT.** The
+> owner's R-OH-1 (2), verbatim: *"The attempt bound is 5, one attempt per bar of the position's own timeframe; H7 measures it."*
+> The status line above, **PLACEHOLDER -- NOT MEASURED**, stays true of the evidence and is now a ruled number rather than the
+> executing session's proposal. **What survives:** every sentence above about what it bounds and what too tight and too loose
+> cost, and that it is unmeasured: H7 is the item that measures it. `docs/RUN_LEDGER.md` section 112 read three real partly
+> executed stops (the market-type `STOP_LOSS` legs filled 8.995, 14.554 and 14.099 percent below their triggers), but no remainder
+> was sold by the bot at a venue, so the number of attempts a thin book needs is still unobserved.
+
 ---
 
 ## The coherence constraint

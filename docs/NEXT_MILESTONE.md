@@ -3558,6 +3558,22 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > venue; H5a's read-only GET of orders `1867449`, `5431129` and `7022204` has not been made. Recorded in `docs/RUN_LEDGER.md` sections
 > 107 to 109.
 
+> **ANNOTATED AT M5o P167 (C10), UNDER R-OH-1: THREE SENTENCES OF THE ANNOTATION ABOVE ARE NO LONGER TRUE.** *"The cost basis is
+> ACCUMULATED, so the realised figure of the whole trade is booked once at the last exit"* is false: the owner ruled allocation, and
+> each part books its own realised figure when it is booked (`d6db31c`), against its share of the entry cost, with the last exit
+> taking the exact remainder. *"`REMAINDER_ATTEMPT_LIMIT` (5, PLACEHOLDER ...)"* is ratified at 5 (R-OH-1 (2)), with H7 to measure
+> it. *"H5a's read-only GET ... has not been made"* is false: it was made at `2026-11-08T22:55Z` (`docs/RUN_LEDGER.md` section 112).
+> **Also built:** the dust close is persisted as a quantity in a never-pruned list (`53802d9`, schema 7); a part whose fee cannot be
+> subtracted, and a part-sold record beside a pending close, hold their symbol at boot and do not refuse it (`c3fbcb0`); a strategy
+> `CLOSE` during a remainder sale is refused (already built at P166, ratified). **What the real responses say (section 112):** all
+> three orders exist; the stop legs filled 8.995, 14.554 and 14.099 percent below their triggers; settlement agrees with each order's
+> total; the parts realise `-20.115373`, `-141.0557082` and `-48.7829122`. **What stays OPEN, and is the owner's or H7's:** (a) a part
+> with an unknown entry cost is refused and retried with no bound other than H1's entry settlement (`M5o-203`), where a whole sale
+> becomes a pending booking; (b) a part-sold record whose remainder is under the lot step, found at boot with its legs cancelled, is
+> classified `Gone` and dropped unbooked at `CRITICAL` (`M5o-208`); (c) the close record beside a held symbol is left for Site B
+> (`M5o-211`); (d) the attempt bound is unmeasured and nothing has sold a remainder at a venue; (e) `STOP_LOSS` against
+> `STOP_LOSS_LIMIT` is still the review's. Recorded in `docs/RUN_LEDGER.md` sections 110 to 114.
+
 *Arming condition:* **whoever next edits `build_placement` in `execution/placement.py`, which fixes the protective leg types, or rules on N6's preconditions.**
 
 ### U13. OPEN: `close_sold_unbooked` after a venue "Internal error" on the entry fill read -- added at M5m P152 (post-M5m)

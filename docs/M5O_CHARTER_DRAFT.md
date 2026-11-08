@@ -397,3 +397,16 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 5. **(7) holds by symbol with the record kept and no `Position`**, the shape Q5(b) gave an exit the ledger cannot book: the record stays on disk, the symbol is blocked, one `CRITICAL` is logged under the existing event `boot_symbol_blocked`, and the boot does not refuse. The other pairs trade. The part is not booked in the first case (its fee cannot be subtracted) and the record is not mutated in either, so the operator's release tool reads exactly what the venue left. A part-sold record beside a pending close keeps the close record, which Site B then meets with no position beside it, as R-OG-1 (b) already provides.
 6. **(2), (4) and (6) are already what the tree does and need no code.** The bound is 5 and counted one attempt per bar of the symbol's own candles; the bot's own booking saves advance the watermark; a strategy `CLOSE` is refused `close_exit_in_progress` while a remainder is being sold. Each is pinned by the tests P166 landed, and this prompt adds none for them.
 7. **H5a is separate.** The read-only GETs of orders `1867449`, `5431129` and `7022204` are authorised for P167 and are recorded in the ledger with the offline settlement and allocation run over them.
+
+> **ANNOTATED AT P167 (C10): R-OH-1 IS BUILT, AND READINGS 2 AND 7 ABOVE ARE NOW A RECORD.** Built in `d6db31c` (allocation, the
+> exact last exit, schema 7), `53802d9` (the dust close persisted), `c3fbcb0` (the boot holds by symbol), `ae56f4a` and `ff4de93` (the
+> pins), with the survey in `docs/RUN_LEDGER.md` sections 111, 113 and 114 and H5a in section 112, which was made at `2026-11-08T22:55Z`
+> and found all three orders. **Reading 2 stands as built** (a part with no cost basis is refused, retried by the pass or the bar,
+> and at boot refused in the decide phase), and its open edge is `M5o-203`: nothing bounds the retry other than H1's entry
+> settlement pricing the entry, where a whole sale becomes a pending booking and a part has none. **Reading 4's "never pruned" list
+> is built**, and its open edge is `M5o-208`: a part-sold record whose remainder is under the lot step, found at boot with its legs
+> cancelled, is classified `Gone` and dropped unbooked, so that dust is never recorded. **Reading 7's hold keeps the close record
+> for Site B** (`M5o-211`), which is unmeasured. Section 16's annotation at C11 (*"built as (A), accumulation"*) is the record of
+> P166 and stays standing. **Still the owner's:** the three edges above; whether the attempt bound, measured by H7, stays 5; and
+> `M5o-203`'s question of a pending booking for a part. **Rulings (2), (4) and (6) of R-OH-1 needed no code**, and the P166 tests
+> that pin them are named in the ledger.

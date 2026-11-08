@@ -10183,3 +10183,32 @@ The new tests: (1) a restored position, a dust close already on disk, the venue 
 - `M5o-222`: the boot's ascending fill-time pass IS pinned for exits, which corrects section 111's prediction that nothing pins it; the merge of a part with an exit across days is not. MEASURED.
 - `M5o-223`: the `persist_positions` wiring was already pinned by a P166 test; the end-to-end pin duplicates its subject and adds the file read, and `m11` kills both. MEASURED.
 - `M5o-224`: the `_persist_ledger` closure's carry of the dust list is pinned by no test (`m19`, observed 0). MEASURED.
+
+## 114. M5o P167 H5b: the follow-up survey scored (P167 C10)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **No venue call was made.** Section 113 committed the predictions for the two mutations below, and for the two tests that were to kill them, at `83a1977`, before the tests existed; the tests landed at `ff4de93` with a full bare gate (5929 passed, 4 skipped); the survey ran against `ff4de93`.
+
+### 1. The run
+
+`scripts/worktree_survey.py` in a detached worktree of `ff4de93` at `C:\Users\User\AppData\Local\Temp\p167_survey_wt2`, outside the repository, credential slots blanked. **Proofs:** `trading_bot` and `tests` both imported from inside the worktree; the unmutated baseline green (234 passed over `tests/unit/test_modes.py`); both restores shown SHA-equal; the copied files intact; `git worktree list` afterwards showing the main worktree only; the primary working tree clean throughout. Exit 0, in one run.
+
+| # | Label | Predicted | Observed | Verdict | The kill |
+|---|---|---|---|---|---|
+| 1 | `m19b-the-ledger-closure-drops-the-dust-list` | 1 | 1 | MATCH | `TestTheReconcilersPartReachesDisk::test_a_whole_exit_the_reconciler_books_keeps_the_dust_closes_already_on_disk` `[kill]` |
+| 2 | `m23-the-boot-books-exits-before-parts` | 1 | 1 | MATCH | `TestAPartAndAnExitBookInFillTimeOrder::test_a_part_and_an_exit_are_booked_in_fill_time_order_across_days` `[kill]` |
+
+**2 of 2 MATCH, 0 MORE, 0 FEWER; no kill is crash-class.** The declared abstention for `m23` held: `test_bookings_are_applied_in_ascending_fill_time` books two exits, which the mutated key leaves in time order, and it did not fail.
+
+### 2. What the two runs together establish
+
+- **The `_persist_ledger` closure's carry of the dust list, unpinned at section 113, is pinned.** The three closures that rebuild the whole state (`_persist_pending`, `_persist_ledger`, and the boot's own save) each now have a test that fails when its `dust_closes` line is dropped (`m18`, `m19b`, `m17`).
+- **The merge of a part with an exit in the boot's ascending pass is pinned.** The sort is pinned for exits by I9's test (`m20`, section 113) and for the merge by the new one (`m23`); a mutation that keeps each kind in time order but puts the kinds in the wrong order (`m23`) is killed by the new test alone.
+- **Still unpinned, and not covered by anything in P167 (REASONED from reading the test files; not surveyed):** the order of two PARTS filled on different days at one boot (the same pass orders them, and `m20` kills the removal of the sort, but no test books two parts); the dust list's carry through a `_persist_ledger` write when the dust was recorded in the SAME process (the new test seeds the dust from the file, as the boot's does); and every behaviour of the remainder's sale against a venue, which has never run.
+
+### 3. The commits of P167, in order
+
+`ce46e14` (charter, R-OH-1 verbatim), `a25dc18` (predictions, section 110), `d6db31c` (allocation and schema 7), `53802d9` (dust persisted), `c3fbcb0` (boot holds), `ae56f4a` (the persist_positions pin and the removed fallback), `dd5d919` (survey predictions, section 111), `83a1977` (sections 112 and 113), `ff4de93` (the two pins) and the commit that records this section. The code and test commits were each gated on exactly their bytes: 5915, 5919, 5925, 5927 and 5929 passed, 4 skipped.
+
+### 4. Findings recorded by this section
+
+- `M5o-228`: the follow-up survey scored 2 of 2 MATCH (1 and 1 kills), each killed by the test written for it and by no other, so the dust list's carry through the ledger closure and the boot's part-with-exit merge are pinned; two items stay unpinned (two parts on different days, and dust recorded in the same process before a ledger write). MEASURED.
