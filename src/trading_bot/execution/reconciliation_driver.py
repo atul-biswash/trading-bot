@@ -1639,17 +1639,15 @@ class ReconciliationDriver:
         A realised booking's ``persist_ledger`` writes the whole state, positions included, so a
         pass that booked both needs no second write. **ANNOTATED AT M5o P167 (R-OH-1 (1)): A PART
         IS A REALISED BOOKING NOW**, and the whole-state writer reads the ledger live, so it
-        carries the part's figure; with no such writer wired the ledger writer is used. Never
-        raises: a stale file here is one pass
-        behind and self-corrects at the next write (the executor's remainder attempt writes the
-        same state on the same bar).
+        carries the part's figure. **WITH NO SUCH WRITER WIRED NOTHING IS WRITTEN, ON PURPOSE:**
+        C3 of P167 fell back to the ledger writer here, and C6 removed the fallback, because it made
+        the wiring's absence harmless and so unpinnable (`TestTheReconcilersPartReachesDisk` in
+        `tests/unit/test_modes.py` fails when the root drops the wiring), and because a second
+        writer path nobody asked for is a second thing to keep true. Never raises: a stale file
+        here is one pass behind and self-corrects at the next write (the executor's remainder
+        attempt writes the same state on the same bar).
         """
-        if parts == 0 or booked > 0:
-            return
-        if self._persist_positions is None:
-            # P167 (R-OH-1 (1)): a part books a REALISED figure now, so with no whole-state writer
-            # wired the ledger writer is the way it reaches disk.
-            self._persist_booked(parts)
+        if parts == 0 or booked > 0 or self._persist_positions is None:
             return
         try:
             self._persist_positions()

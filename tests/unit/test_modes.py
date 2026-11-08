@@ -7714,3 +7714,111 @@ class TestTheBootHoldsASymbolAndDoesNotRefuse:
             )
             async with live_system(settings, client=client, stream=FakeStream()) as system:
                 assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+
+
+class TestTheReconcilersPartReachesDisk:
+    """M5o P167 (step 3 pin): the root's `persist_positions` wiring, the only carrier of a booked part.
+
+    A part the reconciliation driver books reaches disk through ONE path: the `persist_positions`
+    callable the root hands the driver. Drop that argument and the part is in memory only; a
+    restart then meets the record as it was before the part, finds the leg's executed part
+    unbooked, and books it a SECOND time. So the test drives a real driver pass through the real
+    root and reads the FILE.
+    """
+
+    class _ReadsByClientIdToo(_ResolvingRootClient):
+        """The driver's leg resolver asks by OUR client id; the boot asks by the venue's order id."""
+
+        async def get_order(  # type: ignore[override]
+            self,
+            symbol: str,
+            *,
+            order_id: str | None = None,
+            client_order_id: str | None = None,
+            timeout_s: float | None = None,
+            attempts: int | None = None,
+        ) -> Order:
+            if order_id is not None:
+                return await super().get_order(
+                    symbol, order_id=order_id, timeout_s=timeout_s, attempts=attempts
+                )
+            for leg in (_W, _SL, _TP):
+                if client_order_id == client_order_id_for(symbol, leg):
+                    return self._legs[_leg_id(symbol, leg)]
+            raise OrderNotFoundError("Order does not exist.")
+
+    @classmethod
+    def _client(cls) -> _ResolvingRootClient:
+        return cls._ReadsByClientIdToo(
+            legs=[
+                _leg(_W, OrderStatus.FILLED, _QTY),
+                _leg(_SL, OrderStatus.NEW),
+                _leg(_TP, OrderStatus.NEW),
+            ],
+            order_lists=[_our_list()],
+            balances=_balances_with_base(_QTY),
+            own_open_orders=[],
+            my_trades=[_part_trade()],
+        )
+
+    async def test_a_part_the_reconciler_books_is_on_disk_when_the_pass_ends(
+        self, tmp_path: Path
+    ) -> None:
+        """FIXTURE F (1). The stop leg expired having executed `_PART`; the driver books it.
+
+        Read from the FILE, never from memory: `exited_quantity`, the allocated cost, the order id
+        and the day's realised figure (-27.341462 = 579.66975 net less 60100.12 x 0.0101). The
+        record keeps the whole entry as its quantity. MUTATION: build the `ReconciliationDriver`
+        in `live_system` without `persist_positions=...` (the file still shows no part, and a
+        restart would book it again); wire it to a no-op.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        client = self._client()
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.portfolio.positions[SYMBOL].exited_quantity == D("0")
+            # The venue moves on while the bot runs: the stop leg expired, partly executed.
+            client._legs = {order.order_id: order for order in _partly_executed_legs()}
+            await system.reconciler(candle())
+            assert system.portfolio.positions[SYMBOL].exited_quantity == _PART  # in memory
+
+        on_disk = store.load()
+        assert on_disk is not None
+        record = on_disk.positions[0]
+        assert record.quantity == _QTY
+        assert record.exited_quantity == _PART
+        assert record.exited_net_quote == _PART_QUOTE - _PART_FEE
+        assert record.exited_cost == D("607.01121200")
+        assert record.booked_exit_order_ids == (_leg_id(SYMBOL, _SL),)
+        assert on_disk.ledger is not None
+        assert on_disk.ledger.realised_pnl == D("-27.34146200")
+
+    async def test_a_restart_after_the_pass_does_not_book_the_part_a_second_time(
+        self, tmp_path: Path
+    ) -> None:
+        """The consequence the pin guards: the second boot restores the booked part and books nothing.
+
+        The record on disk names the leg's order among its booked ids, so the classifier answers
+        `Restore` and not `BookPart`; the ledger holds the one figure. MUTATION: as above (the
+        record is stale, the second boot books the part again, and the ledger doubles).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        client = self._client()
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            client._legs = {order.order_id: order for order in _partly_executed_legs()}
+            await system.reconciler(candle())
+
+        second = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[_part_trade()],
+        )
+        async with live_system(settings, client=second, stream=FakeStream()) as again:
+            position = again.portfolio.positions[SYMBOL]
+            assert position.quantity == _QTY - _PART
+            assert position.exited_quantity == _PART
+            assert again.portfolio.ledger is not None
+            assert again.portfolio.ledger.realised_pnl == D("-27.34146200")
