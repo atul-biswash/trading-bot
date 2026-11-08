@@ -56,6 +56,7 @@ from trading_bot.execution.restoration import (
     DropExpired,
     DropNotPlaced,
     Gone,
+    HoldSymbol,
     RefuseBoot,
     Restore,
     RestoreAndClose,
@@ -154,6 +155,12 @@ def _describe(decision: Decision) -> str:
                 f"BookPart: the {decision.leg.value} leg executed {decision.executed} and expired "
                 "while down, so the boot would book that part ledger-only, restore the position "
                 "with the rest, and the BOT would then sell the remainder on its candles."
+            )
+        case HoldSymbol():
+            return (
+                "HoldSymbol: the record has sold a part and a pending close sits beside it, so "
+                "the boot would keep both, block the symbol and NOT refuse. Release the record "
+                "with this tool once you have resolved the symbol at the venue."
             )
         case Gone():
             return "Gone: protection is gone and so is the base; the boot would drop it unbooked."

@@ -2839,6 +2839,13 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > booking of a part** (it now realises a figure, on its fill's UTC day, in the ascending-fill-time pass beside the exits), which
 > the earlier bullets do not describe. The condition stays armed for the boot commit of P167 (C5), which changes how a restored
 > record meets a part whose fee cannot be subtracted.
+>
+> **ANNOTATED AT M5o P167 (C5, R-OH-1 (7)): THE BOOT COMMIT ARRIVED, AND THE CONDITION IS REAFFIRMED.** It does not edit either
+> snapshot function or what `PersistedState` persists. It changes how the boot meets two records that REFUSED it: a part whose
+> fee cannot be subtracted, and a part-sold record beside a pending close. Both are now HELD: the record kept unchanged with no
+> `Position`, the symbol blocked, one `CRITICAL` under `boot_symbol_blocked`, and no refusal. **R3's synthetic `CLOSE` and the
+> base read are untouched**, and `_unprotected` still answers `Gone` for a part-sold record whose remainder is below the lot
+> step (`M5o-208`), which this commit does not change and which stays the owner's to rule. The condition stays armed.
 
 > **ANNOTATED AT M5o P166 (C4, R-OH): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit changes what `PersistedState` persists: a
 > position record gains `exited_quantity`, `exited_net_quote` and `booked_exit_order_ids` (the parts of a position already sold,

@@ -7577,3 +7577,140 @@ class TestADustCloseSurvivesARestart:
 
         assert boot_saved is not None
         assert boot_saved.dust_closes == (kept,)
+
+
+def _held_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == _MODES_LOGGER and vars(r).get("event") == "boot_symbol_blocked"
+    ]
+
+
+class TestTheBootHoldsASymbolAndDoesNotRefuse:
+    """M5o P167 (R-OH-1 (7)): two cases that REFUSED the boot at P166 now hold their symbol.
+
+    The owner's ruling, verbatim: *"At boot, a part whose fee cannot be subtracted, or a
+    part-sold record beside a pending close, holds that symbol (boot_symbol_blocked, CRITICAL) and
+    does not refuse the boot."* In each case the symbol is blocked, the record is kept on disk
+    UNCHANGED with no `Position`, one CRITICAL names it, the boot goes on, and the other enabled
+    pair is not blocked.
+    """
+
+    async def test_a_part_whose_fee_is_in_another_asset_holds_the_symbol_and_books_nothing(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """FIXTURE E (a): the leg's fills carry a BNB commission, which this ledger cannot subtract.
+
+        **OVERTURNED BY R-OH-1 (7), quoted.** `_settle_boot_part`'s docstring read *"EVERY
+        FAILURE REFUSES THE BOOT, a fee the ledger cannot subtract included"*, and the boot raised
+        `ConfigError`. Nothing is booked (the ledger and the balance are as seeded), nothing is
+        restored, the record on disk is the one that was there, and the release tool's
+        description of the record is untouched. MUTATION: refuse as before; book the part with the
+        fee ignored; restore the position; drop the CRITICAL; block both pairs.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        original = _record()
+        store.save(store.PersistedState(positions=(original,)))
+        bnb = _part_trade().model_copy(update={"fee": Fee(amount=D("0.00050000"), asset="BNB")})
+        client = _ResolvingRootClient(
+            legs=_partly_executed_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+            my_trades=[bnb],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+                assert "fee" in system.portfolio.blocked_symbols[SYMBOL]
+                assert "ETHUSDT" in system.pairs  # the other pair stays enabled and unblocked
+                assert SYMBOL not in system.portfolio.positions
+                assert system.portfolio.free_quote == D("5000")
+                assert system.portfolio.ledger is None
+
+        lines = _held_lines(caplog)
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.CRITICAL
+        assert vars(lines[0]).get("symbol") == SYMBOL
+        assert vars(lines[0]).get("hold") == "part_fee_unsubtractable"
+        assert vars(lines[0]).get("order_id") == _leg_id(SYMBOL, _SL)
+        assert vars(lines[0]).get("executed_quantity") == _PART
+        after = store.load()
+        assert after is not None
+        assert after.positions == (original,)
+
+    async def test_a_part_sold_record_beside_a_pending_close_holds_the_symbol_without_reading(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """FIXTURE E (b): the record has sold a part and a close for the remainder sits beside it.
+
+        **OVERTURNED BY R-OH-1 (7), quoted.** The classifier answered `RefuseBoot` ("does not
+        match") and the boot raised. Now: held, the record AND the close kept on disk, and NOT ONE
+        venue read spent on it (`leg_reads == []`: a held record is decided from the two records
+        alone, so a failed read cannot refuse the boot). MUTATION: refuse as before; settle the
+        close with the record (the close is dropped); read the venue first.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        sold = _record().model_copy(
+            update={
+                "exited_quantity": _PART,
+                "exited_net_quote": _PART_QUOTE - _PART_FEE,
+                "booked_exit_order_ids": (_leg_id(SYMBOL, _SL),),
+                "exited_cost": D("600.00000000"),
+            }
+        )
+        close = store.PendingCloseRecord(
+            kind="close",
+            symbol=SYMBOL,
+            entry_bar_time=_LIST_BAR,
+            generation=1,
+            quantity=_QTY - _PART,
+        )
+        store.save(store.PersistedState(positions=(sold,), pending=(close,)))
+        client = _ResolvingRootClient(
+            legs=[],
+            order_lists=[],
+            balances=_balances_with_base(_QTY - _PART),
+            order_lists_error=None,
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+                assert "pending close" in system.portfolio.blocked_symbols[SYMBOL]
+                assert "ETHUSDT" in system.pairs
+                assert SYMBOL not in system.portfolio.positions
+
+        assert client.leg_reads == []
+        assert not [entry for entry in client._journal if entry.startswith("get_order")]
+        lines = _held_lines(caplog)
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.CRITICAL
+        assert vars(lines[0]).get("hold") == "part_sold_beside_pending_close"
+        after = store.load()
+        assert after is not None
+        assert after.positions == (sold,)
+        assert after.pending == (close,)
+
+    async def test_a_held_record_rides_the_next_boot_and_is_still_held(
+        self, tmp_path: Path
+    ) -> None:
+        """The hold is not forgotten by a restart: the record was kept, so the next boot meets it again.
+
+        MUTATION: drop the held records from the boot's own save (the second boot finds nothing
+        and the symbol is free to trade over an unresolved sale).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        bnb = _part_trade().model_copy(update={"fee": Fee(amount=D("0.00050000"), asset="BNB")})
+        store.save(store.PersistedState(positions=(_record(),)))
+
+        for _ in range(2):
+            client = _ResolvingRootClient(
+                legs=_partly_executed_legs(),
+                order_lists=[_our_list(status="ALL_DONE")],
+                balances=_balances_with_base(_QTY - _PART),
+                my_trades=[bnb],
+            )
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert set(system.portfolio.blocked_symbols) == {SYMBOL}

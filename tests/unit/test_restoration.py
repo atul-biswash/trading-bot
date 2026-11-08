@@ -31,6 +31,7 @@ from trading_bot.execution.restoration import (
     DropExpired,
     DropNotPlaced,
     Gone,
+    HoldSymbol,
     RefuseBoot,
     Restore,
     RestoreAndClose,
@@ -747,11 +748,20 @@ class TestAPartlyExecutedLegFoundAtBoot:
 
         assert isinstance(decision, Restore)
 
-    def test_a_record_that_sold_a_part_beside_a_pending_close_refuses(self) -> None:
+    def test_a_record_that_sold_a_part_beside_a_pending_close_holds_its_symbol(self) -> None:
         """A remainder sale was in flight when the bot died: its quantity no longer matches the record's.
 
-        Fail closed, and the release tool is the way out. MUTATION: compare against the quantity
-        less the parts and let it through.
+        **OVERTURNED BY R-OH-1 (7), quoted.** Old name `..._beside_a_pending_close_refuses`;
+        it asserted `isinstance(decision, RefuseBoot)` and `"does not match" in decision.reason`,
+        and its docstring read *"Fail closed, and the release tool is the way out"*. The owner's
+        ruling: *"a part-sold record beside a pending close, holds that symbol
+        (boot_symbol_blocked, CRITICAL) and does not refuse the boot."* The decision is now
+        `HoldSymbol`, it names the symbol, the parts sold and the close, and it is made WITHOUT
+        reading the venue (the sell is passed as unread: `sells={}`, which a refusal would have
+        answered "was not read").
+
+        MUTATION: compare against the quantity less the parts and let it through; decide after
+        matching the list (the unread sell then refuses); return `RefuseBoot`.
         """
         subject = record().model_copy(
             update={
@@ -774,12 +784,59 @@ class TestAPartlyExecutedLegFoundAtBoot:
                 base(self.REMAINDER),
                 FILTERS,
                 closes=[in_flight],
-                sells={close_sell_id(in_flight): None},
+                sells={},
             )
         )
 
-        assert isinstance(decision, RefuseBoot)
-        assert "does not match" in decision.reason
+        assert type(decision) is HoldSymbol
+        assert decision.record == subject
+        assert SYMBOL in decision.reason
+        assert str(PART) in decision.reason
+        assert "pending close" in decision.reason
+
+    def test_a_part_sold_record_beside_a_close_costs_no_venue_read(self) -> None:
+        """`reads_needed` skips it: no leg GET, no sell GET, and nothing it could refuse over.
+
+        A record WITHOUT parts beside the same close is read as before (its sell and its legs),
+        which is the contrast. MUTATION: drop the skip (the held record spends reads, and a
+        failed read would refuse the boot the ruling says must not be refused).
+        """
+        sold = record().model_copy(
+            update={
+                "exited_quantity": PART,
+                "exited_net_quote": D("100"),
+                "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("100"),
+            }
+        )
+        close = PendingClose(symbol=SYMBOL, entry_bar_time=BAR, generation=1, quantity=QTY - PART)
+
+        held = reads_needed([sold], [], [order_list()], [close])
+        read = reads_needed([record()], [], [order_list()], [close])
+
+        assert held.order_ids == ()
+        assert held.sell_reads == ()
+        assert held.refusals == ()
+        assert len(read.order_ids) == 3
+        assert read.sell_reads == ((SYMBOL, close_sell_id(close)),)
+
+    def test_a_part_sold_record_with_no_close_beside_it_is_not_held(self) -> None:
+        """The hold is for the close beside it, not for a part sold: without one it restores.
+
+        MUTATION: hold every part-sold record.
+        """
+        sold = record().model_copy(
+            update={
+                "exited_quantity": PART,
+                "exited_net_quote": D("100"),
+                "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("100"),
+            }
+        )
+
+        decision = decide([_FILLED_W, *_CANCELLED], balances=base(self.REMAINDER), subject=sold)
+
+        assert isinstance(decision, Restore)
 
 
 class TestTheWriteFlag:
@@ -787,7 +844,9 @@ class TestTheWriteFlag:
         assert [t for t in DECISION_TYPES if t.writes_to_venue] == [RestoreAndClose]
         # **OVERTURNED BY M5o P166 (H5), quoted.** Old: `len(DECISION_TYPES) == 7`. `BookPart` is
         # the eighth decision, and it implies no venue write (the sale is the executor's).
-        assert len(DECISION_TYPES) == 8
+        # **OVERTURNED AGAIN BY M5o P167 (R-OH-1 (7)), quoted.** Old: `== 8`. `HoldSymbol` is the
+        # ninth, and it implies no venue write either: it is decided without the venue.
+        assert len(DECISION_TYPES) == 9
 
 
 def test_the_live_statuses_agree_with_resolution() -> None:

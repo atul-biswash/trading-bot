@@ -489,6 +489,21 @@ class TestTheRelease:
         assert [r.symbol for r in store.load(other).positions] == [KEPT]  # type: ignore[union-attr]
 
 
+def test_the_preview_describes_a_held_symbol_as_a_hold_and_not_a_refusal() -> None:
+    """M5o P167 (R-OH-1 (7)): the tool says what the boot would now do with such a record.
+
+    MUTATION: describe it as `RefuseBoot` (an operator would believe the boot cannot start), or
+    fall through to `assert_never` (the preview crashes on the new decision).
+    """
+    from trading_bot.execution.restoration import HoldSymbol
+
+    line = release_position._describe(HoldSymbol(record=record(SYMBOL), reason="x"))
+
+    assert line.startswith("HoldSymbol:")
+    assert "NOT refuse" in line
+    assert "Release" in line
+
+
 class TestThePreview:
     def test_preview_reads_only_and_says_what_the_boot_would_decide(
         self, capsys: pytest.CaptureFixture[str]

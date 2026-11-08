@@ -71,10 +71,15 @@ in the record's booked ids            ``Restore`` when the free base covers what
                                       (``quantity - exited``); else ``RefuseBoot``
 ====================================  ========================================
 
-A partly executed leg that is still LIVE, two partly executed legs, a sibling that executed
-anything, and a record beside a pending close (whose sale quantity no longer matches the
-record's once a part is sold) all still refuse. ``Requested`` carries no parts, so
-``exited_quantity`` and ``booked_exit_order_ids`` are read off the record when it has them.
+A partly executed leg that is still LIVE, two partly executed legs and a sibling that executed
+anything all still refuse. ``Requested`` carries no parts, so ``exited_quantity`` and
+``booked_exit_order_ids`` are read off the record when it has them.
+
+**ANNOTATED AT M5o P167 (R-OH-1 (7)): "AND A RECORD BESIDE A PENDING CLOSE ... ALL STILL REFUSE" IS NO
+LONGER TRUE.** A record that has already sold a part, found beside a pending close (whose sale
+quantity no longer matches the record's once a part is sold), is a :class:`HoldSymbol`: the symbol is
+held and the boot does not refuse. It is decided FIRST and from the two records alone, so no venue
+read is spent on it and a failed read cannot refuse the boot over it (:func:`reads_needed` skips it).
 
 **A PENDING PLACEMENT TAKES THE SAME TABLE** (the owner's Q3(a)), except that
 no match means it never placed. A terminal list whose working leg FILLED is
@@ -305,6 +310,25 @@ class BookPart:
 
 
 @dataclass(frozen=True, slots=True)
+class HoldSymbol:
+    """A record the boot cannot resolve but must not refuse over: HOLD its symbol. R-OH-1 (7).
+
+    **M5o P167.** The owner's ruling: *"a part-sold record beside a pending close, holds that
+    symbol (boot_symbol_blocked, CRITICAL) and does not refuse the boot."* The record has already
+    sold a part, and a close record sits beside it whose quantity is the remainder it was selling
+    when the process ended; what that sale did is unknowable from the two records, and reading the
+    venue to find out is a speculative query (R6). So the record is KEPT on disk unchanged with no
+    ``Position``, the symbol is blocked, and one ``CRITICAL`` names it; the close record stays too,
+    for Site B. **No ``order_list`` field**, because the decision is made before the list is
+    matched: that is what keeps it independent of the venue. No venue write is implied.
+    """
+
+    writes_to_venue: ClassVar[bool] = False
+    record: Requested
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class Gone:
     """Protection is gone and so is the base: nothing to restore, nothing to sell.
 
@@ -349,6 +373,7 @@ Decision = (
     | BookExit
     | RestoreAndClose
     | BookPart
+    | HoldSymbol
     | Gone
     | DropExpired
     | DropNotPlaced
@@ -360,6 +385,7 @@ DECISION_TYPES: tuple[type[Decision], ...] = (
     BookExit,
     RestoreAndClose,
     BookPart,
+    HoldSymbol,
     Gone,
     DropExpired,
     DropNotPlaced,
@@ -410,13 +436,19 @@ def reads_needed(
     """
     order_ids: list[str] = []
     refusals: list[RefuseBoot] = []
+    # M5o P167 (R-OH-1 (7)): a record that has sold a part and has a close beside it is HELD and
+    # is decided without the venue, so it costs no leg read, no sell read and cannot refuse.
+    held = {close.symbol for close in closes if close.symbol in {r.symbol for r in records}}
+    held = {record.symbol for record in records if record.symbol in held and _exited(record) > 0}
     for record, pending in [(r, False) for r in records] + [(p, True) for p in pending_placements]:
+        if not pending and record.symbol in held:
+            continue
         found = _match(record, order_lists, pending=pending)
         if isinstance(found, RefuseBoot):
             refusals.append(found)
         elif isinstance(found, _Matched):
             order_ids.extend(i for i in found.leg_order_ids.values() if i not in order_ids)
-    symbols = {record.symbol for record in records}
+    symbols = {record.symbol for record in records} - held
     return ReadPlan(
         order_ids=tuple(order_ids),
         refusals=tuple(refusals),
@@ -562,6 +594,21 @@ def _decide(
     close: RequestedClose | None = None,
     sells: Mapping[str, Order | None] | None = None,
 ) -> Decision:
+    if close is not None and _exited(record) > 0:
+        # M5o P167 (R-OH-1 (7)): decided FIRST, from the two records alone. The owner's ruling,
+        # verbatim: "a part-sold record beside a pending close, holds that symbol
+        # (boot_symbol_blocked, CRITICAL) and does not refuse the boot." Matching the list would
+        # spend a venue read and could refuse over a list that is not the question.
+        return HoldSymbol(
+            record=record,
+            reason=(
+                f"{record.symbol}, order list {_list_id(record)}: the record has already sold "
+                f"{_exited(record)} of {record.quantity} in parts, and a pending close for "
+                f"{close.quantity} (generation {close.generation}) sits beside it. What that "
+                "sale did is not knowable from the two records, and a query made to find out "
+                "is speculative (R6), so the record and the close are kept and the symbol is held"
+            ),
+        )
     found = _match(record, order_lists, pending=pending)
     if not isinstance(found, _Matched):
         return found

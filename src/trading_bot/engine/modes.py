@@ -214,6 +214,7 @@ from trading_bot.execution.restoration import (
     DropExpired,
     DropNotPlaced,
     Gone,
+    HoldSymbol,
     RefuseBoot,
     Restore,
     RestoreAndClose,
@@ -2149,6 +2150,20 @@ class _BootPart:
 
 
 @dataclass(frozen=True, slots=True)
+class _PartHold:
+    """One executed part whose fee the ledger cannot subtract: its symbol is HELD. R-OH-1 (7).
+
+    The owner's ruling, verbatim: *"At boot, a part whose fee cannot be subtracted ... holds that
+    symbol (boot_symbol_blocked, CRITICAL) and does not refuse the boot."* Nothing is booked and
+    the record is kept unchanged, so the release tool reads exactly what the venue left.
+    """
+
+    source: store.PositionRecord | PendingPlacement
+    decision: BookPart
+    error: str
+
+
+@dataclass(frozen=True, slots=True)
 class _Hold:
     """One exit that filled while the bot was down and cannot be booked (R2, Q5(b))."""
 
@@ -2339,15 +2354,18 @@ async def _settle_boot_part(
     *,
     quote_asset: str,
     deadline_s: float,
-) -> _BootPart | str:
-    """Settle one ``BookPart``: the part, or the reason the boot refuses. R-OH.
+) -> _BootPart | _PartHold | str:
+    """Settle one ``BookPart``: the part, a hold, or the reason the boot refuses. R-OH.
 
     One ``get_my_trades`` for the partly executed leg's order, bounded like every boot read, then
-    ``settle_exit`` over the quantity the leg executed. **EVERY FAILURE REFUSES THE BOOT**, a
-    fee the ledger cannot subtract included: Q5(b)'s hold is for an exit that FILLED and leaves a
-    position with nothing to sell, where here a remainder is still held and the operator's
-    release tool is the way out. The total is the venue's when it gave one and the sum of the
-    leg's own fills otherwise, and one ``WARNING`` names both when they differ.
+    ``settle_exit`` over the quantity the leg executed. A read that fails, fills that do not yet
+    account for the execution, and a cost basis the boot could not read REFUSE the boot, each a
+    state a restart can cure. **ANNOTATED AT M5o P167 (R-OH-1 (7)): "EVERY FAILURE REFUSES THE
+    BOOT, a fee the ledger cannot subtract included" IS NO LONGER TRUE.** A fee in an asset the
+    ledger cannot subtract (or a fill that is not a sell) is waiting-cannot-cure, so it is a
+    :class:`_PartHold`: the symbol is held, the record kept, the boot does not refuse. The total
+    is the venue's when it gave one and the sum of the leg's own fills otherwise, and one
+    ``WARNING`` names both when they differ.
     """
     symbol, list_id = source.symbol, decision.order_list.list_client_order_id
     prefix = (
@@ -2370,7 +2388,7 @@ async def _settle_boot_part(
     except FeeFillsIncompleteError as exc:
         return f"{prefix}, and its fills do not yet account for it ({exc})"
     except FeeUnresolvableError as exc:
-        return f"{prefix}, and it cannot be booked ({type(exc).__name__}: {exc})"
+        return _PartHold(source=source, decision=decision, error=f"{type(exc).__name__}: {exc}")
     try:
         # P167 (R-OH-1 (1)): a part realises a figure against its share of the entry cost, so a
         # position whose entry price the boot could not read cannot book one. Refused HERE, in
@@ -2552,9 +2570,14 @@ async def _resolve_restored(
     bookings: list[_Booking] = []
     holds: list[_Hold] = []
     boot_parts: dict[int, _BootPart] = {}
+    #: R-OH-1 (7): symbols the boot HOLDS and does not refuse over, by the id of their source.
+    part_holds: dict[int, _PartHold] = {}
+    symbol_holds: dict[int, HoldSymbol] = {}
     for source, decision in zip(sources, decisions, strict=True):
         if isinstance(decision, RefuseBoot):
             refusals.append(decision.reason)
+        elif isinstance(decision, HoldSymbol):
+            symbol_holds[id(source)] = decision
         elif isinstance(decision, BookPart):
             part_outcome = await _settle_boot_part(
                 client,
@@ -2566,6 +2589,8 @@ async def _resolve_restored(
             )
             if isinstance(part_outcome, _BootPart):
                 boot_parts[id(source)] = part_outcome
+            elif isinstance(part_outcome, _PartHold):
+                part_holds[id(source)] = part_outcome
             else:
                 refusals.append(part_outcome)
         elif isinstance(decision, BookExit):
@@ -2598,6 +2623,8 @@ async def _resolve_restored(
     settled: set[int] = set()
     closes: list[str] = []
     part_writes: list[tuple[_BootPart, BookPart, Position]] = []
+    #: R-OH-1 (7): the records kept with no `Position` because their symbol is HELD.
+    symbol_held_records: list[store.PositionRecord] = []
     restored_count = dropped_count = gone_count = 0
     for source, decision in zip(sources, decisions, strict=True):
         kind = "pending placement" if isinstance(source, PendingPlacement) else "position"
@@ -2694,12 +2721,46 @@ async def _resolve_restored(
                 # P167 (R-OH-1 (1)): THE PART NOW BOOKS A REALISED FIGURE, on its fill's UTC day
                 # (R4), so it is booked in the ascending-fill-time pass below with the exits,
                 # and not here. Restored now so the position exists for that pass.
-                part = boot_parts[id(source)]
-                part_position = _restored_position(source, decision)
-                portfolio.restore_position(part_position)
-                part_writes.append((part, decision, part_position))
+                #
+                # P167 (R-OH-1 (7)): a part whose fee the ledger cannot subtract is NOT booked and
+                # NOT restored. Its record is kept unchanged, its symbol is blocked, and one
+                # CRITICAL names it; the boot does not refuse.
+                if (part_hold := part_holds.get(id(source))) is not None:
+                    symbol_held_records.append(_as_held_record(source))
+                    settled.add(id(source))
+                    _block_symbol_at_boot(
+                        source.symbol,
+                        portfolio,
+                        kind="part_fee_unsubtractable",
+                        detail=(
+                            f"the {decision.leg.value} leg (order {decision.order_id}) executed "
+                            f"{decision.executed} and expired while the bot was down, and its fee "
+                            f"cannot be subtracted by this ledger ({part_hold.error}), so the "
+                            "part is not booked and nothing is guessed"
+                        ),
+                        list_client_order_id=decision.order_list.list_client_order_id,
+                        order_id=decision.order_id,
+                        executed_quantity=decision.executed,
+                    )
+                else:
+                    part = boot_parts[id(source)]
+                    part_position = _restored_position(source, decision)
+                    portfolio.restore_position(part_position)
+                    part_writes.append((part, decision, part_position))
+                    settled.add(id(source))
+                    restored_count += 1
+            case HoldSymbol():
+                # R-OH-1 (7): a part-sold record beside a pending close. Kept unchanged with the
+                # close record beside it (not settled, so Site B still meets it), the symbol
+                # blocked, one CRITICAL. No venue read was spent on it.
+                symbol_held_records.append(_as_held_record(source))
                 settled.add(id(source))
-                restored_count += 1
+                _block_symbol_at_boot(
+                    source.symbol,
+                    portfolio,
+                    kind="part_sold_beside_pending_close",
+                    detail=decision.reason,
+                )
             case RefuseBoot() | BookExit():
                 # Refusals raised above; bookings and holds are applied below,
                 # in their own order.
@@ -2746,7 +2807,7 @@ async def _resolve_restored(
             settled.add(id(write.source))
         else:
             _book_boot_part(*write, portfolio=portfolio)
-    held_records: list[store.PositionRecord] = []
+    held_records: list[store.PositionRecord] = [*symbol_held_records]
     for hold in holds:
         held_records.append(_as_held_record(hold.source))
         settled.add(id(hold.source))
@@ -2797,7 +2858,7 @@ async def _resolve_restored(
         len(records) + len(owed) + len(placements),
         restored_count,
         len(bookings),
-        len(holds),
+        len(holds) + len(symbol_held_records),
         dropped_count,
         gone_count,
         extra={
@@ -2806,7 +2867,7 @@ async def _resolve_restored(
             "pending_placements": len(placements),
             "restored": restored_count,
             "booked": len(bookings),
-            "held": len(holds),
+            "held": len(holds) + len(symbol_held_records),
             "dropped": dropped_count,
             "gone": gone_count,
         },
@@ -2896,6 +2957,47 @@ def _book_boot_part(
             "base_free": decision.base_free,
         },
     )
+
+
+def _block_symbol_at_boot(
+    symbol: str,
+    portfolio: Portfolio,
+    *,
+    kind: str,
+    detail: str,
+    list_client_order_id: str | None = None,
+    order_id: str | None = None,
+    executed_quantity: Decimal | None = None,
+) -> None:
+    """R-OH-1 (7): block ``symbol``, keep its record, say so ONCE at CRITICAL. The boot goes on.
+
+    The owner's ruling names the event, ``boot_symbol_blocked``, which is also the event the
+    order-list scan uses for a symbol it blocks; ``hold`` says which of the two cases this is.
+    The record stays on disk with no ``Position`` and rides every save, so a restart meets the
+    same state until an operator resolves the symbol at the venue and releases the record.
+    """
+    portfolio.blocked_symbols[symbol] = (
+        f"the boot held this symbol: {detail}. Its record is kept on disk with no position; "
+        "entries here are refused until an operator resolves it at the venue and releases the "
+        "record: " + _RELEASE_COMMAND
+    )
+    extra: dict[str, object] = {
+        "event": _EVENT_BOOT_BLOCKED,
+        "symbol": symbol,
+        "hold": kind,
+        "detail": detail,
+        "resolution": (
+            "Resolve the symbol at the venue, then release its record with scripts/"
+            "release_position.py. The other enabled pairs trade."
+        ),
+    }
+    if list_client_order_id is not None:
+        extra["list_client_order_id"] = list_client_order_id
+    if order_id is not None:
+        extra["order_id"] = order_id
+    if executed_quantity is not None:
+        extra["executed_quantity"] = executed_quantity
+    _log.critical("%s is BLOCKED at boot: %s", symbol, detail, extra=extra)
 
 
 def _block_held_exit(hold: _Hold, portfolio: Portfolio) -> None:
