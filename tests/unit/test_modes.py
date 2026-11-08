@@ -4670,6 +4670,7 @@ def _position_record(
         exited_quantity=D("0"),
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
+        exited_cost=D("0"),
     )
 
 
@@ -5118,6 +5119,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         exited_quantity=D("0"),
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
+        exited_cost=D("0"),
     )
 
 
@@ -6722,7 +6724,9 @@ class TestTheBootScansForOrphanSales:
         store.save(store.PersistedState())
         path = store.DEFAULT_STORE_PATH
         payload = _json.loads(path.read_text(encoding="utf-8"))
-        for key in ("saved_at", "orphan_sales"):
+        # ... and `dust_closes`, which arrived at schema 7 (M5o P167): a schema-4 file carrying it
+        # is refused as corrupt, which is not the case this test is about.
+        for key in ("saved_at", "orphan_sales", "dust_closes"):
             payload.pop(key)
         payload["schema"] = 4
         path.write_text(_json.dumps(payload), encoding="utf-8", newline="")
@@ -7134,6 +7138,7 @@ class TestAPartExitedPositionCrossesTheRoot:
             exited_quantity=D("0.00370000"),
             exited_net_quote=D("222.50000000"),
             booked_exit_order_ids=("7022204",),
+            exited_cost=D("250.00000000"),
         )
         return position
 
@@ -7151,6 +7156,9 @@ class TestAPartExitedPositionCrossesTheRoot:
         assert record.exited_quantity == D("0.00370000")
         assert record.exited_net_quote == D("222.50000000")
         assert record.booked_exit_order_ids == ("7022204",)
+        # P167 (R-OH-1 (1)): the cost allocated to the parts crosses the root too, or a restart
+        # would charge the remainder the whole entry cost. MUTATION: drop it from the mapping.
+        assert record.exited_cost == D("250.00000000")
 
     def test_a_record_that_sold_a_part_restores_with_what_is_left_and_remembers_the_parts(
         self,
@@ -7177,6 +7185,7 @@ class TestAPartExitedPositionCrossesTheRoot:
         assert position.exited_quantity == D("0.00370000")
         assert position.exited_net_quote == D("222.50000000")
         assert position.booked_exit_order_ids == ("7022204",)
+        assert position.exited_cost == D("250.00000000")  # P167: the restore keeps it
 
     def test_an_owed_sale_beside_a_sold_part_restores_the_remainder_it_sold(self) -> None:
         """`_owed_position`: the booking's quantity is the remainder, so the position must be too.
@@ -7201,6 +7210,7 @@ class TestAPartExitedPositionCrossesTheRoot:
         assert position.pending_booking is not None
         assert position.pending_booking.quantity == position.quantity
         assert position.exited_net_quote == D("222.50000000")
+        assert position.exited_cost == D("250.00000000")  # P167: an owed sale keeps it too
 
 
 #: Chosen so what is LEFT of the record's `_QTY` (0.0231) is 0.0130, which sits on the fake's lot
@@ -7271,7 +7281,14 @@ class TestTheBootBooksAPartlyExecutedLeg:
                 assert position.booked_exit_order_ids == (_leg_id(SYMBOL, _SL),)
                 assert position.protection is ProtectionState.UNKNOWN
                 assert system.portfolio.free_quote == D("5000")
-                assert system.portfolio.ledger is None
+                # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert system.portfolio.ledger is
+                # None`, because a part booked no realised figure. It books -27.341462 now,
+                # on the fill's own UTC day (R4): 579.66975 net less 60100.12 x 0.0101 = 607.011212.
+                ledger = system.portfolio.ledger
+                assert ledger is not None
+                assert ledger.realised_pnl == D("-27.34146200")
+                assert ledger.pnl_date == date(2026, 9, 20)
+                assert position.exited_cost == D("607.01121200")
 
         lines = [
             r
@@ -7301,6 +7318,7 @@ class TestTheBootBooksAPartlyExecutedLeg:
                 "exited_quantity": _PART,
                 "exited_net_quote": _PART_QUOTE - _PART_FEE,
                 "booked_exit_order_ids": (_leg_id(SYMBOL, _SL),),
+                "exited_cost": D("600.00000000"),
             }
         )
         store.save(store.PersistedState(positions=(booked,)))
@@ -7430,7 +7448,15 @@ class TestTheBootBooksAPartlyExecutedLeg:
             ledger = system.portfolio.ledger
             assert ledger is not None
             expected = (sale_total - D("0.76000000")) + (_PART_QUOTE - _PART_FEE) - _RESTORE_TOTAL
-            assert ledger.realised_pnl == expected
+            # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert ledger.realised_pnl == expected`,
+            # the whole trade booked once at the sale. The part was booked AT BOOT on its fill's
+            # own UTC day (R4, 2026-09-20), so that day rolled into the history when the sale
+            # booked today: today's ledger holds the last exit's -22.06156, the part's -27.341462
+            # sits in `daily_history`, and the two sum to the old whole-trade figure.
+            part_realised = D("-27.34146200")
+            assert ledger.realised_pnl == D("-22.06156000")
+            assert system.portfolio.daily_history[date(2026, 9, 20)].realised == part_realised
+            assert ledger.realised_pnl + part_realised == expected
             assert system.portfolio.free_quote == D("5000") + (sale_total - D("0.76000000"))
 
     async def test_a_base_short_of_the_remainder_refuses_the_boot(self, tmp_path: Path) -> None:

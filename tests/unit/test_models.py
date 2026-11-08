@@ -411,6 +411,8 @@ _POSITION_MONEY_FIELDS = [
     # M5o P166 (H5, R-OH): the parts of a position already sold, and what they brought in.
     "exited_quantity",
     "exited_net_quote",
+    # M5o P167 (H5b, R-OH-1 (1)): the entry cost allocated to those parts.
+    "exited_cost",
     "stop_loss",
     "take_profit",
     "trailing_stop",
@@ -456,26 +458,33 @@ def test_a_position_has_sold_nothing_by_default() -> None:
 
     assert position.exited_quantity == 0
     assert position.exited_net_quote == 0
+    assert position.exited_cost == 0
     assert position.booked_exit_order_ids == ()
     assert position.remainder_attempts == 0
 
 
 def test_record_partial_exit_takes_the_part_out_of_the_position() -> None:
-    """One method, five writes: quantity falls, the totals and the id accumulate, protection untrusted.
+    """One method, six writes: quantity falls, the totals, the cost and the id accumulate, protection untrusted.
 
     MUTATION: write the quantity before the others and leave one out (each assertion below
-    names one write); skip `protection`; accumulate by assignment.
+    names one write); skip `protection`; accumulate by assignment. (ANNOTATED AT M5o P167: it
+    said five writes and took no `cost`; the new argument is `exited_cost`'s write, R-OH-1 (1).)
     """
     position = _open_position()
     whole = position.quantity
     position.protection = ProtectionState.ACTIVE
 
-    position.record_partial_exit(order_id="A", quantity=Decimal("0.5"), net_quote=Decimal("40"))
-    position.record_partial_exit(order_id="B", quantity=Decimal("0.25"), net_quote=Decimal("21"))
+    position.record_partial_exit(
+        order_id="A", quantity=Decimal("0.5"), net_quote=Decimal("40"), cost=Decimal("45")
+    )
+    position.record_partial_exit(
+        order_id="B", quantity=Decimal("0.25"), net_quote=Decimal("21"), cost=Decimal("22.5")
+    )
 
     assert position.quantity == whole - Decimal("0.75")
     assert position.exited_quantity == Decimal("0.75")
     assert position.exited_net_quote == Decimal("61")
+    assert position.exited_cost == Decimal("67.5")
     assert position.booked_exit_order_ids == ("A", "B")
     assert position.protection is ProtectionState.UNKNOWN
 

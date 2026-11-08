@@ -87,6 +87,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         exited_quantity=D("0"),
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
+        exited_cost=D("0"),
     )
 
 
@@ -695,6 +696,7 @@ class TestAPartlyExecutedLegFoundAtBoot:
                 "exited_quantity": PART,
                 "exited_net_quote": D("100"),
                 "booked_exit_order_ids": (venue_id(SYMBOL, SL),),
+                "exited_cost": D("100"),
             }
         )
 
@@ -737,6 +739,7 @@ class TestAPartlyExecutedLegFoundAtBoot:
                 "exited_quantity": PART,
                 "exited_net_quote": D("100"),
                 "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("100"),
             }
         )
 
@@ -755,6 +758,7 @@ class TestAPartlyExecutedLegFoundAtBoot:
                 "exited_quantity": PART,
                 "exited_net_quote": D("100"),
                 "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("100"),
             }
         )
         in_flight = PendingClose(

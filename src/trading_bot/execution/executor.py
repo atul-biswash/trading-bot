@@ -2491,8 +2491,9 @@ class OrderExecutor:
             # `_go_naked` until M5o P166 because a partial fill "CANNOT BE REPRESENTED":
             # `close_position` deletes the whole entry. `Portfolio.book_partial_exit` is the
             # representation: the part's own fills are settled once (the one call P may spend,
-            # as Q's was), booked as cash against an accumulated cost basis, and the position
-            # keeps the rest. The record is RELEASED -- this sale is accounted -- and the
+            # as Q's was), booked with its own realised figure against its allocated share of
+            # the entry cost (P167, R-OH-1 (1); it read "booked as cash against an accumulated
+            # cost basis" under P166), and the position keeps the rest. The record is RELEASED -- this sale is accounted -- and the
             # remainder is sold on the symbol's next bar by `_complete_exit`. A settlement
             # that cannot be read is deferred exactly as a complete sale's is, and a fee this
             # ledger cannot subtract holds the position (R2).
@@ -3196,12 +3197,13 @@ class OrderExecutor:
         source: TotalSource = "fills" if venue_total is None else "venue"
         self._warn_if_totals_disagree(symbol, venue_total, settlement, candle, site=site)
         try:
-            net = self._portfolio.book_partial_exit(
+            booking = self._portfolio.book_partial_exit(
                 symbol,
                 order_id=order.order_id,
                 quantity=order.filled_quantity,
                 quote_total=total,
                 fee=settlement.fee,
+                now=utc_now(),
             )
         except Exception as exc:
             _log.critical(
@@ -3227,7 +3229,9 @@ class OrderExecutor:
                 "symbol": symbol,
                 "remaining_quantity": position.quantity,
                 "exited_quantity": position.exited_quantity,
-                "net_proceeds": net,
+                "net_proceeds": booking.net,
+                "allocated_cost": booking.cost,
+                "realised": booking.realised,
                 "exited_net_quote": position.exited_net_quote,
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=order.created_at),
@@ -3396,9 +3400,10 @@ class OrderExecutor:
                 "remaining_quantity": position.quantity,
                 "exited_net_quote": position.exited_net_quote,
                 "resolution": (
-                    "SELL THE REMAINING BASE BY HAND, enter the trade's realised figure by hand "
-                    "(the parts' proceeds are already in the balance and the ledger carries no "
-                    "realised figure for this trade yet), then release the record with "
+                    "SELL THE REMAINING BASE BY HAND, enter the remainder's realised figure by "
+                    "hand (the parts' proceeds are already in the balance and each part's "
+                    "realised figure is already in the ledger; the remainder's share of the "
+                    "entry cost is not), then release the record with "
                     "scripts/release_position.py. A restart is a retry: the attempts are counted "
                     "in memory only."
                 ),
@@ -3409,10 +3414,11 @@ class OrderExecutor:
     def _close_dust(self, position: Position, candle: Candle, *, reason: str) -> None:
         """R-OH (3): the remainder cannot be sold. Close the position, send nothing, invent no trade.
 
-        The realised figure is the parts' net proceeds less the whole entry cost
-        (``Portfolio.close_dust``), so the dust's cost is a loss the ledger carries. It is
-        recorded on the ``close_dust_booked`` line, which is the durable record: the store keeps no
-        trade history and the position is deleted. A position whose cost basis is unknown cannot be
+        The realised figure is the exact remainder of the entry cost the parts were not
+        allocated, negated (``Portfolio.close_dust``), so the dust's cost is a loss the ledger
+        carries. It is recorded on the ``close_dust_booked`` line, which is the durable record:
+        the store keeps no trade history and the position is deleted. A position whose cost
+        basis is unknown cannot be
         closed against it, and is HELD with a ``CRITICAL`` (once: the scan skips a held position).
         """
         symbol = position.symbol

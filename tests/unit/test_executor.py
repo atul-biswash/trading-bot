@@ -2804,7 +2804,10 @@ class TestTheCloseExecutes:
         assert vars(booked[0]).get("quote_total_source") == "fills"
         assert portfolio.positions[SYMBOL].quantity == D("0.3")
         assert portfolio.free_quote == D("10000") + D("20.50000000")
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`. The part
+        # realises 20.5 - (49 x 0.2 / 0.5 = 19.6) = 0.9 when it is booked.
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("0.90000000")
 
     async def test_an_unpriced_cost_basis_less_sell_is_recorded_after_one_settlement_and_no_requery(
         self, caplog: pytest.LogCaptureFixture
@@ -3024,7 +3027,11 @@ class TestTheCloseExecutes:
         assert position.booked_exit_order_ids == ("777",)
         assert position.protection is ProtectionState.UNKNOWN
         assert portfolio.free_quote == D("10000") + D("20.50000000")
-        assert portfolio.ledger is None  # realised waits for the last exit
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None  # realised
+        # waits for the last exit`. The part realises 20.5 - 19.6 = 0.9 when it is booked.
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("0.90000000")
+        assert vars(_records(caplog, "exit_part_booked")[0]).get("allocated_cost") == D("19.6")
         assert _records(caplog, "close_position_naked") == []
         booked = _records(caplog, "exit_part_booked")
         assert len(booked) == 1
@@ -3298,7 +3305,7 @@ class TestASellWithNoCostBasisIsRecorded:
         assert "DROPPED" not in message
         assert "enter it by hand" not in resolution
 
-    async def test_a_partial_fill_with_no_cost_basis_books_its_part_and_records_no_pending_booking(
+    async def test_a_partial_fill_with_no_cost_basis_is_refused_its_part_and_records_no_pending_booking(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """**THE ORDERING TEST, KEPT (`M5i-043`): a partial is a partial before it is a missing basis.**
@@ -3306,15 +3313,21 @@ class TestASellWithNoCostBasisIsRecorded:
         **OVERTURNED BY R-OA AND R-OH (M5o P166), quoted.** This was
         `test_a_partial_fill_with_no_cost_basis_still_goes_naked`; it asserted one
         `close_position_naked` record with `reason == "close_partial_fill"`, *"still open"* in its
-        message and *"selling the base manually"* in its resolution. A partial's part needs no
-        cost basis to be booked as CASH (the proceeds are the venue's), so it is booked, and the
-        position is KEPT with the rest. What `M5i-043` pinned is unchanged: B-i's branch did NOT
-        fire, so the PARTIAL sale is not recorded as a pending booking of the whole position
-        (`close_booking_pending` is absent and `pending_booking` is `None`), which would claim
-        base already sold that is still held.
+        message and *"selling the base manually"* in its resolution. P166 booked the part as CASH
+        (it needed no cost basis) and kept the position.
+
+        **OVERTURNED AGAIN BY R-OH-1 (1) AT P167, quoted.** Old name: `..._books_its_part_and_
+        records_no_pending_booking`; it asserted one `exit_part_booked` record, `free_quote` ==
+        10000 + 20.5 and `portfolio.ledger is None`. A part now realises its figure against its
+        share of the entry cost, so a part with NO cost basis is REFUSED before anything is
+        written: one `exit_part_book_failed` at CRITICAL, the ledger and the position as they
+        were, and the close record KEPT so the resolution is retried when the basis is known.
+        What `M5i-043` pinned is unchanged: B-i's branch did NOT fire, so the PARTIAL sale is not
+        recorded as a pending booking of the whole position (`close_booking_pending` is absent and
+        `pending_booking` is `None`), which would claim base already sold that is still held.
 
         MUTATION: move B-i's branch ABOVE the partial branch (the partial is recorded as a
-        pending booking); go naked; book nothing.
+        pending booking); go naked; book the part as cash; release the record.
         """
         portfolio = _held(entry_fill=None)
         client = _selling_client(
@@ -3327,13 +3340,18 @@ class TestASellWithNoCostBasisIsRecorded:
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
         assert _records(caplog, "close_position_naked") == []
-        assert len(_records(caplog, "exit_part_booked")) == 1
+        assert _records(caplog, "exit_part_booked") == []
+        failed = _records(caplog, "exit_part_book_failed")
+        assert len(failed) == 1
+        assert failed[0].levelno == logging.CRITICAL
         assert _records(caplog, "close_booking_pending") == []
         position = portfolio.positions[SYMBOL]
         assert position.pending_booking is None
-        assert position.quantity == D("0.3")
-        assert portfolio.free_quote == D("10000") + D("20.50000000")
+        assert position.quantity == D("0.5")
+        assert position.exited_quantity == D("0")
+        assert portfolio.free_quote == D("10000")
         assert portfolio.ledger is None
+        assert len(executor.pending_records()) == 1  # the close record is KEPT, not released
 
 
 class TestBothPathsPresentTheIdenticalSurface:
@@ -4294,7 +4312,9 @@ class TestAResolvedFillIsBooked:
 
         await executor(candle())
 
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`.
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("0.90000000")
         assert portfolio.free_quote == D("10000") + D("20.50000000")
         assert portfolio.positions[SYMBOL].quantity == D("0.3")
 
@@ -4363,7 +4383,9 @@ class TestAResolvedFillIsBooked:
         # The resolution's own calls come first; the remainder's attempt (R-OH (2)) follows on
         # the same bar and begins by re-reading the legs, which this fake does not serve.
         assert client.venue_calls[:2] == ["get_order", "get_my_trades"]
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`.
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("0.90000000")
         position = portfolio.positions[SYMBOL]
         assert position.quantity == D("0.3")
         assert position.exited_net_quote == D("20.50000000")
@@ -6102,7 +6124,12 @@ class TestARecordedSale:
         client = _selling_client()
         portfolio = _held()
         portfolio.book_partial_exit(
-            SYMBOL, order_id="55", quantity=D("0.2"), quote_total=D("20.5"), fee=USDT_ZERO_FEE
+            SYMBOL,
+            order_id="55",
+            quantity=D("0.2"),
+            quote_total=D("20.5"),
+            fee=USDT_ZERO_FEE,
+            now=datetime.now(timezone.utc),
         )
         executor, _, _ = build(client=client, portfolio=portfolio)
 

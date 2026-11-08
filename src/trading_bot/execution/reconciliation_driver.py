@@ -1124,8 +1124,10 @@ class ReconciliationDriver:
         portfolio-wide. **ANNOTATED AT M5o P166 (H5, R-OH (1)): THAT IS TRUE OF A
         LIVE PARTIAL LEG ONLY.** A partly executed leg that is TERMINAL
         (``ExitFill.terminal``) has its own fills settled once and its executed part
-        BOOKED (``_book_part``: ``Portfolio.book_partial_exit``, no realised figure, no
-        cost basis needed); the executor sells the remainder. A leg whose order id is
+        BOOKED (``_book_part``: ``Portfolio.book_partial_exit``; **ANNOTATED AT P167,
+        R-OH-1 (1): it realises the part's figure against its share of the entry cost now,
+        and so NEEDS the cost basis, where it read "no realised figure, no cost basis
+        needed"**); the executor sells the remainder. A leg whose order id is
         already among the position's ``booked_exit_order_ids`` is skipped ahead of the
         classification. **"Nothing else fetches: a diverged, partial or cost-basis-less
         exit makes no call" below is likewise untrue of a terminal partial leg**, which
@@ -1276,16 +1278,18 @@ class ReconciliationDriver:
                 elif verdict.outcome is BookabilityOutcome.PARTIAL_FILL and fill.terminal:
                     # M5o P166 (H5, R-OH (1)): A PARTLY EXECUTED LEG THAT CAN EXECUTE NO MORE.
                     # Its own fills are settled ONCE and the executed part is BOOKED
-                    # (`Portfolio.book_partial_exit`: cash credited, quantity reduced, no
-                    # realised figure), which needs no cost basis. This is U10's shape, three
-                    # times in S4. The driver books and never sells: the remainder is the
-                    # executor's, which re-reads the legs before it sends anything. A leg that
-                    # is still live falls to the refusal below, exactly as before (H5's HALT).
+                    # (`Portfolio.book_partial_exit`: cash credited, quantity reduced, and from
+                    # P167 (R-OH-1 (1)) the part's own realised figure booked against its share
+                    # of the entry cost, so the part NEEDS the cost basis and a position without
+                    # one is refused and retried). This is U10's shape, three times in S4. The
+                    # driver books and never sells: the remainder is the executor's, which
+                    # re-reads the legs before it sends anything. A leg that is still live falls
+                    # to the refusal below, exactly as before (H5's HALT).
                     settlements += 1
                     settlement = await self._settle(position.symbol, fill)
                     if settlement is None:
                         continue
-                    if self._book_part(position, fill, settlement):
+                    if self._book_part(position, fill, settlement, now=now):
                         parts += 1
                     continue
                 elif verdict.total is None:
@@ -1569,7 +1573,9 @@ class ReconciliationDriver:
             },
         )
 
-    def _book_part(self, position: Position, fill: ExitFill, settlement: ExitSettlement) -> bool:
+    def _book_part(
+        self, position: Position, fill: ExitFill, settlement: ExitSettlement, *, now: datetime
+    ) -> bool:
         """R-OH (1): book ONE executed part of a terminal, partly executed protective leg. Never raises.
 
         The driver's caller of ``Portfolio.book_partial_exit`` (the executor's own sale and the
@@ -1584,12 +1590,13 @@ class ReconciliationDriver:
         source: TotalSource = "fills" if venue_total is None else "venue"
         self._warn_if_totals_disagree(symbol, venue_total, settlement)
         try:
-            net = self._portfolio.book_partial_exit(
+            booking = self._portfolio.book_partial_exit(
                 symbol,
                 order_id=fill.order_id,
                 quantity=fill.filled_quantity,
                 quote_total=total,
                 fee=settlement.fee,
+                now=now,
             )
         except Exception as exc:
             _log.critical(
@@ -1616,7 +1623,9 @@ class ReconciliationDriver:
                 "symbol": symbol,
                 "remaining_quantity": position.quantity,
                 "exited_quantity": position.exited_quantity,
-                "net_proceeds": net,
+                "net_proceeds": booking.net,
+                "allocated_cost": booking.cost,
+                "realised": booking.realised,
                 "exited_net_quote": position.exited_net_quote,
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=fill.order_created_at),
@@ -1628,11 +1637,19 @@ class ReconciliationDriver:
         """Write the state once if this pass booked a part and no realised booking has already written it.
 
         A realised booking's ``persist_ledger`` writes the whole state, positions included, so a
-        pass that booked both needs no second write. Never raises: a stale file here is one pass
+        pass that booked both needs no second write. **ANNOTATED AT M5o P167 (R-OH-1 (1)): A PART
+        IS A REALISED BOOKING NOW**, and the whole-state writer reads the ledger live, so it
+        carries the part's figure; with no such writer wired the ledger writer is used. Never
+        raises: a stale file here is one pass
         behind and self-corrects at the next write (the executor's remainder attempt writes the
         same state on the same bar).
         """
-        if parts == 0 or booked > 0 or self._persist_positions is None:
+        if parts == 0 or booked > 0:
+            return
+        if self._persist_positions is None:
+            # P167 (R-OH-1 (1)): a part books a REALISED figure now, so with no whole-state writer
+            # wired the ledger writer is the way it reaches disk.
+            self._persist_booked(parts)
             return
         try:
             self._persist_positions()

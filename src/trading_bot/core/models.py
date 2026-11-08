@@ -1081,14 +1081,23 @@ class Position(BaseModel):
     #: would be sold again and its proceeds booked twice.
     exited_quantity: Money = Decimal(0)
     #: **WHAT THE PARTS BROUGHT IN, NET OF THEIR FEES, in the quote asset, by ADDITION.** The
-    #: cost basis is ACCUMULATED, not allocated (``docs/M5O_CHARTER_DRAFT.md`` section 16,
-    #: reading 4): the whole entry cost stays on the position until its remainder is zero,
-    #: and the realised figure is booked once, at the last exit, as ``final total - final fee
-    #: + exited_net_quote - entry total``. Exact by summation and containing no quotient, so
-    #: it keeps the M5l ruling that no quotient reaches the ledger. **Not realised P&L**: the
-    #: cash is credited to ``free_quote`` when a part is booked, and the realised figure
-    #: follows at the close. **PERSISTED** (schema 6), with :attr:`exited_quantity`.
+    #: cash the parts credited to ``free_quote``, kept as a record of it. **ANNOTATED AT M5o
+    #: P167 (R-OH-1 (1)): IT NO LONGER FEEDS THE REALISED FIGURE.** P166 accumulated the cost
+    #: basis (``docs/M5O_CHARTER_DRAFT.md`` section 16, reading 4) and booked the realised
+    #: figure once, at the last exit, as ``final total - final fee + exited_net_quote - entry
+    #: total``; the owner ruled allocation instead, so each part realises its own figure when
+    #: it is booked and the last exit takes the exact remainder of the entry cost
+    #: (:attr:`exited_cost`). What survives: the field, its addition, and that it is not
+    #: realised P&L. **PERSISTED** (schema 6), with :attr:`exited_quantity`.
     exited_net_quote: Money = Decimal(0)
+    #: **THE ENTRY COST ALREADY ALLOCATED TO THE PARTS, in the quote asset, by ADDITION**
+    #: (M5o P167, R-OH-1 (1)). Each part's share is ``entry cost x part quantity / quantity
+    #: bought``, quantised UP to the ledger's ``1E-8`` (the one quotient the owner admitted),
+    #: and the LAST exit takes ``entry cost - exited_cost`` exactly, so the parts and the last
+    #: exit sum to the whole trade to the last digit. ``Decimal(0)`` for every position that
+    #: has sold no part. **PERSISTED** (schema 7): a restart that forgot it would allocate the
+    #: whole cost to the remainder and book the parts' cost twice.
+    exited_cost: Money = Decimal(0)
     #: The venue order ids already booked as parts, so a part is booked ONCE however many
     #: passes read the same expired leg. **PERSISTED** (schema 6).
     booked_exit_order_ids: tuple[str, ...] = ()
@@ -1243,15 +1252,20 @@ class Position(BaseModel):
         self.protection = ProtectionState.UNKNOWN
         self.settlement_hold = True
 
-    def record_partial_exit(self, *, order_id: str, quantity: Decimal, net_quote: Decimal) -> None:
-        """Take one executed part out of this position: its quantity, its proceeds, its order id. R-OH (1).
+    def record_partial_exit(
+        self, *, order_id: str, quantity: Decimal, net_quote: Decimal, cost: Decimal
+    ) -> None:
+        """Take one executed part out of this position: its quantity, proceeds, cost share and order id. R-OH (1).
 
-        **One method rather than five assignments**, for the reason
+        **ANNOTATED AT M5o P167 (R-OH-1 (1)): ``cost`` IS THE ENTRY COST ALLOCATED TO THIS PART**,
+        computed by ``Portfolio.book_partial_exit`` and added to :attr:`exited_cost` with the rest.
+
+        **One method rather than six assignments**, for the reason
         :meth:`record_reconciliation` gives: with ``validate_assignment`` on, separate
         statements are observable between each other. ``quantity`` is written LAST, so a write
         that stopped early would leave the part recorded against a position still claiming
         its whole quantity -- over-stated, which is the direction the ledger checks catch -- and
-        never a position that had lost base it had not recorded selling. All five writes are
+        never a position that had lost base it had not recorded selling. All six writes are
         plain assignments of values the caller built, so nothing here can raise on a
         ``Decimal``; the ordering is stated, not demonstrated.
 
@@ -1268,6 +1282,7 @@ class Position(BaseModel):
         self.protection = ProtectionState.UNKNOWN
         self.exited_quantity = self.exited_quantity + quantity
         self.exited_net_quote = self.exited_net_quote + net_quote
+        self.exited_cost = self.exited_cost + cost
         self.booked_exit_order_ids = (*self.booked_exit_order_ids, order_id)
         self.quantity = self.quantity - quantity
 

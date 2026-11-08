@@ -60,6 +60,7 @@ def _position(symbol: str = "BTCUSDT") -> store.PositionRecord:
         exited_quantity=D("0"),
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
+        exited_cost=D("0"),
     )
 
 
@@ -326,6 +327,8 @@ class TestNormalising:
         # carries them is refused as a different thing (corrupt, not "another schema").
         payload.pop("saved_at", None)
         payload.pop("orphan_sales", None)
+        # ... and `dust_closes` (schema 7, M5o P167), for the same reason.
+        payload.pop("dust_closes", None)
         STORE.write_text(json.dumps(payload), encoding="utf-8")
         before = _sha()
 

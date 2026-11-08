@@ -34,6 +34,7 @@ from trading_bot.exchange.ids import close_client_order_id
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.executor import OrderExecutor, PendingClose
 from trading_bot.execution.remainder import REMAINDER_ATTEMPT_LIMIT
+from trading_bot.utils.helpers import utc_now
 
 D = Decimal
 SYMBOL = "BTCUSDT"
@@ -228,6 +229,9 @@ def _held_after_a_part(
         quantity=D(part),
         quote_total=D(part_total),
         fee=_fee(part_fee),
+        # TODAY, not the fixture's bar: the executor books the rest on `utc_now()`, and a part
+        # booked on another UTC day would roll the ledger and split the trade across two days.
+        now=utc_now(),
     )
     return portfolio
 
@@ -267,6 +271,8 @@ REST = D("0.01940000")
 REST_TOTAL = "1519.99970000"
 REST_FEE = "1.51999970"
 #: 1519.99970000 - 1.51999970 + 303.10459200 - 1866.25679240: the whole trade to the last digit.
+#: Under R-OH-1 (1) it is booked in TWO pieces, the part's -7.26987240 when the part is booked and
+#: the last exit's -37.40262770 at the close, and the ledger's running figure is their sum.
 REALISED_ONE_ATTEMPT = D("-44.67250010")
 
 
@@ -547,7 +553,12 @@ class TestFailingClosed:
         assert len(held) == 1
         assert held[0].levelno == logging.CRITICAL
         assert vars(held[0]).get("remaining_quantity") == REST
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`, because
+        # the part booked no realised figure until the last exit. The part's own -7.26987240
+        # (303.104592 - the 310.3744644 share of the entry cost) is in the ledger from the
+        # moment it was booked, and nothing else has moved it.
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("-7.26987240")
         assert len(_records(caplog, "remainder_sale_unfilled")) == REMAINDER_ATTEMPT_LIMIT
 
     async def test_an_unknown_outcome_keeps_its_record_and_is_never_resent_blind(self) -> None:

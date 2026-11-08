@@ -1146,10 +1146,11 @@ class TestATerminalPartialLegIsBookedAsAPart:
     async def test_a_terminal_partial_fill_books_its_part_and_never_sells(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """One settlement, the part's cash credited, the quantity reduced, no realised, one write.
+        """One settlement, the part's cash credited, the quantity reduced, its figure realised, one write.
 
         FABRICATED fill prices (the capture holds none for an expired leg). MUTATION: drop the
-        terminal test (a live leg is booked too); refuse as before; book a realised figure;
+        terminal test (a live leg is booked too); refuse as before; book no realised figure (P166's
+        accumulation, which this docstring said was the behaviour: ANNOTATED AT P167, R-OH-1 (1));
         skip the state write (the part is lost to a restart); credit the whole position's total.
         """
         portfolio = _portfolio(_booking_position())
@@ -1177,7 +1178,12 @@ class TestATerminalPartialLegIsBookedAsAPart:
         assert position.exited_net_quote == BOOK_TOTAL
         assert position.booked_exit_order_ids == ("777",)
         assert portfolio.free_quote == Decimal("10000") + BOOK_TOTAL
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`, with the
+        # docstring's "no realised". The part realises BOOK_TOTAL less its share of the entry
+        # cost: 80756.69 x 0.01 = 807.5669, so 1786.22691640 - 807.56690000 = 978.66001640.
+        assert position.exited_cost == Decimal("807.56690000")
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == Decimal("978.66001640")
         assert ledger_writer.calls == []
         assert state_writes == ["w"]
         events = [getattr(r, "event", None) for r in caplog.records]
@@ -1217,10 +1223,18 @@ class TestATerminalPartialLegIsBookedAsAPart:
         assert vars(booked[0]).get("quote_total_source") == "fills"
         assert portfolio.positions["BTCUSDT"].exited_net_quote == Decimal("789.21000000")
 
-    async def test_a_terminal_partial_needs_no_cost_basis_to_be_booked_as_cash(self) -> None:
-        """Accumulation: the proceeds are the venue's, so an unpriced entry books its part.
+    async def test_a_terminal_partial_with_no_cost_basis_is_refused_and_retried(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A part realises a figure against its share of the entry cost, so it needs the cost.
 
-        MUTATION: consult the cost basis before booking a part.
+        **OVERTURNED BY R-OH-1 (1), quoted.** Old name `..._needs_no_cost_basis_to_be_booked_as_
+        cash`, docstring *"Accumulation: the proceeds are the venue's, so an unpriced entry books
+        its part"*, asserting `exited_quantity == BOOK_PARTIAL` and `free_quote == 10000 +
+        BOOK_TOTAL`. Now one `exit_part_book_failed` at CRITICAL and nothing written; the next
+        pass retries, by which time H1's entry settlement may have priced the entry.
+
+        MUTATION: book the part as cash when the basis is unknown.
         """
         portfolio = _portfolio(_booking_position(entry_fill_price=None))
         client = _StubClient(
@@ -1231,10 +1245,15 @@ class TestATerminalPartialLegIsBookedAsAPart:
             }
         )
 
-        await _driver(portfolio, client)(_candle())
+        with caplog.at_level(logging.WARNING):
+            await _driver(portfolio, client)(_candle())
 
-        assert portfolio.positions["BTCUSDT"].exited_quantity == BOOK_PARTIAL
-        assert portfolio.free_quote == Decimal("10000") + BOOK_TOTAL
+        failed = [r for r in caplog.records if getattr(r, "event", None) == "exit_part_book_failed"]
+        assert len(failed) == 1
+        assert failed[0].levelno == logging.CRITICAL
+        assert portfolio.positions["BTCUSDT"].exited_quantity == Decimal("0")
+        assert portfolio.free_quote == Decimal("10000")
+        assert portfolio.ledger is None
 
     async def test_a_leg_whose_part_is_booked_is_not_read_again_even_if_it_equals_what_is_left(
         self,
@@ -1253,8 +1272,10 @@ class TestATerminalPartialLegIsBookedAsAPart:
             quantity=half,
             quote_total=BOOK_TOTAL,
             fee=Fee(amount=Decimal("0"), asset="USDT"),
+            now=NOW,
         )
         free = portfolio.free_quote
+        ledger_after_the_setup = portfolio.ledger
         client = _StubClient(
             {"BTCUSDT": [self._expired(filled_quantity=half, filled_quote_quantity=BOOK_TOTAL)]}
         )
@@ -1263,7 +1284,10 @@ class TestATerminalPartialLegIsBookedAsAPart:
 
         assert client.settled == []
         assert "BTCUSDT" in portfolio.positions
-        assert portfolio.ledger is None
+        # **OVERTURNED BY R-OH-1 (1), quoted.** Old: `assert portfolio.ledger is None`. The setup's
+        # own part now realises a figure, so "nothing was booked again" is asserted as the ledger
+        # being exactly what the setup left, which a second booking would move.
+        assert portfolio.ledger == ledger_after_the_setup
         assert portfolio.free_quote == free
 
     async def test_a_part_the_ledger_refuses_is_a_critical_and_leaves_the_position_as_it_was(

@@ -36,8 +36,9 @@ read; passing them in keeps equity a pure calculation over numbers.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -68,6 +69,27 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 #: Divisor for the whole-percent config fields (``5.0`` means 5%).
 _PERCENT = Decimal(100)
+
+#: The ledger's quantum: every figure the venue reports and every figure
+#: ``scripts/normalize_ledger_exponents.py`` writes is at exponent -8. A part's share of the
+#: entry cost (R-OH-1 (1)) is quantised to it, so the allocation adds no digits the ledger
+#: does not already carry.
+_COST_QUANTUM = Decimal("1E-8")
+
+
+@dataclass(frozen=True, slots=True)
+class PartialExitBooking:
+    """What :meth:`Portfolio.book_partial_exit` booked for one executed part. R-OH-1 (1).
+
+    ``net`` is the cash credited (``quote_total - fee``), ``cost`` the share of the entry cost
+    allocated to the part, and ``realised`` their difference, which is what the part added to
+    the day's realised P&L.
+    """
+
+    net: Decimal
+    cost: Decimal
+    realised: Decimal
+
 
 #: Protection states in which a position's recorded stop level may be trusted
 #: to actually rest at the exchange.
@@ -1003,40 +1025,55 @@ class Portfolio(BaseModel):
         quantity: Decimal,
         quote_total: Decimal,
         fee: Fee,
+        now: datetime,
         credit: bool = True,
-    ) -> Decimal:
-        """Book ONE EXECUTED PART of ``symbol``'s exit and leave the rest held. R-OH (1).
+    ) -> PartialExitBooking:
+        """Book ONE EXECUTED PART of ``symbol``'s exit, realise its figure, and leave the rest held. R-OH (1), R-OH-1 (1).
 
         **THE ONE LEDGER OPERATION FOR A PARTLY EXECUTED EXIT, used by every site that meets
         one**: the reconciliation driver (a protective leg that expired short), the executor's
-        own sale (Site A and Site B) and the boot. Returns the part's NET proceeds, ``quote_total
-        - fee.amount``.
+        own sale (Site A and Site B) and the boot. Returns a :class:`PartialExitBooking`: the
+        part's NET proceeds (``quote_total - fee.amount``), the share of the entry cost it was
+        allocated, and the realised figure it booked, their difference.
 
-        **IT BOOKS NO REALISED P&L, and that is the accumulated cost basis** (charter section 16,
-        reading 4). The whole entry cost stays on the position; this credits the part's cash,
-        reduces :attr:`~trading_bot.core.models.Position.quantity` by exactly ``quantity`` and
-        adds the net proceeds to ``exited_net_quote`` by addition, and the realised figure is
-        booked once, at the last exit, by :meth:`close_position` or :meth:`close_dust` through
-        ``_realised_from_total``. No division happens anywhere, so the total is exact.
-        **It needs no cost basis**: the proceeds are the venue's own figure, so a part whose
-        entry is unpriced is booked as cash, and the realised figure waits for the basis exactly
-        as it does for a whole sale.
+        **ANNOTATED AT M5o P167 (R-OH-1 (1)): IT NOW BOOKS A REALISED FIGURE, AND P166's "IT
+        BOOKS NO REALISED P&L" IS NO LONGER TRUE.** P166 accumulated the cost basis (charter
+        section 16, reading 4) and booked one figure at the last exit; the owner ruled
+        allocation, *"so the daily-loss limit never sees a realised loss later than it
+        occurred"*. The part credits its cash, realises ``net - share`` through
+        :meth:`record_realised_pnl` on the day of ``now``, and reduces
+        :attr:`~trading_bot.core.models.Position.quantity` by exactly ``quantity``. **The share
+        is** ``entry cost x quantity / (position quantity + exited_quantity)`` **quantised UP to
+        1E-8**, the one quotient the ledger admits, and **the LAST exit takes** ``entry cost -
+        exited_cost`` **exactly** (:meth:`_realised_from_total`), never a quotient, so the
+        parts and the last exit sum to the whole-trade figure to the last digit. Rounding UP
+        overstates a part's cost by less than a quantum and so errs toward a larger loss, the
+        direction a loss limit may err in; the share is clamped to the cost left, so the last
+        exit is never given a negative cost.
+
+        **IT NEEDS THE COST BASIS NOW.** P166's "it needs no cost basis" is reversed: a position
+        with no ``entry_fill_price`` refuses the part (:class:`ValueError`, before anything is
+        written) and the caller's failed-booking handling retries it on the next pass or bar.
 
         **``credit=False`` IS THE BOOT'S**, as for :meth:`book_restored_exit`: ``free_quote`` was
         seeded from the venue after the fill, so the cash is already in it and crediting it
-        again would count the part twice (``M5l-108``). The quantity, the accumulation and the
-        order id are written either way.
+        again would count the part twice (``M5l-108``). The quantity, the allocation, the
+        realised figure and the order id are written either way; the boot passes the fill's own
+        time as ``now`` (R4) and books in ascending fill time.
 
         **A PART IS BOOKED ONCE.** ``order_id`` is recorded on the position, and a second call
         with the same id is refused, because the same expired leg is read again on every pass
         until the remainder is sold.
 
-        **Refused before anything is written**, in this order, and the credit then goes first
-        because ``free_quote`` carries ``ge=0`` (:meth:`close_position`'s own ordering): a fee
-        not in :attr:`quote_asset` (:class:`FeeUnresolvableError`), a symbol not held
-        (:class:`PositionNotHeldError`), a position that is not long, an order id already
-        booked, a quantity not strictly between zero and the position's (the part that empties
-        a position is a close, never a part), a quote total not above the fee.
+        **Refused before anything is written**, in this order: a fee not in :attr:`quote_asset`
+        (:class:`FeeUnresolvableError`), a symbol not held (:class:`PositionNotHeldError`), a
+        position that is not long, an order id already booked, a quantity not strictly between
+        zero and the position's (the part that empties a position is a close, never a part), a
+        quote total not above the fee, a naive ``now``, a position with no cost basis. Then the
+        credit goes first because ``free_quote`` carries ``ge=0`` (:meth:`close_position`'s own
+        ordering), the accrual second, and the position's own update LAST; the residual is
+        :meth:`close_position`'s, a failed accrual after the credit, accepted for the same
+        reason.
 
         :raises FeeUnresolvableError: ``fee`` is not in :attr:`quote_asset`.
         :raises PositionNotHeldError: ``symbol`` is not held.
@@ -1074,18 +1111,27 @@ class Portfolio(BaseModel):
                 f"{symbol}'s part brought in {quote_total} against a fee of {fee.amount}; a "
                 "sale cannot cost more than it received, and nothing was written"
             )
+        _require_aware("now", now)
+        share = self.part_cost_share(position, quantity)
+        realised = net - share
         if credit:
             self.free_quote = self.free_quote + net
-        position.record_partial_exit(order_id=order_id, quantity=quantity, net_quote=net)
-        return net
+        self.record_realised_pnl(realised, now=now)
+        position.record_partial_exit(
+            order_id=order_id, quantity=quantity, net_quote=net, cost=share
+        )
+        return PartialExitBooking(net=net, cost=share, realised=realised)
 
     def close_dust(self, symbol: str, *, now: datetime) -> Decimal:
         """Close a position whose remainder is DUST: book the realised figure, send nothing. R-OH (3).
 
         **NO TRADE IS INVENTED, AND NOTHING IS CREDITED.** The remainder is below the venue's
         minimum notional or lot step, so it cannot be sold; the position leaves the portfolio
-        and its realised P&L is booked as ``exited_net_quote - entry cost``, the dust's cost
-        being a loss inside the entry total. Only a position that has ALREADY exited in parts
+        and its realised P&L is booked as ``-(entry cost - exited_cost)``, the dust's cost
+        being the EXACT remainder of the entry cost the parts were not allocated, a loss
+        (ANNOTATED AT M5o P167, R-OH-1 (1): it read ``exited_net_quote - entry cost`` under the
+        accumulated basis, and the parts' proceeds are now realised as each part is booked).
+        Only a position that has ALREADY exited in parts
         can be closed this way: dust is what is left of an exit, and a position that has sold
         nothing is not dust, whatever it is worth.
 
@@ -1173,6 +1219,50 @@ class Portfolio(BaseModel):
         return pnl
 
     @staticmethod
+    def part_cost_share(position: Position, quantity: Decimal) -> Decimal:
+        """The share of ``position``'s entry cost a part of ``quantity`` is allocated. R-OH-1 (1).
+
+        **PURE, AND THE ONE PLACE THE SHARE IS COMPUTED**: :meth:`book_partial_exit` books with
+        it and the boot's decide phase calls it on the position it would restore, so a part whose
+        entry cost is unknown is refused BEFORE anything is written (the boot's apply phase
+        cannot refuse). ``entry cost x quantity / quantity bought``, quantised UP to the ledger's
+        ``1E-8``, then clamped to the cost the parts have not yet been allocated, so the last
+        exit's exact remainder is never negative. The one quotient the ledger admits.
+
+        :raises ValueError: the cost basis is unknown (:meth:`_entry_cost`).
+        """
+        entry_cost = Portfolio._entry_cost(position)
+        left = entry_cost - position.exited_cost
+        bought = position.quantity + position.exited_quantity
+        return min(
+            (entry_cost * quantity / bought).quantize(_COST_QUANTUM, rounding=ROUND_CEILING),
+            left,
+        )
+
+    @staticmethod
+    def _entry_cost(position: Position) -> Decimal:
+        """The WHOLE entry's cost in the quote asset: the venue's own total, else a product.
+
+        **The entry term of every realised figure and the base every part's share is a fraction
+        of** (R-OH-1 (1)). The venue's ``entry_quote_total`` when the position carries one;
+        otherwise ``entry_fill_price x (quantity + exited_quantity)``, the quantity BOUGHT,
+        which is the remainder plus every part already sold. Checked for the cost basis first,
+        and refused when it is unknown, for the reason :meth:`_realised_from_total` states.
+
+        :raises ValueError: :attr:`~trading_bot.core.models.Position.entry_fill_price` is
+            ``None``.
+        """
+        if position.entry_fill_price is None:
+            raise ValueError(
+                f"{position.symbol} has no entry_fill_price, so its cost basis is unknown and "
+                "realised P&L cannot be booked. The requested entry_price is NOT a substitute; "
+                "see Position.unrealized_pnl for the three states this value conflates"
+            )
+        if position.entry_quote_total is not None:
+            return position.entry_quote_total
+        return position.entry_fill_price * (position.quantity + position.exited_quantity)
+
+    @staticmethod
     def _realised_from_total(position: Position, gross: Decimal) -> Decimal:
         """Realised P&L from the venue's own exit quote total.
 
@@ -1213,25 +1303,13 @@ class Portfolio(BaseModel):
             still refused, as ``classify_bookability``'s cost-basis fact
             already refuses it.
         """
-        if position.entry_fill_price is None:
-            raise ValueError(
-                f"{position.symbol} has no entry_fill_price, so its cost basis is unknown and "
-                "realised P&L cannot be booked. The requested entry_price is NOT a substitute; "
-                "see Position.unrealized_pnl for the three states this value conflates"
-            )
-        # R-OH: the whole entry cost stays on the position until its remainder is zero, so the
-        # quantity the fallback multiplies is what was BOUGHT -- the remainder plus every part
-        # already sold. ``entry_quote_total`` is the whole entry's own total either way.
-        entry_cost = (
-            position.entry_quote_total
-            if position.entry_quote_total is not None
-            else position.entry_fill_price * (position.quantity + position.exited_quantity)
-        )
+        entry_cost = Portfolio._entry_cost(position)
         if position.side is PositionSide.LONG:
-            # The parts' net proceeds join the final exit by ADDITION: no quotient, so the
-            # total stays exact. They are credited when each part is booked; only the REALISED
-            # figure waits for here.
-            return gross + position.exited_net_quote - entry_cost
+            # R-OH-1 (1): the parts have each realised their own figure against their own share
+            # of the entry cost, so the LAST exit takes the EXACT remainder, ``entry_cost -
+            # exited_cost``, and no quotient. For a position that sold no part ``exited_cost``
+            # is zero and this is ``gross - entry_cost`` as it always was.
+            return gross - (entry_cost - position.exited_cost)
         if position.exited_quantity > 0:
             raise ValueError(
                 f"{position.symbol} has exited in parts, and a partial exit is modelled for a "

@@ -675,13 +675,18 @@ class TestThePendingClose:
         **ANNOTATED AT M5o P166 (H5, R-OH): THE SCHEMA IS NOW 6**, bumped for a position
         record's ``exited_quantity``, ``exited_net_quote`` and ``booked_exit_order_ids``.
         Old: both integers read 5. **MUTATION: bump ``SCHEMA_VERSION`` to 7.**
+
+        **ANNOTATED AT M5o P167 (H5b, R-OH-1): THE SCHEMA IS NOW 7**, bumped for a position
+        record's ``exited_cost`` and the file's ``dust_closes``. Old: both integers read 6
+        (ruled-overturn authority: R-OH-1 (5) names a persisted dust record, which no
+        schema-6 build writes). **MUTATION: bump ``SCHEMA_VERSION`` to 8.**
         """
         path = tmp_path / "state.json"
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 6
-        assert s.SCHEMA_VERSION == 6
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 7
+        assert s.SCHEMA_VERSION == 7
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1082,6 +1087,7 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "exited_quantity": D("0"),
         "exited_net_quote": D("0"),
         "booked_exit_order_ids": (),
+        "exited_cost": D("0"),
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
@@ -1098,7 +1104,11 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
     payload["schema"] = version
     payload.pop("saved_at", None)
     payload.pop("orphan_sales", None)
+    # Schema 7 (M5o P167) added the file's `dust_closes` and a position's `exited_cost`; no
+    # older build wrote either, and an older file that carries them is refused.
+    payload.pop("dust_closes", None)
     for entry in payload["positions"]:
+        entry.pop("exited_cost", None)
         entry.pop("sale_settlement_attempts", None)
         # Schema 6 (M5o P166) added the three keys of a part-exited position; every older
         # build wrote none of them, and an older file that carries them is refused.
@@ -1148,6 +1158,7 @@ class TestThePositionRecord:
                 "exited_quantity": "0",
                 "exited_net_quote": "0",
                 "booked_exit_order_ids": [],
+                "exited_cost": "0",
             }
         ]
         loaded = s.load(path)
@@ -1184,15 +1195,16 @@ class TestThePositionRecord:
     def test_a_version_this_build_cannot_read_is_refused(self, tmp_path: Path) -> None:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
-        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 6,
-        which makes 7 readable. (This test said 6 until M5o H5 made 6 the current
-        version, 5 until M5o H2b made 5 the current one, 4 until M5o H2 made 4 the current
-        one, and 3 until M5o H1 made 3 the current one; the boundary moves with each bump.)
+        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 7,
+        which makes 8 readable. (This test said 7 until M5o H5b made 7 the current
+        version, 6 until M5o H5 made 6 the current one, 5 until M5o H2b made 5 the current one,
+        4 until M5o H2 made 4 the current one, and 3 until M5o H1 made 3 the current one; the
+        boundary moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 7, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 8, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 7"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 8"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1259,6 +1271,9 @@ class TestThePositionRecord:
             "exited_quantity",
             "exited_net_quote",
             "booked_exit_order_ids",
+            # M5o H5b, R-OH-1 (1): the entry cost allocated to those parts, which a restart
+            # cannot re-derive (it depends on the allocation order and the rounding).
+            "exited_cost",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1343,16 +1358,16 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_six(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_seven(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-7 refusal above this is the whole boundary:
+        Together with the version-8 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 7 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5: it said "one through
-        five" until schema 6 made its name false, "one through four" before that,
-        and "one, two and three" before that.)
+        add 8 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5b: it said "one through
+        six" until schema 7 made its name false, "one through five" before that,
+        "one through four" before that, and "one, two and three" before that.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1523,6 +1538,7 @@ class TestSchemaSix:
             "exited_quantity": D("0.00387000"),
             "exited_net_quote": D("303.10459200"),
             "booked_exit_order_ids": ("7022204",),
+            "exited_cost": D("314.06923312"),
         }
         fields.update(overrides)
         return _position_record(**fields)
@@ -1557,7 +1573,9 @@ class TestSchemaSix:
         s.save(s.PersistedState(positions=(_position_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
+        payload.pop("dust_closes")  # a schema-7 key
         for entry in payload["positions"]:
+            del entry["exited_cost"]  # a schema-7 key (M5o P167)
             for key in ("exited_quantity", "exited_net_quote", "booked_exit_order_ids"):
                 del entry[key]
         path.write_text(json.dumps(payload), encoding="utf-8")
@@ -1579,13 +1597,17 @@ class TestSchemaSix:
         s.save(s.PersistedState(positions=(self._sold(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 5
+        # The file and record keys that arrived at schema 7 are no part of this case: it is
+        # a version-5 file carrying exactly the schema-6 keys.
+        payload.pop("dust_closes")
+        del payload["positions"][0]["exited_cost"]
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         with pytest.raises(s.StoreCorruptError, match="arrived at schema 6"):
             s.load(path)
 
     @pytest.mark.parametrize(
-        "key", ["exited_quantity", "exited_net_quote", "booked_exit_order_ids"]
+        "key", ["exited_quantity", "exited_net_quote", "booked_exit_order_ids", "exited_cost"]
     )
     def test_a_version_six_record_that_lost_a_key_is_refused(
         self, tmp_path: Path, key: str
@@ -1612,6 +1634,8 @@ class TestSchemaSix:
             {"exited_quantity": D("0"), "booked_exit_order_ids": ()},
             {"exited_net_quote": D("0")},
             {"exited_net_quote": D("-1")},
+            {"exited_cost": D("0")},
+            {"exited_cost": D("-1")},
         ],
         ids=[
             "sold-all-of-it",
@@ -1620,6 +1644,8 @@ class TestSchemaSix:
             "proceeds-without-a-part",
             "a-part-that-brought-in-nothing",
             "negative-proceeds",
+            "a-part-that-carries-no-cost",
+            "negative-cost",
         ],
     )
     def test_an_impossible_record_is_refused(self, overrides: dict[str, object]) -> None:
@@ -1629,6 +1655,135 @@ class TestSchemaSix:
         """
         with pytest.raises(ValidationError):
             self._sold(**overrides)
+
+
+def _dust(**overrides: object) -> s.DustCloseRecord:
+    """A remainder the bot closed as dust, as the executor records it (M5o P167, R-OH-1 (5))."""
+    fields: dict[str, object] = {
+        "symbol": "BTCUSDT",
+        "entry_bar_time": BAR,
+        "quantity": D("0.00000500"),
+        "reason": "the remainder rounds to nothing on the lot step",
+        "realised": D("-0.40000000"),
+        "closed_at": BAR + timedelta(minutes=9),
+    }
+    fields.update(overrides)
+    return s.DustCloseRecord(**fields)  # type: ignore[arg-type]
+
+
+class TestSchemaSeven:
+    """M5o P167 (H5b, R-OH-1): the cost allocated to the parts, and every dust close, survive a restart."""
+
+    def test_the_cost_allocated_to_the_parts_round_trips_exactly(self, tmp_path: Path) -> None:
+        """`exited_cost` is written as an exact string beside the other three and read back equal.
+
+        MUTATION: drop it from `_dump_position`; write it as a number.
+        """
+        path = tmp_path / "state.json"
+        state = s.PersistedState(positions=(TestSchemaSix._sold(),))
+
+        s.save(state, path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["exited_cost"] == "314.06923312"
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.positions[0].exited_cost == D("314.06923312")
+        assert loaded.model_copy(update={"saved_at": None}) == state
+
+    def test_a_dust_close_is_persisted_and_reloaded_with_its_quantity_exact(
+        self, tmp_path: Path
+    ) -> None:
+        """R-OH-1 (5): the dust is a quantity on disk, not only a log line. FIXTURE D.
+
+        The quantity is written as the string `0.00000500` and reloaded as the same `Decimal`,
+        trailing zeros and all. MUTATION: drop `dust_closes` from `_serialise` or from `load`
+        (the list reloads empty); write the quantity as a number; prune the list.
+        """
+        path = tmp_path / "state.json"
+        state = s.PersistedState(dust_closes=(_dust(), _dust(symbol="ETHUSDT")))
+
+        s.save(state, path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+
+        assert payload["dust_closes"][0]["quantity"] == "0.00000500"
+        assert payload["dust_closes"][0]["realised"] == "-0.40000000"
+        loaded = s.load(path)
+        assert loaded is not None
+        assert [d.symbol for d in loaded.dust_closes] == ["BTCUSDT", "ETHUSDT"]
+        assert loaded.dust_closes[0].quantity == D("0.00000500")
+        assert str(loaded.dust_closes[0].quantity) == "0.00000500"
+        assert loaded.model_copy(update={"saved_at": None}) == state
+
+    @pytest.mark.parametrize("quantity", [D("0"), D("-0.00000500")], ids=["zero", "negative"])
+    def test_a_dust_close_of_nothing_is_refused(self, quantity: Decimal) -> None:
+        """A dust close records base that WAS left; nothing left is not a close. MUTATION: drop `gt=0`."""
+        with pytest.raises(ValidationError):
+            _dust(quantity=quantity)
+
+    def _version_six(self, tmp_path: Path, record: s.PositionRecord) -> Path:
+        """A schema-6 file as the build before H5b wrote it: no `exited_cost`, no `dust_closes`."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(record,)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 6
+        payload.pop("dust_closes")
+        for entry in payload["positions"]:
+            entry.pop("exited_cost")
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    def test_a_version_six_file_loads_with_no_cost_allocated_and_no_dust(
+        self, tmp_path: Path
+    ) -> None:
+        """THE OLD VERSION LOADS (R-OD): a schema-6 position that sold nothing is not refused.
+
+        MUTATION: stop supplying `exited_cost` for version 6 (the record is refused as lacking
+        a required key); supply a non-zero cost; drop `dust_closes`'s default.
+        """
+        path = self._version_six(tmp_path, _position_record())
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        assert loaded.schema_version == s.SCHEMA_VERSION
+        assert loaded.positions[0].exited_cost == D("0")
+        assert loaded.dust_closes == ()
+
+    def test_a_version_six_record_that_sold_a_part_is_refused_and_not_guessed(
+        self, tmp_path: Path
+    ) -> None:
+        """It was written under the ACCUMULATED basis, which allocated no cost to the part.
+
+        Reading it under allocation would invent the cost, so the file is refused and the
+        message names the symbol and the way out. MUTATION: drop the refusal (the record
+        loads with a zero cost allocated to a part that was sold, and the remainder is then
+        charged the whole entry cost).
+        """
+        path = self._version_six(tmp_path, TestSchemaSix._sold())
+
+        with pytest.raises(s.StoreCorruptError, match="accumulated cost basis"):
+            s.load(path)
+
+    def test_a_version_six_record_carrying_exited_cost_is_corrupt(self, tmp_path: Path) -> None:
+        """No build writes a schema-6 record with a schema-7 key. MUTATION: drop the carried-keys branch."""
+        path = self._version_six(tmp_path, _position_record())
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["positions"][0]["exited_cost"] = "1"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 7"):
+            s.load(path)
+
+    def test_a_version_six_file_carrying_dust_closes_is_corrupt(self, tmp_path: Path) -> None:
+        """No build writes a schema-6 file with the dust list. MUTATION: drop the file-key refusal."""
+        path = self._version_six(tmp_path, _position_record())
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["dust_closes"] = []
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 7"):
+            s.load(path)
 
 
 class TestAToolsSaveCarriesTheWatermark:

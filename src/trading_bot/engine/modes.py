@@ -746,6 +746,7 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         exited_quantity=position.exited_quantity,
         exited_net_quote=position.exited_net_quote,
         booked_exit_order_ids=position.booked_exit_order_ids,
+        exited_cost=position.exited_cost,
     )
 
 
@@ -2016,6 +2017,9 @@ def _restored_position(
         booked_exit_order_ids=(
             source.booked_exit_order_ids if isinstance(source, store.PositionRecord) else ()
         ),
+        exited_cost=(
+            source.exited_cost if isinstance(source, store.PositionRecord) else Decimal(0)
+        ),
         entry_price=source.entry_limit,
         entry_fill_price=decision.entry_fill_price,
         # P-3h, from the SAME GET as the price (the owner's R2, "re-fetched at
@@ -2068,6 +2072,7 @@ def _owed_position(record: store.PositionRecord) -> Position:
         exited_quantity=record.exited_quantity,
         exited_net_quote=record.exited_net_quote,
         booked_exit_order_ids=record.booked_exit_order_ids,
+        exited_cost=record.exited_cost,
         entry_price=record.entry_limit,
         entry_bar_time=record.entry_bar_time,
         protection=ProtectionState.UNKNOWN,
@@ -2111,6 +2116,7 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         exited_quantity=Decimal(0),
         exited_net_quote=Decimal(0),
         booked_exit_order_ids=(),
+        exited_cost=Decimal(0),
     )
 
 
@@ -2364,6 +2370,14 @@ async def _settle_boot_part(
         return f"{prefix}, and its fills do not yet account for it ({exc})"
     except FeeUnresolvableError as exc:
         return f"{prefix}, and it cannot be booked ({type(exc).__name__}: {exc})"
+    try:
+        # P167 (R-OH-1 (1)): a part realises a figure against its share of the entry cost, so a
+        # position whose entry price the boot could not read cannot book one. Refused HERE, in
+        # the DECIDE phase, because the apply phase cannot refuse the boot. The ledger's own
+        # share function is asked, so the cost-basis test has no second copy here.
+        Portfolio.part_cost_share(_restored_position(source, decision), decision.executed)
+    except ValueError as exc:
+        return f"{prefix}, and it cannot be booked: {exc}"
     venue_total = leg.filled_quote_quantity
     total = settlement.quote_quantity if venue_total is None else venue_total
     total_source: TotalSource = "fills" if venue_total is None else "venue"
@@ -2582,6 +2596,7 @@ async def _resolve_restored(
     # APPLY. Nothing below can refuse the boot.
     settled: set[int] = set()
     closes: list[str] = []
+    part_writes: list[tuple[_BootPart, BookPart, Position]] = []
     restored_count = dropped_count = gone_count = 0
     for source, decision in zip(sources, decisions, strict=True):
         kind = "pending placement" if isinstance(source, PendingPlacement) else "position"
@@ -2674,38 +2689,16 @@ async def _resolve_restored(
                 # order id. The remainder is the executor's, on this symbol's own candles; no
                 # `closes` entry, because `_BootCloser`'s CLOSE would be refused as
                 # `close_exit_in_progress`.
+                #
+                # P167 (R-OH-1 (1)): THE PART NOW BOOKS A REALISED FIGURE, on its fill's UTC day
+                # (R4), so it is booked in the ascending-fill-time pass below with the exits,
+                # and not here. Restored now so the position exists for that pass.
                 part = boot_parts[id(source)]
-                position = _restored_position(source, decision)
-                portfolio.restore_position(position)
-                net = portfolio.book_partial_exit(
-                    source.symbol,
-                    order_id=decision.order_id,
-                    quantity=decision.executed,
-                    quote_total=part.total,
-                    fee=part.settlement.fee,
-                    credit=False,
-                )
+                part_position = _restored_position(source, decision)
+                portfolio.restore_position(part_position)
+                part_writes.append((part, decision, part_position))
                 settled.add(id(source))
                 restored_count += 1
-                _log.warning(
-                    "%s: restored a position whose %s leg executed only part of it and expired "
-                    "while the bot was down. The part is BOOKED ledger-only; the remainder is "
-                    "sold by the bot on this symbol's candles",
-                    source.symbol,
-                    decision.leg.value,
-                    extra={
-                        "event": _EVENT_BOOT_PART_BOOKED,
-                        "symbol": source.symbol,
-                        "list_client_order_id": decision.order_list.list_client_order_id,
-                        "leg": decision.leg.value,
-                        "executed_quantity": decision.executed,
-                        "remaining_quantity": position.quantity,
-                        "net_proceeds": net,
-                        **quote_total_fields(part.total, part.total_source),
-                        **settlement_fields(part.settlement, order_created_at=part.leg.created_at),
-                        "base_free": decision.base_free,
-                    },
-                )
             case RefuseBoot() | BookExit():
                 # Refusals raised above; bookings and holds are applied below,
                 # in their own order.
@@ -2734,9 +2727,24 @@ async def _resolve_restored(
 
     # I9: ASCENDING FILL TIME, so a later day's booking rolls an earlier one
     # into the history rather than absorbing it.
-    for booking in sorted(bookings, key=lambda item: item.settlement.filled_at):
-        _book_boot_exit(booking, portfolio)
-        settled.add(id(booking.source))
+    #
+    # P167 (R-OH-1 (1)): the parts join the exits in ONE ascending pass, because each books a
+    # realised figure on its fill's day and `record_realised_pnl` rolls the ledger forward only.
+    # A tie keeps the exits first, which is the order the sort sees them in.
+    boot_writes: list[tuple[datetime, _Booking | tuple[_BootPart, BookPart, Position]]] = [
+        *((booking.settlement.filled_at, booking) for booking in bookings),
+        *(
+            (part.settlement.filled_at, (part, decision, pos))
+            for part, decision, pos in part_writes
+        ),
+    ]
+    boot_writes.sort(key=lambda item: item[0])
+    for _filled_at, write in boot_writes:
+        if isinstance(write, _Booking):
+            _book_boot_exit(write, portfolio)
+            settled.add(id(write.source))
+        else:
+            _book_boot_part(*write, portfolio=portfolio)
     held_records: list[store.PositionRecord] = []
     for hold in holds:
         held_records.append(_as_held_record(hold.source))
@@ -2779,6 +2787,8 @@ async def _resolve_restored(
         lifetime_realised=portfolio.lifetime_realised,
         # R-OG-1 (b): a held orphan sale rides every save, as the held records do.
         orphan_sales=() if restored is None else restored.orphan_sales,
+        # R-OH-1 (5): the dust closes ride every save too, or a save would erase them.
+        dust_closes=() if restored is None else restored.dust_closes,
     )
     store.save(state)
     _log.info(
@@ -2839,6 +2849,50 @@ def _book_boot_exit(booking: _Booking, portfolio: Portfolio) -> None:
             **settlement_fields(settlement, order_created_at=booking.leg.created_at),
             "realised": realised,
             "booked_day": settlement.filled_at.astimezone(timezone.utc).date().isoformat(),
+        },
+    )
+
+
+def _book_boot_part(
+    part: _BootPart, decision: BookPart, position: Position, *, portfolio: Portfolio
+) -> None:
+    """Book one executed part that expired while down: ledger only, on its fill's UTC day. R-OH.
+
+    ``credit=False``, as for an exit: ``free_quote`` was seeded after the fill. **P167
+    (R-OH-1 (1)): THE PART REALISES ITS FIGURE** against its share of the entry cost, booked to
+    the fill's own day (R4) by the caller's ascending pass. The cost basis was checked in the
+    DECIDE phase (:func:`_settle_boot_part`), so this cannot be the call that refuses the boot.
+    """
+    source = part.source
+    booking = portfolio.book_partial_exit(
+        source.symbol,
+        order_id=decision.order_id,
+        quantity=decision.executed,
+        quote_total=part.total,
+        fee=part.settlement.fee,
+        now=part.settlement.filled_at,
+        credit=False,
+    )
+    _log.warning(
+        "%s: restored a position whose %s leg executed only part of it and expired "
+        "while the bot was down. The part is BOOKED ledger-only; the remainder is "
+        "sold by the bot on this symbol's candles",
+        source.symbol,
+        decision.leg.value,
+        extra={
+            "event": _EVENT_BOOT_PART_BOOKED,
+            "symbol": source.symbol,
+            "list_client_order_id": decision.order_list.list_client_order_id,
+            "leg": decision.leg.value,
+            "executed_quantity": decision.executed,
+            "remaining_quantity": position.quantity,
+            "net_proceeds": booking.net,
+            "allocated_cost": booking.cost,
+            "realised": booking.realised,
+            "booked_day": part.settlement.filled_at.astimezone(timezone.utc).date().isoformat(),
+            **quote_total_fields(part.total, part.total_source),
+            **settlement_fields(part.settlement, order_created_at=part.leg.created_at),
+            "base_free": decision.base_free,
         },
     )
 
@@ -3146,6 +3200,9 @@ async def live_system(
                 # for the reason the ledger is read live: a cached copy can only be equal or
                 # wrong.
                 orphan_records: list[store.OrphanSaleRecord] = list(persisted.orphan_sales)
+                # R-OH-1 (5): the dust closes held by the file, read live by every closure for
+                # the same reason, so no save erases one.
+                dust_records: list[store.DustCloseRecord] = list(persisted.dust_closes)
 
                 def _to_record(
                     record: Pending,
@@ -3274,6 +3331,7 @@ async def live_system(
                         },
                         lifetime_realised=portfolio.lifetime_realised,
                         orphan_sales=tuple(orphan_records),
+                        dust_closes=tuple(dust_records),
                     )
                     store.save(persisted)
 
@@ -3376,6 +3434,7 @@ async def live_system(
                         },
                         lifetime_realised=portfolio.lifetime_realised,
                         orphan_sales=tuple(orphan_records),
+                        dust_closes=tuple(dust_records),
                     )
                     store.save(persisted)
 
@@ -3435,9 +3494,11 @@ async def live_system(
                     client=resolved_client,
                     budget=ReconciliationBudget.from_config(settings.config, timeframes=timeframes),
                     persist_ledger=_persist_ledger,
-                    # M5o H5 (R-OH (1)): a booked part books no realised figure, so it can reach
-                    # disk without a ledger; the whole state is written the way every executor
-                    # mutation writes it.
+                    # M5o H5 (R-OH (1)): a booked part reaches disk through the whole-state
+                    # write every executor mutation uses. (ANNOTATED AT P167, R-OH-1 (1): this
+                    # said "a booked part books no realised figure, so it can reach disk
+                    # without a ledger". It books one now, and `_persist_pending` reads the
+                    # ledger live, so the same write carries the part's figure.)
                     persist_positions=lambda: _persist_pending(executor.pending_records()),
                 )
                 provider.on_candle(reconciler)

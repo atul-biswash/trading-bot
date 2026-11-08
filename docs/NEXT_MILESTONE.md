@@ -2786,6 +2786,12 @@ indexed below.
 
 *Arming condition:* **whoever next edits `store.save` or `PersistedState` in `persistence/store.py`, or the instance lock's path handling in `utils/instance_lock.py`, which `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` reuse.**
 
+> **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AGAIN AND IS REAFFIRMED.** The commit edits `PersistedState`: it gains
+> `dust_closes`, and `PositionRecord` gains `exited_cost` (schema 6 to 7). Neither tool is changed: both save through
+> `state.model_copy(update=...)`, which carries every field they do not name (REASONED from reading the two call sites; **no
+> test pins that for the tools until C4 of P167**, which writes the list and adds the carry-through tests). **What survives:** the
+> item entire, and R-OG-3's `keep_saved_at`, untouched. The instance lock is not edited.
+
 > **ANNOTATED AT M5o P166 (C3, R-OG-3): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit edits `store.save`: it gains a
 > keyword-only `keep_saved_at`, default false, and both tools above pass it true, so a tool's save carries the file's
 > `saved_at` through unchanged and only the bot's own writers advance the scan watermark (the owner's R-OG-3, verbatim in
@@ -2821,6 +2827,13 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > to `REMAINDER_ATTEMPT_LIMIT`, in memory only, so a restart is a retry.
 
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
+
+> **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AGAIN AND IS REAFFIRMED.** The commit changes what `PersistedState`
+> persists: a position record gains `exited_cost` and the file gains `dust_closes`, and the schema moves 6 to 7. Nothing in C3
+> changes R3's synthetic `CLOSE`, the base read, or either snapshot function. **What this commit changes at the boot is the
+> booking of a part** (it now realises a figure, on its fill's UTC day, in the ascending-fill-time pass beside the exits), which
+> the earlier bullets do not describe. The condition stays armed for the boot commit of P167 (C5), which changes how a restored
+> record meets a part whose fee cannot be subtracted.
 
 > **ANNOTATED AT M5o P166 (C4, R-OH): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit changes what `PersistedState` persists: a
 > position record gains `exited_quantity`, `exited_net_quote` and `booked_exit_order_ids` (the parts of a position already sold,
@@ -3123,6 +3136,12 @@ hand, and nothing on disk records that it was ever held or deferred.
 > is re-derived from the venue's fills at each boot.
 
 *Arming condition:* **whoever next edits `PendingCloseRecord` in `persistence/store.py` or `_persist_pending` in `engine/modes.py`.**
+
+> **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AND IS REAFFIRMED BY CONTENT.** `_persist_pending` (the closure in
+> `live_system`) now writes `dust_closes=tuple(dust_records)` beside `orphan_sales`, from a list the root seeds from the file and
+> reads live, and the held records still ride every save. `PendingCloseRecord` is untouched. **What survives:** nothing on disk
+> records WHY a position was held, which is this item's subject, and a hold is still re-derived from the venue's fills at each
+> boot. The condition stays armed.
 
 ### N2. Whether Testnet takes fees in BNB -- UNMEASURED
 
@@ -3616,6 +3635,11 @@ restored placements it does not write them back (`M5l-128`). The carry itself,
 `_persist_ledger` writes in `engine/modes.py`.** A docstring correction is not
 that.
 
+> **FIRED AT M5o P167 (C3, R-OH-1) AND REAFFIRMED BY CONTENT.** Both closures now name `dust_closes=tuple(dust_records)`, read
+> live at serialisation time like `orphan_records`, so a dust close (R-OH-1 (5)) rides every save. **What survives:** the carry
+> `pending=persisted.pending` is untouched, and a dust close is not a pending placement. The writer that fills the list is a
+> later commit of P167 (C4); this one only makes sure no save can erase it.
+
 > **FIRED AT M5o P164 (C5, `f4eff5b`) AND RECORDED AT ITS CLOSING AUDIT (`docs/RUN_LEDGER.md` section 102); REAFFIRMED BY
 > CONTENT.** Both closures now name `orphan_sales=tuple(orphan_records)`, a list the root holds, seeds from the file and
 > reads LIVE at serialisation time, so a held orphan sale (R-OG-1 (b)) rides every save as the held records do. That
@@ -3819,6 +3843,11 @@ what an absent `ExitFill` means.
 > `terminal` field to `ExitFill`, set by `_exit_fill`, which both of `reconciliation.py`'s fill sites call. **What the two callers
 > must agree on is untouched:** an ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED` with none still escalates
 > as `exit_unbookable`. The new branch concerns a PRESENT fill, and the live partial leg still refuses as it did.
+
+> **FIRED AGAIN AT M5o P167 (C3, R-OH-1) AND REAFFIRMED.** The commit edits `_book_exits`'s terminal-partial branch: `_book_part`
+> takes the pass's `now`, so the part's own realised figure is booked on the pass's day, and a part with no cost basis is refused
+> (`exit_part_book_failed`, retried next pass). **What the two callers must agree on is untouched:** an ABSENT `ExitFill` still
+> means no leg reported a fill, `_refine` is not edited, and `DIVERGED` with none still escalates as `exit_unbookable`.
 
 ### A6. Two adjacent lines read as a booking overriding a refusal — NOT a control defect
 

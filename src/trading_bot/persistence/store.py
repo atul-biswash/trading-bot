@@ -173,6 +173,7 @@ __all__ = [
     "MAX_DAILY_HISTORY",
     "SCHEMA_VERSION",
     "DayRecord",
+    "DustCloseRecord",
     "LedgerRecord",
     "OrphanSaleRecord",
     "PendingBookingRecord",
@@ -238,14 +239,27 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: version 1 to 5 record, and refuses a version 1 to 5 record already carrying a version-6
 #: key. **H5's HALT on a schema change not coordinated with H3 is met by H3 following H5**
 #: (``docs/RUN_LEDGER.md`` section 107): H3 adds its own fields at its own bump.
-SCHEMA_VERSION = 6
+#:
+#: **BUMPED TO 7 AT M5o P167 (H5b, R-OH-1), by the same rule and for the same reason.** A
+#: position record gains ``exited_cost`` (the entry cost already allocated to the parts it has
+#: sold) and the file gains ``dust_closes`` (every remainder closed as dust, R-OH-1 (5)). A
+#: version-6 build would load a file carrying them, ignore them, and erase them at its next
+#: whole-file save -- a restart that forgot the allocation would allocate the whole cost to the
+#: remainder, and one that forgot a dust close would leave H4's base reconciliation unable to
+#: explain the base the account holds. **TWO KEYS, ONE BUMP**, which R-OH-1 (3)'s "schema 6
+#: stands" cannot be reconciled with and the charter's section 17 reading 3 says why. :func:`load`
+#: reads 1 to 7, refuses everything else, supplies ``0`` and ``()`` for a version 1 to 6 file,
+#: refuses a version 1 to 6 file already carrying a version-7 key, and **refuses a version-6
+#: position record that has sold a part**: it was written under the accumulated basis, no cost
+#: was allocated to it, and reading it under allocation would invent one.
+SCHEMA_VERSION = 7
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -384,6 +398,26 @@ class OrphanSaleRecord(_Frozen):
     recorded_at: datetime
 
 
+class DustCloseRecord(_Frozen):
+    """A remainder the bot closed as DUST, kept for good. M5o P167, R-OH-1 (5).
+
+    The store keeps no trade history, and a position closed as dust is deleted, so without this
+    the base left behind would be recorded only on a log line. H4's reconciliation of the
+    account's base against the bot's records needs every dust the bot has ever left, so the list
+    is **never pruned**. ``quantity`` is the dust left unsold, ``reason`` the filter that made it
+    dust, ``realised`` the figure the close booked (the exact remainder of the entry cost,
+    negated), and ``closed_at`` when. ``entry_bar_time`` and ``symbol`` name the position, whose
+    other figures were booked part by part and are in the ledger.
+    """
+
+    symbol: str
+    entry_bar_time: datetime
+    quantity: Money = Field(gt=0)
+    reason: str
+    realised: Money
+    closed_at: datetime
+
+
 class PositionRecord(_Frozen):
     """One open position, as what WE REQUESTED for it. The project owner's R1 and R2.
 
@@ -466,6 +500,14 @@ class PositionRecord(_Frozen):
     exited_quantity: Money = Field(ge=0)
     exited_net_quote: Money = Field(ge=0)
     booked_exit_order_ids: tuple[str, ...]
+    #: **ANNOTATED AT M5o P167 (H5b, R-OH-1 (1)): THE ENTRY COST ALREADY ALLOCATED TO THE PARTS
+    #: SOLD**, by addition, so the last exit can take the exact remainder. Like the three above
+    #: it cannot be re-derived from the venue (it is a function of the allocation order and the
+    #: rounding), and a restart that forgot it would allocate the whole cost to the remainder.
+    #: A **required key**: a truncated record raises rather than reading as "no cost allocated".
+    #: Files of version 1 to 6 carry none; :func:`_load_positions` supplies ``0`` for a record
+    #: that sold nothing and REFUSES one that sold a part.
+    exited_cost: Money = Field(ge=0)
 
     @model_validator(mode="after")
     def _check_exits(self) -> PositionRecord:
@@ -486,6 +528,12 @@ class PositionRecord(_Frozen):
                 f"{self.symbol} records {self.exited_quantity} sold in parts with "
                 f"{self.exited_net_quote} brought in; a part brings in something, and "
                 "proceeds come from a part"
+            )
+        if (self.exited_quantity > 0) != (self.exited_cost > 0):
+            raise ValueError(
+                f"{self.symbol} records {self.exited_quantity} sold in parts with "
+                f"{self.exited_cost} of cost allocated; a part carries a share of the entry "
+                "cost, and a share of the cost comes from a part"
             )
         return self
 
@@ -651,6 +699,10 @@ class PersistedState(_Frozen):
     saved_at: datetime | None = None
     #: Sales of ours that no record accounted for, held for the operator (R-OG-1 (b)).
     orphan_sales: tuple[OrphanSaleRecord, ...] = ()
+    #: **Every remainder the bot closed as dust** (M5o P167, R-OH-1 (5)), oldest first and never
+    #: pruned: H4's base reconciliation needs all of them. Empty is every file written before
+    #: schema 7, and the expected state of a bot that has never left dust.
+    dust_closes: tuple[DustCloseRecord, ...] = ()
 
     @model_validator(mode="after")
     def _reject_duplicate_symbols(self) -> PersistedState:
@@ -813,6 +865,7 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "exited_quantity": _dump_money(record.exited_quantity),
         "exited_net_quote": _dump_money(record.exited_net_quote),
         "booked_exit_order_ids": list(record.booked_exit_order_ids),
+        "exited_cost": _dump_money(record.exited_cost),
     }
 
 
@@ -861,8 +914,26 @@ _SCHEMA_3_POSITION_KEYS = ("settlement", "settlement_attempts")
 _SCHEMA_4_POSITION_KEYS = ("pending_booking",)
 #: The key schema 5 added to a position record.
 _SCHEMA_5_POSITION_KEYS = ("sale_settlement_attempts",)
+
+
+def _dump_dust(record: DustCloseRecord) -> dict[str, Any]:
+    """One dust close, field by named field, money as exact strings."""
+    return {
+        "symbol": record.symbol,
+        "entry_bar_time": record.entry_bar_time.isoformat(),
+        "quantity": _dump_money(record.quantity),
+        "reason": record.reason,
+        "realised": _dump_money(record.realised),
+        "closed_at": record.closed_at.isoformat(),
+    }
+
+
 #: The keys schema 6 added to a position record.
 _SCHEMA_6_POSITION_KEYS = ("exited_quantity", "exited_net_quote", "booked_exit_order_ids")
+#: The key schema 7 added to a position record.
+_SCHEMA_7_POSITION_KEYS = ("exited_cost",)
+#: The top-level key schema 7 added to the file.
+_SCHEMA_7_FILE_KEYS = ("dust_closes",)
 #: The top-level keys schema 5 added to the file.
 _SCHEMA_5_FILE_KEYS = ("saved_at", "orphan_sales")
 #: The flat figures a version-4 booking carried and a version-5 booking nests.
@@ -975,6 +1046,29 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 }
             )
         entries = sixth_entries
+    if version in (1, 2, 3, 4, 5, 6):
+        # M5o H5b (the rule once more): the key arrived at schema 7. An older file that carries
+        # it is a shape no build writes. And a record that has SOLD A PART was written under
+        # the accumulated basis (schema 6), which allocated no cost to the part; reading it
+        # under allocation would have to invent that cost, so it is refused and not guessed.
+        seventh_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_7_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 7, so no build writes that shape"
+                )
+            if Decimal(str(entry.get("exited_quantity", "0"))) > 0:
+                raise ValueError(
+                    f"a schema-{version} position record for {entry.get('symbol')} has sold "
+                    f"{entry.get('exited_quantity')} in parts under the accumulated cost basis, "
+                    "which allocated no cost to them; this build allocates per part (R-OH-1) and "
+                    "will not invent the cost. Resolve the position at the venue and release its "
+                    "record with scripts/release_position.py under the build that wrote it"
+                )
+            seventh_entries.append({**entry, "exited_cost": Decimal(0)})
+        entries = seventh_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 
@@ -1026,6 +1120,7 @@ def _serialise(state: PersistedState) -> str:
         "lifetime_realised": _dump_optional_money(state.lifetime_realised),
         "saved_at": None if state.saved_at is None else state.saved_at.isoformat(),
         "orphan_sales": [_dump_orphan(record) for record in state.orphan_sales],
+        "dust_closes": [_dump_dust(record) for record in state.dust_closes],
     }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
@@ -1072,8 +1167,17 @@ def load(path: Path = DEFAULT_STORE_PATH) -> PersistedState | None:
                     f"a schema-{version} file carries {carried_file_keys}; those keys arrived "
                     "at schema 5, so no build writes that shape"
                 )
+        if version in (1, 2, 3, 4, 5, 6):
+            # The key that arrived at schema 7: a shape no older build writes.
+            carried_file_keys = [key for key in _SCHEMA_7_FILE_KEYS if key in payload]
+            if carried_file_keys:
+                raise ValueError(
+                    f"a schema-{version} file carries {carried_file_keys}; that key arrived "
+                    "at schema 7, so no build writes that shape"
+                )
         return PersistedState(
             schema_version=SCHEMA_VERSION,
+            dust_closes=tuple(DustCloseRecord(**entry) for entry in payload.get("dust_closes", [])),
             saved_at=payload.get("saved_at"),
             orphan_sales=tuple(
                 OrphanSaleRecord(**entry) for entry in payload.get("orphan_sales", [])

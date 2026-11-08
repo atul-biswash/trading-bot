@@ -57,9 +57,14 @@ EXPECTED_CONSUMERS = {
     "_handle_sale",
     "_book_exits",
 }
+#: **OVERTURNED BY THE FACTORING OF `_entry_cost`, M5o P167 (R-OH-1 (1)), quoted.** Old: the set
+#: held `"src/trading_bot/core/portfolio.py::_realised_from_total"`. The entry cost is now asked
+#: by `_realised_from_total` AND by `part_cost_share` (a part realises a figure against its
+#: share of it), so the one `entry_fill_price is None` raise moved into the shared helper
+#: instead of being copied. Same code under its new name, as `_handle_sale` was at P166.
 EXPECTED_ENFORCERS = {
     "src/trading_bot/core/models.py::unrealized_pnl",
-    "src/trading_bot/core/portfolio.py::_realised_from_total",
+    "src/trading_bot/core/portfolio.py::_entry_cost",
 }
 
 _SRC = Path(__file__).resolve().parents[2] / "src" / "trading_bot"
