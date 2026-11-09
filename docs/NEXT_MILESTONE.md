@@ -3993,6 +3993,10 @@ only the label can.
 > (`Position.pending_parts` is non-empty until the entry settles, and `Position.exited_cost` does not move), so the tests do not
 > rest on the label alone. The item's point stands for the outcomes it names.
 
+> **FIRED AGAIN AT M5o P168 (C6, H3) AND REAFFIRMED.** `tests/unit/test_entry_fee.py` asserts realised figures and `free_quote`
+> over `Portfolio` to tell a booking WITH the entry fee from one without it. The state separates them by VALUE (45.15 against
+> 47.55, -21.58 against -20.78), not by a label, so the tests do not rest on a log line. The item's point stands.
+
 ### `M5i-104`. Unguarded unpacks turn kills into crashes — the sweep, now 17 sites
 
 **The named test is resolved and indexed above.** A single-element tuple

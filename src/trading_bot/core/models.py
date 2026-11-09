@@ -999,6 +999,18 @@ class Position(BaseModel):
     #: the venue, which already reflects what left the account -- so it carries
     #: ``None`` and a late settlement corrects nothing.
     entry_debit_estimate: Money | None = None
+    #: **EVERY COMMISSION THIS ENTRY PAID, EACH AMOUNT BESIDE ITS ASSET (H3, R-OE), or ``None``.**
+    #: Set from the entry's settlement (``EntrySettlement.fees``), at open when the fills were
+    #: read and by ``Portfolio.complete_entry_settlement`` when they were read late. **``None`` IS
+    #: AN EXPLICIT ABSENCE, NOT A ZERO**: the fees were never recorded (a position opened before
+    #: this field, or restored from a record that predates it), and the position books GROSS of
+    #: its entry fee, saying so on the booking line. An empty tuple would assert there was no
+    #: commission, which is a measured fact only when the settlement measured it. Under R-OE a
+    #: quote-asset fee is added to the entry cost (so realised P&L and the daily-loss input
+    #: include it); a base-asset fee changes no figure here (it is H4's, through the netted
+    #: quantity); a third-asset fee changes none and marks the trade's net P&L UNMEASURED
+    #: (R-OC). **PERSISTED** (schema 9).
+    entry_fees: tuple[Fee, ...] | None = None
     #: Close time of the bar this entry was decided on. Deterministic across a
     #: restart, unlike :attr:`opened_at`, which is why it -- not ``opened_at``
     #: -- seeds a derivable client order ID.

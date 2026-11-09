@@ -661,7 +661,14 @@ class Portfolio(BaseModel):
             )
         estimate = position.entry_debit_estimate
         if estimate is not None:
-            self.free_quote = self.free_quote + estimate - settlement.quote_quantity
+            # H3 (R-OE): what left the account is the fill's total PLUS the commission paid in the
+            # quote asset, so the true-up credits back `estimate - (total + that fee)`.
+            fee_in_quote = sum(
+                (fee.amount for fee in settlement.fees if fee.asset == self.quote_asset),
+                Decimal(0),
+            )
+            self.free_quote = self.free_quote + estimate - settlement.quote_quantity - fee_in_quote
+        position.entry_fees = settlement.fees
         position.entry_fill_price = settlement.price
         position.entry_quote_total = settlement.quote_quantity
         position.entry_debit_estimate = None
@@ -916,6 +923,14 @@ class Portfolio(BaseModel):
         **It is the EXIT fee only**: an entry's commission is netted nowhere,
         so the ledger is net of exit fees and gross of entry fees, and the
         paragraph above does not yet hold of it.
+
+        **ANNOTATED AT M5o P168 (H3, R-OE): "GROSS OF ENTRY FEES" IS NO LONGER TRUE OF A
+        QUOTE-ASSET ENTRY FEE THAT WAS RECORDED.** The entry term of the realised figure is
+        :meth:`_entry_cost`, which now adds the commission the entry paid in the quote asset
+        (``Position.entry_fees``), so ``fee`` here is still the EXIT fee only and the entry's is
+        inside the cost. A base-asset entry fee is recorded and not subtracted (H4 nets it into the
+        quantity), a third-asset fee is recorded and marks the trade UNMEASURED (R-OC), and a
+        position whose fees were never recorded (``entry_fees is None``) still books gross.
 
         Accrual goes through :meth:`record_realised_pnl` rather than assigning
         :attr:`realised_pnl` directly, so there is one accrual path and one day
@@ -1294,8 +1309,7 @@ class Portfolio(BaseModel):
         self.record_realised_pnl(pnl, now=filled_at)
         return pnl
 
-    @staticmethod
-    def part_cost_share(position: Position, quantity: Decimal) -> Decimal:
+    def part_cost_share(self, position: Position, quantity: Decimal) -> Decimal:
         """The share of ``position``'s entry cost a part of ``quantity`` is allocated. R-OH-1 (1).
 
         **PURE, AND THE ONE PLACE THE SHARE IS COMPUTED**: :meth:`book_partial_exit` books with
@@ -1307,7 +1321,7 @@ class Portfolio(BaseModel):
 
         :raises ValueError: the cost basis is unknown (:meth:`_entry_cost`).
         """
-        entry_cost = Portfolio._entry_cost(position)
+        entry_cost = self._entry_cost(position)
         left = entry_cost - position.exited_cost
         bought = position.quantity + position.exited_quantity
         return min(
@@ -1315,8 +1329,7 @@ class Portfolio(BaseModel):
             left,
         )
 
-    @staticmethod
-    def has_cost_basis(position: Position) -> bool:
+    def has_cost_basis(self, position: Position) -> bool:
         """Whether ``position`` has a cost basis to book against: the question, not a test copy.
 
         **M5o P168 (R-OH-2 (2)).** The boot asks it before it closes a remainder as dust, so a
@@ -1324,10 +1337,9 @@ class Portfolio(BaseModel):
         :meth:`_entry_cost_or_none`, the one place the cost is derived, and does not repeat its
         comparison: ``test_bookability_criterion_census`` holds that comparison to one site.
         """
-        return Portfolio._entry_cost_or_none(position) is not None
+        return self._entry_cost_or_none(position) is not None
 
-    @staticmethod
-    def _entry_cost_or_none(position: Position) -> Decimal | None:
+    def _entry_cost_or_none(self, position: Position) -> Decimal | None:
         """:meth:`_entry_cost`, or ``None`` when the cost basis is unknown (its one refusal).
 
         **ASKS THE ENFORCER AND DOES NOT COPY ITS TEST.** The tree keeps one site for the
@@ -1335,12 +1347,47 @@ class Portfolio(BaseModel):
         there; a second ``is None`` here is the copy that census exists to refuse.
         """
         try:
-            return Portfolio._entry_cost(position)
+            return self._entry_cost(position)
         except ValueError:
             return None
 
-    @staticmethod
-    def _entry_cost(position: Position) -> Decimal:
+    def entry_fee_in_quote(self, position: Position) -> Decimal:
+        """The entry commission paid in the QUOTE asset, or zero. H3, R-OE.
+
+        **Only a fee whose asset IS the quote asset is summed.** A base-asset fee is recorded and
+        changes no figure here (H4 nets it into the quantity), and a third-asset fee is recorded
+        and changes none (R-OC marks the trade unmeasured). Adding either to a quote-denominated
+        cost would succeed silently and write a plausible wrong number, which is the failure the
+        money rule's denomination invariant exists to refuse. A position whose fees were never
+        recorded (``None``) contributes zero and books gross, saying so on its line.
+        """
+        if position.entry_fees is None:
+            return Decimal(0)
+        return sum(
+            (fee.amount for fee in position.entry_fees if fee.asset == self.quote_asset),
+            Decimal(0),
+        )
+
+    def unmeasured_entry_fee_assets(self, position: Position) -> tuple[str, ...]:
+        """The assets among the entry fees that are neither the base nor the quote asset. R-OC.
+
+        A non-empty tuple says this trade's net P&L is UNMEASURED. The base asset is the symbol
+        without its quote-asset suffix; a symbol that does not end in the quote asset cannot be
+        classified, and then EVERY non-quote fee asset is reported, which is the cautious
+        direction (an extra mark costs a reader a second look; a missing one hides a fee the
+        ledger did not subtract).
+        """
+        if position.entry_fees is None:
+            return ()
+        base = (
+            position.symbol.removesuffix(self.quote_asset)
+            if position.symbol.endswith(self.quote_asset)
+            else None
+        )
+        assets = {fee.asset for fee in position.entry_fees}
+        return tuple(sorted(asset for asset in assets if asset not in {base, self.quote_asset}))
+
+    def _entry_cost(self, position: Position) -> Decimal:
         """The WHOLE entry's cost in the quote asset: the venue's own total, else a product.
 
         **The entry term of every realised figure and the base every part's share is a fraction
@@ -1348,6 +1395,12 @@ class Portfolio(BaseModel):
         otherwise ``entry_fill_price x (quantity + exited_quantity)``, the quantity BOUGHT,
         which is the remainder plus every part already sold. Checked for the cost basis first,
         and refused when it is unknown, for the reason :meth:`_realised_from_total` states.
+
+        **PLUS THE ENTRY COMMISSION PAID IN THE QUOTE ASSET (H3, R-OE).** It is added here, in
+        the one place the cost is derived, so every consumer takes it without a second site to
+        forget: the whole close, the deferred booking, each part's share, the dust close, and
+        the restored exit. Allocated per part like the rest of the cost, so the parts and the
+        last exit sum to the whole trade to the last digit.
 
         :raises ValueError: :attr:`~trading_bot.core.models.Position.entry_fill_price` is
             ``None``.
@@ -1359,11 +1412,12 @@ class Portfolio(BaseModel):
                 "see Position.unrealized_pnl for the three states this value conflates"
             )
         if position.entry_quote_total is not None:
-            return position.entry_quote_total
-        return position.entry_fill_price * (position.quantity + position.exited_quantity)
+            return position.entry_quote_total + self.entry_fee_in_quote(position)
+        return position.entry_fill_price * (
+            position.quantity + position.exited_quantity
+        ) + self.entry_fee_in_quote(position)
 
-    @staticmethod
-    def _realised_from_total(position: Position, gross: Decimal) -> Decimal:
+    def _realised_from_total(self, position: Position, gross: Decimal) -> Decimal:
         """Realised P&L from the venue's own exit quote total.
 
         **The mirror of :meth:`~trading_bot.core.models.Position.unrealized_pnl`
@@ -1403,7 +1457,7 @@ class Portfolio(BaseModel):
             still refused, as ``classify_bookability``'s cost-basis fact
             already refuses it.
         """
-        entry_cost = Portfolio._entry_cost(position)
+        entry_cost = self._entry_cost(position)
         if position.side is PositionSide.LONG:
             # R-OH-1 (1): the parts have each realised their own figure against their own share
             # of the entry cost, so the LAST exit takes the EXACT remainder, ``entry_cost -

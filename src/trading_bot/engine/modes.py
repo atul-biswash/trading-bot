@@ -2609,7 +2609,7 @@ async def _resolve_restored(
         elif isinstance(decision, HoldSymbol):
             symbol_holds[id(source)] = decision
         elif isinstance(decision, CloseDust):
-            if not Portfolio.has_cost_basis(_restored_position(source, decision)):
+            if not portfolio.has_cost_basis(_restored_position(source, decision)):
                 dust_holds.add(id(source))
         elif isinstance(decision, BookPart):
             part_outcome = await _settle_boot_part(

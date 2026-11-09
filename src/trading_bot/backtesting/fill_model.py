@@ -31,7 +31,10 @@ mutation survey of M5m's Q2 can break one line at a time.
   against, and is also returned separately so a trade log can show it and S3 can sum it; the
   EXIT fee is returned for ``Portfolio.close_position`` to subtract. The live ledger is gross
   of entry fees (the owner's R-a); this one is net of both, and the base-asset reality of a
-  BUY commission is N6's and is deferred.
+  BUY commission is N6's and is deferred. (ANNOTATED AT M5o P168, H3: from H3 the live ledger
+  adds a RECORDED quote-asset entry fee to the entry cost under R-OE, so it is no longer gross of
+  that fee; a base-asset or third-asset fee is still not subtracted, and an unrecorded one books
+  gross.)
 
 **Two accepted biases, both against the strategy, and stated so a result is not read as free
 of them.** At a gapped-through stop the open is already worse than the stop, and the stop
