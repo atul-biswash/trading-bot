@@ -56,6 +56,14 @@ all CANCELED, 0 executed              ``Gone``; else base free at least the
 any leg partly executed               ``RefuseBoot`` (Q11), except as below
 ====================================  ========================================
 
+**ANNOTATED AT M5o P168 (R-OH-2 (2)): "BASE TOTAL BELOW THE ``LOT_SIZE`` STEP: ``Gone``" HOLDS ONLY FOR
+A RECORD THAT SOLD NOTHING, OR WHOSE BASE IS WHOLLY GONE.** A record that has sold a part
+(``exited_quantity > 0``) and still holds a POSITIVE base total below the step is a
+:class:`CloseDust`: its parts are booked, its remainder is persisted as dust and the position
+closes. The owner's ruling, verbatim: *"A part-sold record whose remainder is below the lot step,
+found at boot with its legs cancelled, books its executed parts, persists the remainder as dust
+and closes; it is never classified Gone (M5o-208)."*
+
 **ANNOTATED AT M5o P166 (H5, R-OA and R-OH): THE PARTIAL ROW IS NO LONGER ABSOLUTE.**
 For a position record whose list is ``ALL_DONE`` with the working leg FILLED, exactly ONE
 protective leg TERMINAL and partly executed (``EXPIRED`` or ``CANCELED`` with ``0 < executed
@@ -149,6 +157,7 @@ __all__ = [
     "DECISION_TYPES",
     "BookExit",
     "BookPart",
+    "CloseDust",
     "Decision",
     "DropExpired",
     "DropNotPlaced",
@@ -310,6 +319,32 @@ class BookPart:
 
 
 @dataclass(frozen=True, slots=True)
+class CloseDust:
+    """A part-sold record whose REMAINDER is below the lot step, its legs cancelled: close it. R-OH-2 (2).
+
+    **M5o P168.** The owner's ruling: *"A part-sold record whose remainder is below the lot step,
+    found at boot with its legs cancelled, books its executed parts, persists the remainder as
+    dust and closes; it is never classified Gone (M5o-208)."* The parts it sold are already
+    booked (the record carries their cost and proceeds), so the close books the EXACT remainder
+    of the entry cost as a loss, as :meth:`Portfolio.close_dust` does at runtime, and the
+    remainder is persisted as a dust close. The base HELD is positive (a record whose base is
+    wholly gone stays :class:`Gone`: nothing is left to be dust, and who sold the rest is not
+    searched for, R6). ``dust`` is that base total and ``reason`` names the lot step. The entry
+    economics are carried as :class:`Restore` carries them, because the close needs the cost
+    basis, and a cost the boot cannot read holds the symbol instead of closing against a guess.
+    **No venue write is implied.**
+    """
+
+    writes_to_venue: ClassVar[bool] = False
+    record: Requested
+    order_list: OrderList
+    entry_fill_price: Decimal | None
+    entry_quote_total: Decimal | None
+    dust: Decimal
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class HoldSymbol:
     """A record the boot cannot resolve but must not refuse over: HOLD its symbol. R-OH-1 (7).
 
@@ -373,6 +408,7 @@ Decision = (
     | BookExit
     | RestoreAndClose
     | BookPart
+    | CloseDust
     | HoldSymbol
     | Gone
     | DropExpired
@@ -385,6 +421,7 @@ DECISION_TYPES: tuple[type[Decision], ...] = (
     BookExit,
     RestoreAndClose,
     BookPart,
+    CloseDust,
     HoldSymbol,
     Gone,
     DropExpired,
@@ -778,6 +815,10 @@ def _unprotected(
     ``Restore``d and not ``RestoreAndClose``d: its remainder is sold by the executor on the
     symbol's own candles (R-OH (2)), and ``_BootCloser``'s synthetic ``CLOSE`` would be refused as
     ``close_exit_in_progress``.
+
+    **ANNOTATED AT M5o P168 (R-OH-2 (2)): A BASE TOTAL BELOW THE STEP IS ``Gone`` ONLY FOR A
+    RECORD THAT SOLD NOTHING OR WHOSE BASE IS WHOLLY GONE.** A record that sold a part and holds a
+    positive base under the step is a :class:`CloseDust`.
     """
     info = filters.get(record.symbol)
     if info is None:
@@ -788,6 +829,22 @@ def _unprotected(
     exited = _exited(record)
     needed = record.quantity - exited
     if total < info.step_size:
+        if exited > 0 and total > 0:
+            # M5o P168 (R-OH-2 (2)): a record that sold a part and holds only a sub-step
+            # remainder is DUST to close, never `Gone` (M5o-208). Parts already sold are
+            # booked; what is held is persisted. A record whose base is wholly gone is still
+            # `Gone`, and so is one that sold nothing.
+            return CloseDust(
+                record=record,
+                order_list=order_list,
+                entry_fill_price=working.average_price,
+                entry_quote_total=working.filled_quote_quantity,
+                dust=total,
+                reason=(
+                    f"{info.base_asset} total {total} is below the lot step {info.step_size}, "
+                    f"so the remainder of {needed} cannot be sold; {shape}"
+                ),
+            )
         return Gone(record=record, order_list=order_list)
     if free >= needed:
         if exited > 0:

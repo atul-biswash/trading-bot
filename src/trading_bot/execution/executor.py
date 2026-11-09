@@ -111,7 +111,7 @@ from trading_bot.utils.helpers import utc_now
 from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
     from datetime import datetime
 
     from trading_bot.core.assessment import RiskAssessment
@@ -882,8 +882,14 @@ class OrderExecutor:
         entry_retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         symbol_infos: Mapping[str, SymbolInfo] | None = None,
+        boot_held_symbols: Collection[str] = (),
     ) -> None:
         """Build the executor, optionally seeded with records from a prior process.
+
+        ``boot_held_symbols`` is M5o P168's (R-OH-2 (3)): the symbols the BOOT held, whose record
+        is kept on disk with no ``Position``. A restored close record beside one is kept while the
+        symbol is held, because the sale it tracks cannot be read from the two records and releasing
+        it would drop the only note that a sell may be in flight. It defaults to none.
 
         ``symbol_infos`` is M5o H5's (R-OH (3)): each symbol's venue filters, which decide whether
         the unsold remainder of a partly executed exit can be sold or is dust. The composition root
@@ -958,6 +964,7 @@ class OrderExecutor:
         #: supplies the real one, and it writes before the close's own persist.
         self._record_dust = record_dust
         self._pending: dict[str, Pending] = {record.symbol: record for record in restored_pending}
+        self._boot_held_symbols: frozenset[str] = frozenset(boot_held_symbols)
         #: THE RETENTION TRACKER, ruled by the project owner: symbol -> the
         #: symbol's OWN candles seen since its close first deferred settlement.
         #: Set by the first deferral at either site, advanced in ``__call__``
@@ -1036,6 +1043,15 @@ class OrderExecutor:
                 # said; the record stays so the close_pending guard refuses a
                 # second sell, and asking the venue again answers nothing new.
                 # Ahead of the bounds, so it spends no budget either.
+                continue
+            if record.kind == "close" and symbol in self._boot_held_symbols:
+                # M5o P168 (R-OH-2 (3)): A CLOSE RECORD BESIDE A SYMBOL THE BOOT HELD IS KEPT
+                # WHILE THE SYMBOL IS HELD. The record it tracks is on disk with no `Position`,
+                # so Site B would find nothing and release it on this candle, dropping the only
+                # note that a sell may be in flight. Not re-resolved either: the venue was
+                # deliberately not asked (R6), and asking now answers nothing the boot could
+                # not. It leaves with the hold, at a restart after an operator releases the
+                # record. Ahead of the bounds, so it spends no budget.
                 continue
             # BOUNDS FIRST, BECAUSE BOTH KINDS NOW MAKE A VENUE CALL. This sat
             # BELOW the kind guard while a close did nothing, so the close

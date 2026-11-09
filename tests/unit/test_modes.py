@@ -7725,6 +7725,196 @@ class TestTheBootHoldsASymbolAndDoesNotRefuse:
                 assert set(system.portfolio.blocked_symbols) == {SYMBOL}
 
 
+_DUST_EXITED = D("0.02260000")
+_DUST_LEFT = D("0.00050000")
+_DUST_EXITED_COST = D("1358.26271200")
+
+
+def _dust_record() -> store.PositionRecord:
+    """FIXTURE H5c-5: sold `0.0226` of `0.0231` in parts, `0.0005` left, a hair under the step."""
+    return _record().model_copy(
+        update={
+            "exited_quantity": _DUST_EXITED,
+            "exited_net_quote": D("1360.00000000"),
+            "booked_exit_order_ids": ("S1",),
+            "exited_cost": _DUST_EXITED_COST,
+        }
+    )
+
+
+class TestAPartSoldRemainderBelowTheLotStepClosesAsDustAtBoot:
+    """M5o P168 (R-OH-2 (2)): *"books its executed parts, persists the remainder as dust and
+    closes; it is never classified Gone (M5o-208)."*
+
+    The legs are cancelled unexecuted and the account holds `0.0005` BTC against a step of
+    `0.001`. The parts are already booked (the record carries their cost), so the close books the
+    EXACT remainder of the entry cost: `-(1388.312772 - 1358.262712) = -30.05006`.
+    """
+
+    async def test_the_remainder_is_closed_booked_and_persisted_in_one_save(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: answer `Gone` (the position vanishes and nothing is booked); book no loss;
+        persist no dust; leave the position open; write the dust in a second save."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_dust_record(),)))
+        client = _ResolvingRootClient(
+            legs=_cancelled_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_DUST_LEFT),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert SYMBOL not in system.portfolio.positions
+                assert system.portfolio.blocked_symbols == {}
+                ledger = system.portfolio.ledger
+                assert ledger is not None
+                assert ledger.realised_pnl == D("-30.05006000")
+                assert ledger.trades_count == 1
+                assert system.portfolio.free_quote == D("5000")
+                assert system.executor.pending_records() == ()
+
+        after = store.load()
+        assert after is not None
+        assert after.positions == ()
+        assert len(after.dust_closes) == 1
+        dust = after.dust_closes[0]
+        assert dust.symbol == SYMBOL
+        assert dust.quantity == _DUST_LEFT
+        assert dust.realised == D("-30.05006000")
+        assert dust.entry_bar_time == _LIST_BAR
+        assert "0.001" in dust.reason
+        assert after.ledger is not None
+        assert after.ledger.realised_pnl == D("-30.05006000")
+        lines = [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "boot_dust_closed"
+        ]
+        assert len(lines) == 1
+        assert vars(lines[0]).get("dust_quantity") == _DUST_LEFT
+        assert vars(lines[0]).get("realised") == D("-30.05006000")
+        assert not [r for r in caplog.records if vars(r).get("event") == "boot_position_gone"]
+
+    async def test_a_second_ledger_write_in_the_same_process_keeps_the_dust(
+        self, tmp_path: Path
+    ) -> None:
+        """PIN H5c-7 (b): the boot's dust rides every later whole-state write.
+
+        The root seeds its dust list from the boot's own save; a writer that carried the file as
+        READ (before the boot's dust) would erase it. The ledger writer is driven directly, as the
+        reconciler's booking would. MUTATION: seed the list from the file read before the boot.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_dust_record(),)))
+        client = _ResolvingRootClient(
+            legs=_cancelled_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_DUST_LEFT),
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.portfolio.ledger is not None
+            writer = system.executor._persist_pending
+            assert writer is not None
+            writer(())
+            mid = store.load()
+            assert mid is not None
+            assert len(mid.dust_closes) == 1
+
+        final = store.load()
+        assert final is not None
+        assert len(final.dust_closes) == 1
+        assert final.dust_closes[0].quantity == _DUST_LEFT
+
+    async def test_a_cost_the_boot_cannot_read_holds_the_symbol_and_closes_nothing(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """No entry price on the working leg: held, record kept unchanged, no loss booked.
+
+        MUTATION: close it anyway (a guess); refuse the boot; drop the record.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        original = _dust_record()
+        store.save(store.PersistedState(positions=(original,)))
+        unpriced = [
+            leg.model_copy(update={"average_price": None, "filled_quote_quantity": None})
+            if leg.order_id == _leg_id(SYMBOL, _W)
+            else leg
+            for leg in _cancelled_legs()
+        ]
+        client = _ResolvingRootClient(
+            legs=unpriced,
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_DUST_LEFT),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+                assert SYMBOL not in system.portfolio.positions
+                assert system.portfolio.ledger is None
+
+        lines = _held_lines(caplog)
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.CRITICAL
+        assert vars(lines[0]).get("hold") == "dust_close_cost_unreadable"
+        after = store.load()
+        assert after is not None
+        assert after.positions == (original,)
+        assert after.dust_closes == ()
+
+
+class TestACloseRecordBesideAHeldSymbolIsKept:
+    """M5o P168 (R-OH-2 (3)): *"A close record beside a held symbol is kept while the symbol is
+    held (M5o-211)."* FIXTURE H5c-6 is P167's fixture E (b)."""
+
+    async def test_the_close_survives_the_symbols_first_candle_in_memory_and_on_disk(
+        self, tmp_path: Path
+    ) -> None:
+        """Before: Site B found no position and RELEASED the close on the first candle.
+
+        MUTATION: drop the skip (the record is released and the file loses it); skip every close
+        (a close beside a symbol that is NOT held is never resolved); spend a venue read on it.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        sold = _record().model_copy(
+            update={
+                "exited_quantity": _PART,
+                "exited_net_quote": _PART_QUOTE - _PART_FEE,
+                "booked_exit_order_ids": (_leg_id(SYMBOL, _SL),),
+                "exited_cost": D("600.00000000"),
+            }
+        )
+        close = store.PendingCloseRecord(
+            kind="close",
+            symbol=SYMBOL,
+            entry_bar_time=_LIST_BAR,
+            generation=1,
+            quantity=_QTY - _PART,
+        )
+        store.save(store.PersistedState(positions=(sold,), pending=(close,)))
+        client = _ResolvingRootClient(
+            legs=[],
+            order_lists=[],
+            balances=_balances_with_base(_QTY - _PART),
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+            assert [r.symbol for r in system.executor.pending_records()] == [SYMBOL]
+            reads_before = list(client._journal)
+            await system.executor(candle())
+            assert [r.symbol for r in system.executor.pending_records()] == [SYMBOL]
+            assert list(client._journal) == reads_before  # not one venue call was spent on it
+
+        after = store.load()
+        assert after is not None
+        assert after.pending == (close,)
+        assert after.positions == (sold,)
+
+
 class TestTheReconcilersPartReachesDisk:
     """M5o P167 (step 3 pin): the root's `persist_positions` wiring, the only carrier of a booked part.
 

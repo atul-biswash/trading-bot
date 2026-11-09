@@ -1316,6 +1316,17 @@ class Portfolio(BaseModel):
         )
 
     @staticmethod
+    def has_cost_basis(position: Position) -> bool:
+        """Whether ``position`` has a cost basis to book against: the question, not a test copy.
+
+        **M5o P168 (R-OH-2 (2)).** The boot asks it before it closes a remainder as dust, so a
+        cost it cannot read HOLDS the symbol and does not close against a guess. It asks
+        :meth:`_entry_cost_or_none`, the one place the cost is derived, and does not repeat its
+        comparison: ``test_bookability_criterion_census`` holds that comparison to one site.
+        """
+        return Portfolio._entry_cost_or_none(position) is not None
+
+    @staticmethod
     def _entry_cost_or_none(position: Position) -> Decimal | None:
         """:meth:`_entry_cost`, or ``None`` when the cost basis is unknown (its one refusal).
 

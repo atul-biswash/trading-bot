@@ -218,6 +218,7 @@ from trading_bot.execution.reconciliation_driver import (
 from trading_bot.execution.restoration import (
     BookExit,
     BookPart,
+    CloseDust,
     DropExpired,
     DropNotPlaced,
     Gone,
@@ -302,6 +303,9 @@ _EVENT_POSITION_UNPROTECTED = "boot_position_unprotected"
 #: record per boot.
 _EVENT_BOOT_PART_BOOKED = "boot_part_booked"
 _EVENT_BOOT_PENDING_PART_COMPLETED = "boot_pending_part_completed"
+#: M5o P168 (R-OH-2 (2)): a part-sold record whose remainder is below the lot step was closed as
+#: DUST at boot. WARNING, once per record per boot.
+_EVENT_BOOT_DUST_CLOSED = "boot_dust_closed"
 #: R-OG: a record carrying a PENDING BOOKING was restored. The sale happened; only its
 #: booking is owed. WARNING, once per record per boot.
 _EVENT_BOOKING_RESTORED = "boot_booking_restored"
@@ -1997,7 +2001,7 @@ def _refuse_disabled_records(records: Sequence[store.PositionRecord], settings: 
 
 def _restored_position(
     source: store.PositionRecord | PendingPlacement,
-    decision: Restore | BookExit | RestoreAndClose | BookPart,
+    decision: Restore | BookExit | RestoreAndClose | BookPart | CloseDust,
 ) -> Position:
     """The ``Position`` a decision rebuilds: requested values, venue economics.
 
@@ -2597,11 +2601,16 @@ async def _resolve_restored(
     #: R-OH-1 (7): symbols the boot HOLDS and does not refuse over, by the id of their source.
     part_holds: dict[int, _PartHold] = {}
     symbol_holds: dict[int, HoldSymbol] = {}
+    #: R-OH-2 (2): dust closes whose cost basis the boot cannot read. Held, never closed against a guess.
+    dust_holds: set[int] = set()
     for source, decision in zip(sources, decisions, strict=True):
         if isinstance(decision, RefuseBoot):
             refusals.append(decision.reason)
         elif isinstance(decision, HoldSymbol):
             symbol_holds[id(source)] = decision
+        elif isinstance(decision, CloseDust):
+            if not Portfolio.has_cost_basis(_restored_position(source, decision)):
+                dust_holds.add(id(source))
         elif isinstance(decision, BookPart):
             part_outcome = await _settle_boot_part(
                 client,
@@ -2647,6 +2656,8 @@ async def _resolve_restored(
     settled: set[int] = set()
     closes: list[str] = []
     part_writes: list[tuple[_BootPart, BookPart, Position]] = []
+    #: R-OH-2 (2): the part-sold remainders to close as dust, restored first so the close finds them.
+    dust_writes: list[tuple[CloseDust, Position]] = []
     #: R-OH-1 (7): the records kept with no `Position` because their symbol is HELD.
     symbol_held_records: list[store.PositionRecord] = []
     restored_count = dropped_count = gone_count = 0
@@ -2773,6 +2784,29 @@ async def _resolve_restored(
                     part_writes.append((part, decision, part_position))
                     settled.add(id(source))
                     restored_count += 1
+            case CloseDust():
+                # R-OH-2 (2): the remainder is below the lot step and cannot be sold. Its parts
+                # are booked already; the close books the exact remainder of the entry cost and
+                # the remainder is persisted as dust, both in the one save below. A cost the boot
+                # cannot read HOLDS the symbol instead: the close needs it and guessing is worse.
+                if id(source) in dust_holds:
+                    symbol_held_records.append(_as_held_record(source))
+                    settled.add(id(source))
+                    _block_symbol_at_boot(
+                        source.symbol,
+                        portfolio,
+                        kind="dust_close_cost_unreadable",
+                        detail=(
+                            f"the remainder is dust ({decision.reason}) but the entry's cost "
+                            "could not be read, so it cannot be closed against a guess"
+                        ),
+                        list_client_order_id=decision.order_list.list_client_order_id,
+                    )
+                else:
+                    dust_position = _restored_position(source, decision)
+                    portfolio.restore_position(dust_position)
+                    dust_writes.append((decision, dust_position))
+                    settled.add(id(source))
             case HoldSymbol():
                 # R-OH-1 (7): a part-sold record beside a pending close. Kept unchanged with the
                 # close record beside it (not settled, so Site B still meets it), the symbol
@@ -2854,6 +2888,37 @@ async def _resolve_restored(
                     "realised": done.realised,
                 },
             )
+    # M5o P168 (R-OH-2 (2)): the dust closes, AFTER the parts so the entry cost's remainder is
+    # exact, on the boot's own day (no fill happened, so there is no earlier day to book to).
+    boot_dust: list[store.DustCloseRecord] = []
+    for dust_decision, dust_position in dust_writes:
+        dust_now = utc_now()
+        dust_quantity = dust_position.quantity
+        dust_realised = portfolio.close_dust(dust_position.symbol, now=dust_now)
+        boot_dust.append(
+            store.DustCloseRecord(
+                symbol=dust_position.symbol,
+                entry_bar_time=dust_position.entry_bar_time,
+                quantity=dust_quantity,
+                reason=dust_decision.reason,
+                realised=dust_realised,
+                closed_at=dust_now,
+            )
+        )
+        _log.warning(
+            "%s: the remainder of a part-sold position was closed as DUST at boot -- below the "
+            "lot step, so it cannot be sold; the parts were booked as they were sold",
+            dust_position.symbol,
+            extra={
+                "event": _EVENT_BOOT_DUST_CLOSED,
+                "symbol": dust_position.symbol,
+                "list_client_order_id": dust_decision.order_list.list_client_order_id,
+                "dust_quantity": dust_quantity,
+                "base_total": dust_decision.dust,
+                "realised": dust_realised,
+                "reason": dust_decision.reason,
+            },
+        )
     held_records: list[store.PositionRecord] = [*symbol_held_records]
     for hold in holds:
         held_records.append(_as_held_record(hold.source))
@@ -2897,7 +2962,8 @@ async def _resolve_restored(
         # R-OG-1 (b): a held orphan sale rides every save, as the held records do.
         orphan_sales=() if restored is None else restored.orphan_sales,
         # R-OH-1 (5): the dust closes ride every save too, or a save would erase them.
-        dust_closes=() if restored is None else restored.dust_closes,
+        # R-OH-2 (2): and the boot's own, so the file that deletes the position holds its dust.
+        dust_closes=(() if restored is None else restored.dust_closes) + tuple(boot_dust),
     )
     store.save(state)
     _log.info(
@@ -2917,6 +2983,7 @@ async def _resolve_restored(
             "held": len(holds) + len(symbol_held_records),
             "dropped": dropped_count,
             "gone": gone_count,
+            "dust_closed": len(boot_dust),
         },
     )
     return _BootResolution(
@@ -3624,6 +3691,9 @@ async def live_system(
                     # unsold remainder of a partly executed exit is sold or is dust -- the
                     # same objects the risk manager's pair contexts hold.
                     symbol_infos={symbol: ctx.symbol_info for symbol, ctx in pairs.items()},
+                    # M5o P168 (R-OH-2 (3)): a restored close record beside a symbol the boot
+                    # HELD is kept while the symbol is held, not released on its first candle.
+                    boot_held_symbols=tuple(record.symbol for record in held_records),
                     # RESTORED, NOT RESOLVED. These are questions the previous
                     # process could not answer, handed straight to the existing
                     # first-candle path: `__call__` runs `resolve_placement` on

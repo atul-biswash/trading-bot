@@ -52,6 +52,7 @@ from trading_bot.execution.executor import PendingClose, PendingPlacement
 from trading_bot.execution.restoration import (
     BookExit,
     BookPart,
+    CloseDust,
     Decision,
     DropExpired,
     DropNotPlaced,
@@ -155,6 +156,12 @@ def _describe(decision: Decision) -> str:
                 f"BookPart: the {decision.leg.value} leg executed {decision.executed} and expired "
                 "while down, so the boot would book that part ledger-only, restore the position "
                 "with the rest, and the BOT would then sell the remainder on its candles."
+            )
+        case CloseDust():
+            return (
+                f"CloseDust: the record has sold a part and holds only {decision.dust} of base, "
+                "below the lot step, so the boot would book the remainder of its entry cost as a "
+                "loss, record the base as dust and close it. Nothing is sold."
             )
         case HoldSymbol():
             return (

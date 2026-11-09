@@ -27,6 +27,7 @@ from trading_bot.execution.restoration import (
     DECISION_TYPES,
     BookExit,
     BookPart,
+    CloseDust,
     Decision,
     DropExpired,
     DropNotPlaced,
@@ -840,6 +841,67 @@ class TestAPartlyExecutedLegFoundAtBoot:
         assert isinstance(decision, Restore)
 
 
+class TestAPartSoldRecordWhoseRemainderIsDust:
+    """M5o P168 (R-OH-2 (2)): sold in parts, remainder below the lot step, legs cancelled.
+
+    The record has sold `QTY - DUST_LEFT` and the account holds `DUST_LEFT` of base, a hair
+    under the step (`0.00001000`). It is `CloseDust` and never `Gone` (M5o-208).
+    """
+
+    DUST_LEFT = D("0.00000500")
+
+    def _sold(self) -> PositionRecord:
+        return record().model_copy(
+            update={
+                "exited_quantity": QTY - self.DUST_LEFT,
+                "exited_net_quote": D("1358"),
+                "booked_exit_order_ids": ("S1",),
+                "exited_cost": D("1358.26271200"),
+            }
+        )
+
+    def test_a_sub_step_remainder_is_close_dust_and_never_gone(self) -> None:
+        """MUTATION: answer `Gone` (the old rule); close without the cost; carry no reason."""
+        decision = decide(
+            [_FILLED_W, *_CANCELLED], balances=base(self.DUST_LEFT), subject=self._sold()
+        )
+
+        assert type(decision) is CloseDust
+        assert decision.dust == self.DUST_LEFT
+        assert decision.entry_fill_price == FILL
+        assert decision.entry_quote_total == QUOTE
+        assert decision.writes_to_venue is False
+        assert str(STEP) in decision.reason
+        assert "BTC" in decision.reason
+
+    def test_a_record_that_sold_nothing_with_the_same_base_stays_gone(self) -> None:
+        """Dust is what is left of an exit; a position that sold nothing is not dust.
+
+        MUTATION: drop the `exited > 0` condition.
+        """
+        decision = decide([_FILLED_W, *_CANCELLED], balances=base(self.DUST_LEFT))
+
+        assert type(decision) is Gone
+
+    def test_a_part_sold_record_whose_base_is_wholly_gone_stays_gone(self) -> None:
+        """Nothing is held to be dust, and who sold the rest is not searched for (R6).
+
+        MUTATION: drop the `total > 0` condition (a `CloseDust` of nothing).
+        """
+        decision = decide([_FILLED_W, *_CANCELLED], balances=[], subject=self._sold())
+
+        assert type(decision) is Gone
+
+    def test_a_base_exactly_at_the_step_is_not_dust(self) -> None:
+        """The boundary is strict: `total < step`. At the step the remainder can be sold.
+
+        MUTATION: `<=`.
+        """
+        decision = decide([_FILLED_W, *_CANCELLED], balances=base(STEP), subject=self._sold())
+
+        assert type(decision) is Restore
+
+
 class TestTheWriteFlag:
     def test_only_restore_and_close_writes_to_the_venue(self) -> None:
         assert [t for t in DECISION_TYPES if t.writes_to_venue] == [RestoreAndClose]
@@ -847,7 +909,9 @@ class TestTheWriteFlag:
         # the eighth decision, and it implies no venue write (the sale is the executor's).
         # **OVERTURNED AGAIN BY M5o P167 (R-OH-1 (7)), quoted.** Old: `== 8`. `HoldSymbol` is the
         # ninth, and it implies no venue write either: it is decided without the venue.
-        assert len(DECISION_TYPES) == 9
+        # **OVERTURNED AGAIN BY M5o P168 (R-OH-2 (2)), quoted.** Old: `== 9`. `CloseDust` is the
+        # tenth, and it implies no venue write: the remainder is below the lot step and is not sold.
+        assert len(DECISION_TYPES) == 10
 
 
 def test_the_live_statuses_agree_with_resolution() -> None:

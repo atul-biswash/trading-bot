@@ -2853,6 +2853,12 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > `Position`, the symbol blocked, one `CRITICAL` under `boot_symbol_blocked`, and no refusal. **R3's synthetic `CLOSE` and the
 > base read are untouched**, and `_unprotected` still answers `Gone` for a part-sold record whose remainder is below the lot
 > step (`M5o-208`), which this commit does not change and which stays the owner's to rule. The condition stays armed.
+>
+> **ANNOTATED AT M5o P168 (C4): THE `Gone` SENTENCE JUST ABOVE IS NO LONGER TRUE.** The owner's R-OH-2 (2) ruled it: a part-sold record
+> whose remainder is under the lot step, found at boot with its legs cancelled, is a `CloseDust` and is never `Gone`. This condition
+> (it names `PersistedState`'s content and the two snapshot functions) did not fire for C4, which changes none of the three; the
+> sentence is annotated under the annotation authority because C4 made it false. **What survives:** the held-symbol behaviour of
+> that commit, and `Gone` for a record that sold nothing or whose base is wholly gone.
 
 > **ANNOTATED AT M5o P166 (C4, R-OH): THIS CONDITION FIRED AND IS REAFFIRMED.** The commit changes what `PersistedState` persists: a
 > position record gains `exited_quantity`, `exited_net_quote` and `booked_exit_order_ids` (the parts of a position already sold,
@@ -3588,6 +3594,15 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > classified `Gone` and dropped unbooked at `CRITICAL` (`M5o-208`); (c) the close record beside a held symbol is left for Site B
 > (`M5o-211`); (d) the attempt bound is unmeasured and nothing has sold a remainder at a venue; (e) `STOP_LOSS` against
 > `STOP_LOSS_LIMIT` is still the review's. Recorded in `docs/RUN_LEDGER.md` sections 110 to 114.
+
+> **ANNOTATED AT M5o P168 (C3 AND C4, R-OH-2): THE OPEN ITEMS (a), (b) AND (c) ABOVE ARE NO LONGER TRUE OF THE TREE.** The owner's R-OH-2
+> (`docs/M5O_CHARTER_DRAFT.md` section 18) closed them. **(a)** is built at C3 (`2bd9a81`): a part with an unknown entry cost books
+> its cash and quantity at once and its realised figure when the entry settles, as a pending part persisted at schema 8, held at the
+> entry-settlement ceiling with one `CRITICAL` and never dropped. **(b)** is built at C4 (the commit whose subject begins
+> `feat(restoration): a part-sold remainder below the lot step closes as dust at boot`): a part-sold record with a POSITIVE base
+> total under the step is a `CloseDust`, not `Gone`, and a record that sold nothing, or whose base is wholly gone, is still `Gone`.
+> **(c)** is built at C4: a restored close record beside a symbol the boot held is kept while the symbol is held. Each sentence above
+> was true when written and stays standing. **What survives:** (d) and (e), and (b)'s two `Gone` cases.
 
 *Arming condition:* **whoever next edits `build_placement` in `execution/placement.py`, which fixes the protective leg types, or rules on N6's preconditions.**
 
