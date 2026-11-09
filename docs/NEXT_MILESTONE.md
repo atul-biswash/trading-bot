@@ -2805,6 +2805,13 @@ indexed below.
 > new reuser of `store.save` that is a tool and not the bot must pass the flag, or it moves the watermark past the downtime it ran
 > in. The condition stays armed for the next edit.
 
+> **FIRED AGAIN AT M5o P168 (C3, R-OH-2 (1)) AND REAFFIRMED.** The commit edits `PersistedState`'s records: a position record gains
+> `pending_parts` (a part sold whose realised figure waits for the entry to settle) and the schema moves 7 to 8, the loader
+> refusing any other version as before. `store.save` and the instance lock are untouched, and neither tool is changed: both still
+> save through `state.model_copy(update=...)`, which carries `pending_parts` as it carries every field they do not name (REASONED
+> from the two call sites; the carry-through tests of P167 C4 pin `dust_closes`, **not `pending_parts`, which no tool test seeds**).
+> **What survives:** the item entire. The condition stays armed.
+
 ### K2. What P-3k leaves standing
 
 P-3k is closed by the owner's ruling at P87, and three things it records stay true:
@@ -2853,6 +2860,14 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > false by it:** nothing in C4 changes R3's synthetic `CLOSE` or the base read. They are re-read again by the boot commit of
 > P166 (C7), which does change how a restored record meets a partly executed leg and which sells the remainder through the same
 > `_BootCloser`. The condition stays armed.
+>
+> **FIRED AGAIN AT M5o P168 (C3, R-OH-2 (1)) AND REAFFIRMED.** The commit changes what `PersistedState` persists: a position
+> record gains `pending_parts` and the schema moves 7 to 8. Neither snapshot function, R3's synthetic `CLOSE` nor the base read is
+> edited. **What the boot does that the bullets above do not describe:** after the ascending fill-time pass it completes any
+> pending part of a restored position whose entry settled, in order, before it books or closes anything else on that position
+> (`_resolve_restored`), and a restored part whose entry cost is unknown is booked as a pending part where P167 refused it. The
+> `_unprotected` `Gone` answer for a part-sold record below the lot step is still unchanged here and is C4's. The condition stays
+> armed.
 
 ### K3. Four pre-existing false sentences in `src/` and `tests/`, reported and not edited
 
@@ -3878,6 +3893,10 @@ what an absent `ExitFill` means.
 > must agree on is untouched:** an ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED` with none still escalates
 > as `exit_unbookable`. The new branch concerns a PRESENT fill, and the live partial leg still refuses as it did.
 
+> **FIRED AGAIN AT M5o P168 (C3, R-OH-2 (1)) AND REAFFIRMED.** The commit edits a comment in `_book_exits`'s terminal-partial branch
+> and nothing else in the method; `_refine` is not edited. An ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED`
+> with none still escalates as `exit_unbookable`.
+
 > **FIRED AGAIN AT M5o P167 (C3, R-OH-1) AND REAFFIRMED.** The commit edits `_book_exits`'s terminal-partial branch: `_book_part`
 > takes the pass's `now`, so the part's own realised figure is booked on the pass's day, and a part with no cost basis is refused
 > (`exit_part_book_failed`, retried next pass). **What the two callers must agree on is untouched:** an ABSENT `ExitFill` still
@@ -3929,6 +3948,10 @@ then.
 > branch to `_book_exits`'s loop, both AFTER the guard, so the guard's text and logic are as C50 left them. It still raises, and
 > still nothing reports it beyond the phase failure.
 
+> **FIRED AT M5o P168 (C3) AND REAFFIRMED: THE GUARD IS UNTOUCHED.** The commit edits only a comment inside `_book_exits`'s
+> terminal-partial branch (a position with no cost basis now books its part as a PENDING part where P167 refused it) and a field
+> on `_book_part`'s booking line. The orphan guard's text and logic are as P166 C6 left them.
+
 > **FIRED AT M5l P94 (C50) AND REAFFIRMED: THE GUARD'S TEXT CHANGED, ITS LOGIC
 > DID NOT.** The `ValueError`'s message said *"booking it would silently no-op"*,
 > true while `close_position` returned `Decimal(0)` for a symbol it did not hold
@@ -3949,6 +3972,11 @@ never ran or ran and failed**, because the write raises before it commits.
 *Arming condition:* **whoever next writes a test asserting over `Portfolio`
 state to distinguish two booking outcomes.** The state cannot separate them;
 only the label can.
+
+> **FIRED AT M5o P168 (C3) AND REAFFIRMED.** The new pending-part tests assert over `Portfolio` and `Position` state to tell a
+> part booked now from one booked later. That state CAN separate them, because the pending outcome writes its own field
+> (`Position.pending_parts` is non-empty until the entry settles, and `Position.exited_cost` does not move), so the tests do not
+> rest on the label alone. The item's point stands for the outcomes it names.
 
 ### `M5i-104`. Unguarded unpacks turn kills into crashes — the sweep, now 17 sites
 
@@ -3985,6 +4013,12 @@ recorded, so the two figures are not the same instrument.
 > EXISTS before reading it, and C49's `m10` went from 5 kills and 1 crash to 6
 > kills and 0 crashes. **C50 to C53 wrote no unpack** -- every log assertion in
 > them asserts a length first -- so this condition did not fire for them.
+
+> **FIRED AT M5o P168 (C3) AND REAFFIRMED, WITH THE SWEEP UNMOVED.** The commit's first draft of a new test in
+> `tests/unit/test_reconciliation_driver.py` unpacked one record from a comprehension over `caplog.records`
+> (`(line,) = _entry_events(...)`); it was rewritten before commit as a length assertion and an index, so the tree carries no new
+> unpack. MEASURED with the item's pattern over the added lines of `git diff -U0` for `test_executor.py` and
+> `test_reconciliation_driver.py`: one match before the rewrite, none after. The sweep's count is as the annotation above left it.
 
 The condition was re-pointed at M5k's rotation. It read *"whoever next edits
 `test_a_partial_fill_with_no_cost_basis_still_goes_naked`, or runs a survey

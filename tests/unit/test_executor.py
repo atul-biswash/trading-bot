@@ -3305,7 +3305,7 @@ class TestASellWithNoCostBasisIsRecorded:
         assert "DROPPED" not in message
         assert "enter it by hand" not in resolution
 
-    async def test_a_partial_fill_with_no_cost_basis_is_refused_its_part_and_records_no_pending_booking(
+    async def test_a_partial_fill_with_no_cost_basis_books_a_pending_part_and_no_pending_booking(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         """**THE ORDERING TEST, KEPT (`M5i-043`): a partial is a partial before it is a missing basis.**
@@ -3319,9 +3319,17 @@ class TestASellWithNoCostBasisIsRecorded:
         **OVERTURNED AGAIN BY R-OH-1 (1) AT P167, quoted.** Old name: `..._books_its_part_and_
         records_no_pending_booking`; it asserted one `exit_part_booked` record, `free_quote` ==
         10000 + 20.5 and `portfolio.ledger is None`. A part now realises its figure against its
-        share of the entry cost, so a part with NO cost basis is REFUSED before anything is
+        share of the entry cost, so a part with NO cost basis was REFUSED before anything was
         written: one `exit_part_book_failed` at CRITICAL, the ledger and the position as they
         were, and the close record KEPT so the resolution is retried when the basis is known.
+
+        **OVERTURNED A THIRD TIME BY R-OH-2 (1) AT P168, quoted.** Old name: `..._is_refused_its_
+        part_and_records_no_pending_booking`; it asserted no `exit_part_booked`, one
+        `exit_part_book_failed`, `quantity == 0.5`, `exited_quantity == 0`, `free_quote == 10000`
+        and one pending record kept. The owner's ruling: *"A part whose entry cost is unknown
+        becomes a pending part-booking carrying the leg's fills."* Now the part is BOOKED as a
+        pending part (cash in, quantity 0.3, one pending part), the record is RELEASED because the
+        sale is accounted, and no pending BOOKING of the whole position exists.
         What `M5i-043` pinned is unchanged: B-i's branch did NOT fire, so the PARTIAL sale is not
         recorded as a pending booking of the whole position (`close_booking_pending` is absent and
         `pending_booking` is `None`), which would claim base already sold that is still held.
@@ -3340,18 +3348,20 @@ class TestASellWithNoCostBasisIsRecorded:
             await executor.dispatch(close_signal(), exit_assessment(), candle())
 
         assert _records(caplog, "close_position_naked") == []
-        assert _records(caplog, "exit_part_booked") == []
-        failed = _records(caplog, "exit_part_book_failed")
-        assert len(failed) == 1
-        assert failed[0].levelno == logging.CRITICAL
+        assert _records(caplog, "exit_part_book_failed") == []
+        booked = _records(caplog, "exit_part_booked")
+        assert len(booked) == 1
+        assert vars(booked[0]).get("pending_part") is True
         assert _records(caplog, "close_booking_pending") == []
         position = portfolio.positions[SYMBOL]
         assert position.pending_booking is None
-        assert position.quantity == D("0.5")
-        assert position.exited_quantity == D("0")
-        assert portfolio.free_quote == D("10000")
+        assert position.quantity == D("0.3")
+        assert position.exited_quantity == D("0.2")
+        assert [p.order_id for p in position.pending_parts] == ["777"]
+        assert position.exited_cost == D("0")
+        assert portfolio.free_quote == D("10000") + D("20.50000000")
         assert portfolio.ledger is None
-        assert len(executor.pending_records()) == 1  # the close record is KEPT, not released
+        assert executor.pending_records() == ()  # the sale is accounted: the record is released
 
 
 class TestBothPathsPresentTheIdenticalSurface:

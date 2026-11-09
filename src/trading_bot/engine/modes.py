@@ -168,7 +168,14 @@ from trading_bot.core.interfaces import (
     MarketDataStream,
     SignalHandler,
 )
-from trading_bot.core.models import Fee, PendingBooking, Position, SaleSettlement, Signal
+from trading_bot.core.models import (
+    Fee,
+    PendingBooking,
+    PendingPart,
+    Position,
+    SaleSettlement,
+    Signal,
+)
 from trading_bot.core.portfolio import DaySummary, Ledger, Portfolio, held_exit, settle_exit
 from trading_bot.engine.live_engine import TradingEngine
 from trading_bot.exchange.ids import (
@@ -294,6 +301,7 @@ _EVENT_POSITION_UNPROTECTED = "boot_position_unprotected"
 #: bot was down; the boot booked the part ledger-only and restored the rest. WARNING, once per
 #: record per boot.
 _EVENT_BOOT_PART_BOOKED = "boot_part_booked"
+_EVENT_BOOT_PENDING_PART_COMPLETED = "boot_pending_part_completed"
 #: R-OG: a record carrying a PENDING BOOKING was restored. The sale happened; only its
 #: booking is owed. WARNING, once per record per boot.
 _EVENT_BOOKING_RESTORED = "boot_booking_restored"
@@ -749,6 +757,12 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         exited_net_quote=position.exited_net_quote,
         booked_exit_order_ids=position.booked_exit_order_ids,
         exited_cost=position.exited_cost,
+        pending_parts=tuple(
+            store.PendingPartRecord(
+                order_id=part.order_id, quantity=part.quantity, net_quote=part.net_quote
+            )
+            for part in position.pending_parts
+        ),
     )
 
 
@@ -2022,6 +2036,7 @@ def _restored_position(
         exited_cost=(
             source.exited_cost if isinstance(source, store.PositionRecord) else Decimal(0)
         ),
+        pending_parts=_pending_parts_of(source),
         entry_price=source.entry_limit,
         entry_fill_price=decision.entry_fill_price,
         # P-3h, from the SAME GET as the price (the owner's R2, "re-fetched at
@@ -2075,6 +2090,7 @@ def _owed_position(record: store.PositionRecord) -> Position:
         exited_net_quote=record.exited_net_quote,
         booked_exit_order_ids=record.booked_exit_order_ids,
         exited_cost=record.exited_cost,
+        pending_parts=_pending_parts_of(record),
         entry_price=record.entry_limit,
         entry_bar_time=record.entry_bar_time,
         protection=ProtectionState.UNKNOWN,
@@ -2087,6 +2103,16 @@ def _owed_position(record: store.PositionRecord) -> Position:
         entry_settlement_attempts=0,
         pending_booking=_from_booking_record(record.pending_booking),
         pending_booking_in_balance=True,
+    )
+
+
+def _pending_parts_of(source: store.PositionRecord | PendingPlacement) -> tuple[PendingPart, ...]:
+    """The pending parts a record carries (M5o P168, R-OH-2 (1)); a placement has sold nothing."""
+    if not isinstance(source, store.PositionRecord):
+        return ()
+    return tuple(
+        PendingPart(order_id=part.order_id, quantity=part.quantity, net_quote=part.net_quote)
+        for part in source.pending_parts
     )
 
 
@@ -2119,6 +2145,7 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         exited_net_quote=Decimal(0),
         booked_exit_order_ids=(),
         exited_cost=Decimal(0),
+        pending_parts=(),
     )
 
 
@@ -2389,14 +2416,11 @@ async def _settle_boot_part(
         return f"{prefix}, and its fills do not yet account for it ({exc})"
     except FeeUnresolvableError as exc:
         return _PartHold(source=source, decision=decision, error=f"{type(exc).__name__}: {exc}")
-    try:
-        # P167 (R-OH-1 (1)): a part realises a figure against its share of the entry cost, so a
-        # position whose entry price the boot could not read cannot book one. Refused HERE, in
-        # the DECIDE phase, because the apply phase cannot refuse the boot. The ledger's own
-        # share function is asked, so the cost-basis test has no second copy here.
-        Portfolio.part_cost_share(_restored_position(source, decision), decision.executed)
-    except ValueError as exc:
-        return f"{prefix}, and it cannot be booked: {exc}"
+    # P167 (R-OH-1 (1)) REFUSED HERE a part whose entry price the boot could not read, in the
+    # DECIDE phase, because the apply phase cannot refuse the boot. ANNOTATED AT M5o P168
+    # (R-OH-2 (1)): NO LONGER. Such a part is booked as a PENDING part (its cash is already in
+    # the seeded balance and its figure waits for the entry settlement), so nothing here can
+    # refuse over the cost.
     venue_total = leg.filled_quote_quantity
     total = settlement.quote_quantity if venue_total is None else venue_total
     total_source: TotalSource = "fills" if venue_total is None else "venue"
@@ -2807,6 +2831,29 @@ async def _resolve_restored(
             settled.add(id(write.source))
         else:
             _book_boot_part(*write, portfolio=portfolio)
+    # M5o P168 (R-OH-2 (1)): the pending parts of a position the boot restored complete NOW when
+    # its cost is readable, AFTER the ascending pass above because they land on the boot's own
+    # day, the latest in the run, and the ledger rolls forward only. A cost still unreadable
+    # leaves them pending for the entry settlement's retry.
+    for restored_position in tuple(portfolio.open_positions):
+        if not restored_position.pending_parts:
+            continue
+        try:
+            completed = portfolio.complete_pending_parts(restored_position.symbol, now=utc_now())
+        except ValueError:
+            continue
+        for done in completed:
+            _log.warning(
+                "%s: a pending part was completed at boot, its entry cost now known",
+                restored_position.symbol,
+                extra={
+                    "event": _EVENT_BOOT_PENDING_PART_COMPLETED,
+                    "symbol": restored_position.symbol,
+                    "net_proceeds": done.net,
+                    "allocated_cost": done.cost,
+                    "realised": done.realised,
+                },
+            )
     held_records: list[store.PositionRecord] = [*symbol_held_records]
     for hold in holds:
         held_records.append(_as_held_record(hold.source))
@@ -2951,6 +2998,7 @@ def _book_boot_part(
             "net_proceeds": booking.net,
             "allocated_cost": booking.cost,
             "realised": booking.realised,
+            "pending_part": booking.pending,
             "booked_day": part.settlement.filled_at.astimezone(timezone.utc).date().isoformat(),
             **quote_total_fields(part.total, part.total_source),
             **settlement_fields(part.settlement, order_created_at=part.leg.created_at),

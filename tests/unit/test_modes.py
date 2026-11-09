@@ -87,6 +87,7 @@ from trading_bot.core.models import (
     OtocoOrderListRequest,
     OtoOrderListRequest,
     PendingBooking,
+    PendingPart,
     Position,
     Signal,
     SymbolInfo,
@@ -4671,6 +4672,7 @@ def _position_record(
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
         exited_cost=D("0"),
+        pending_parts=(),
     )
 
 
@@ -5120,6 +5122,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         exited_net_quote=D("0"),
         booked_exit_order_ids=(),
         exited_cost=D("0"),
+        pending_parts=(),
     )
 
 
@@ -7923,3 +7926,101 @@ class TestAPartAndAnExitBookInFillTimeOrder:
             assert system.portfolio.daily_history == {
                 date(2026, 9, 20): DaySummary(realised=D("-27.34146200"), trades_count=1)
             }
+
+
+class TestARestartCompletesAPendingPart:
+    """M5o P168 (R-OH-2 (1)): FIXTURE H5c-4. A part sold while the cost was unknown survives a restart."""
+
+    async def test_a_pending_part_in_the_record_completes_at_boot_when_the_cost_is_readable(
+        self, tmp_path: Path
+    ) -> None:
+        """The record carries one pending part; the boot reads the entry's total and books it.
+
+        The share is 1388.312772 x 0.0101 / 0.0231 = 607.011212, the net 579.66975, so the figure
+        is -27.34146200, booked on the boot's own day; the file afterwards holds `exited_cost`
+        607.011212 and nothing pending. MUTATION: do not complete at boot (the part stays pending
+        for ever once the entry is no longer pending at the venue); complete BEFORE the
+        ascending pass (the boot's day, the latest, rolls the ledger ahead of an earlier fill).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        pending = _record().model_copy(
+            update={
+                "exited_quantity": _PART,
+                "exited_net_quote": _PART_QUOTE - _PART_FEE,
+                "booked_exit_order_ids": (_leg_id(SYMBOL, _SL),),
+                "pending_parts": (
+                    store.PendingPartRecord(
+                        order_id=_leg_id(SYMBOL, _SL),
+                        quantity=_PART,
+                        net_quote=_PART_QUOTE - _PART_FEE,
+                    ),
+                ),
+            }
+        )
+        store.save(store.PersistedState(positions=(pending,)))
+        client = _ResolvingRootClient(
+            legs=_cancelled_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(_QTY - _PART),
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            position = system.portfolio.positions[SYMBOL]
+            assert position.pending_parts == ()
+            assert position.exited_cost == D("607.01121200")
+            assert system.portfolio.ledger is not None
+            assert system.portfolio.ledger.realised_pnl == D("-27.34146200")
+
+        on_disk = store.load()
+        assert on_disk is not None
+        assert on_disk.positions[0].pending_parts == ()
+        assert on_disk.positions[0].exited_cost == D("607.01121200")
+
+    async def test_a_pending_part_survives_a_restart_while_the_cost_is_unknown(
+        self, tmp_path: Path
+    ) -> None:
+        """A save of a position holding a pending part carries it, and a boot restores it.
+
+        The part is written by the root's own mapping (`_to_position_record`) and read back by
+        the loader. MUTATION: drop `pending_parts` from the mapping, or from the restore.
+        """
+        from trading_bot.engine.modes import _restored_position, _to_position_record
+        from trading_bot.execution.restoration import Restore
+
+        position = Position(
+            symbol=SYMBOL,
+            side=PositionSide.LONG,
+            quantity=D("0.01300000"),
+            exited_quantity=D("0.01010000"),
+            exited_net_quote=D("579.66975000"),
+            booked_exit_order_ids=("7022204",),
+            pending_parts=(
+                PendingPart(
+                    order_id="7022204", quantity=D("0.01010000"), net_quote=D("579.66975000")
+                ),
+            ),
+            entry_price=D("60123.45"),
+            entry_bar_time=_LIST_BAR,
+            protection=ProtectionState.UNKNOWN,
+            order_list_id=list_client_order_id(SYMBOL, _LIST_BAR, generation=0),
+            stop_loss=D("58000"),
+            take_profit=D("63000"),
+        )
+        record = _to_position_record(position)
+        store.save(store.PersistedState(positions=(record,)))
+        loaded = store.load()
+        assert loaded is not None
+
+        restored = _restored_position(
+            loaded.positions[0],
+            Restore(
+                record=loaded.positions[0],
+                order_list=_live_list_for(SYMBOL),
+                entry_fill_price=None,
+                entry_quote_total=None,
+            ),
+        )
+
+        assert loaded.positions[0].pending_parts == record.pending_parts
+        assert restored.pending_parts == position.pending_parts
+        assert restored.quantity == D("0.01300000")

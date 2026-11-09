@@ -680,13 +680,18 @@ class TestThePendingClose:
         record's ``exited_cost`` and the file's ``dust_closes``. Old: both integers read 6
         (ruled-overturn authority: R-OH-1 (5) names a persisted dust record, which no
         schema-6 build writes). **MUTATION: bump ``SCHEMA_VERSION`` to 8.**
+
+        **ANNOTATED AT M5o P168 (H5c, R-OH-2): THE SCHEMA IS NOW 8**, bumped for a position
+        record's ``pending_parts``. Old: both integers read 7 (ruled-overturn authority: R-OH-2
+        (1) names a persisted pending part-booking, which no schema-7 build writes).
+        **MUTATION: bump ``SCHEMA_VERSION`` to 9.**
         """
         path = tmp_path / "state.json"
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 7
-        assert s.SCHEMA_VERSION == 7
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 8
+        assert s.SCHEMA_VERSION == 8
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1088,6 +1093,7 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "exited_net_quote": D("0"),
         "booked_exit_order_ids": (),
         "exited_cost": D("0"),
+        "pending_parts": (),
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
@@ -1108,6 +1114,8 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
     # older build wrote either, and an older file that carries them is refused.
     payload.pop("dust_closes", None)
     for entry in payload["positions"]:
+        # Schema 8 (M5o P168) added a position's `pending_parts`; no older build wrote it.
+        entry.pop("pending_parts", None)
         entry.pop("exited_cost", None)
         entry.pop("sale_settlement_attempts", None)
         # Schema 6 (M5o P166) added the three keys of a part-exited position; every older
@@ -1159,6 +1167,7 @@ class TestThePositionRecord:
                 "exited_net_quote": "0",
                 "booked_exit_order_ids": [],
                 "exited_cost": "0",
+                "pending_parts": [],
             }
         ]
         loaded = s.load(path)
@@ -1195,16 +1204,16 @@ class TestThePositionRecord:
     def test_a_version_this_build_cannot_read_is_refused(self, tmp_path: Path) -> None:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
-        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 7,
-        which makes 8 readable. (This test said 7 until M5o H5b made 7 the current
-        version, 6 until M5o H5 made 6 the current one, 5 until M5o H2b made 5 the current one,
-        4 until M5o H2 made 4 the current one, and 3 until M5o H1 made 3 the current one; the
-        boundary moves with each bump.)
+        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 8,
+        which makes 9 readable. (This test said 8 until M5o H5c made 8 the current version,
+        7 until M5o H5b made 7 the current one, 6 until M5o H5 made 6 the current one, 5 until
+        M5o H2b made 5 the current one, 4 until M5o H2 made 4 the current one, and 3 until M5o
+        H1 made 3 the current one; the boundary moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 8, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 9, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 8"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 9"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1274,6 +1283,8 @@ class TestThePositionRecord:
             # M5o H5b, R-OH-1 (1): the entry cost allocated to those parts, which a restart
             # cannot re-derive (it depends on the allocation order and the rounding).
             "exited_cost",
+            # M5o H5c, R-OH-2 (1): the parts sold while the entry cost was unknown.
+            "pending_parts",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1358,16 +1369,17 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_seven(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_eight(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-8 refusal above this is the whole boundary:
+        Together with the version-9 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 8 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5b: it said "one through
-        six" until schema 7 made its name false, "one through five" before that,
-        "one through four" before that, and "one, two and three" before that.)
+        add 9 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5c: it said "one through
+        seven" until schema 8 made its name false, "one through six" before that,
+        "one through five" before that, "one through four" before that, and "one, two
+        and three" before that.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1575,6 +1587,7 @@ class TestSchemaSix:
         payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
         payload.pop("dust_closes")  # a schema-7 key
         for entry in payload["positions"]:
+            del entry["pending_parts"]  # a schema-8 key (M5o P168)
             del entry["exited_cost"]  # a schema-7 key (M5o P167)
             for key in ("exited_quantity", "exited_net_quote", "booked_exit_order_ids"):
                 del entry[key]
@@ -1601,6 +1614,7 @@ class TestSchemaSix:
         # a version-5 file carrying exactly the schema-6 keys.
         payload.pop("dust_closes")
         del payload["positions"][0]["exited_cost"]
+        del payload["positions"][0]["pending_parts"]
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         with pytest.raises(s.StoreCorruptError, match="arrived at schema 6"):
@@ -1730,6 +1744,7 @@ class TestSchemaSeven:
         payload.pop("dust_closes")
         for entry in payload["positions"]:
             entry.pop("exited_cost")
+            entry.pop("pending_parts")  # a schema-8 key (M5o P168)
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
@@ -1784,6 +1799,121 @@ class TestSchemaSeven:
 
         with pytest.raises(s.StoreCorruptError, match="arrived at schema 7"):
             s.load(path)
+
+
+class TestSchemaEight:
+    """M5o P168 (H5c, R-OH-2 (1)): the parts sold while the entry cost was unknown survive a restart."""
+
+    @staticmethod
+    def _pending(**overrides: object) -> s.PositionRecord:
+        fields: dict[str, object] = {
+            "quantity": D("0.03000000"),
+            "exited_quantity": D("0.01000000"),
+            "exited_net_quote": D("779.22000000"),
+            "booked_exit_order_ids": ("A1",),
+            "exited_cost": D("0"),
+            "pending_parts": (
+                s.PendingPartRecord(
+                    order_id="A1", quantity=D("0.01000000"), net_quote=D("779.22000000")
+                ),
+            ),
+        }
+        fields.update(overrides)
+        return _position_record(**fields)
+
+    def test_a_pending_part_round_trips_exactly(self, tmp_path: Path) -> None:
+        """Written as exact strings, key by key, and read back equal.
+
+        MUTATION: drop `pending_parts` from `_dump_position` (a restart forgets a sold part);
+        write the money as numbers; drop the loader's conversion of the entries.
+        """
+        path = tmp_path / "state.json"
+        state = s.PersistedState(positions=(self._pending(),))
+
+        s.save(state, path)
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+
+        assert entry["pending_parts"] == [
+            {"order_id": "A1", "quantity": "0.01000000", "net_quote": "779.22000000"}
+        ]
+        loaded = s.load(path)
+        assert loaded is not None
+        assert loaded.model_copy(update={"saved_at": None}) == state
+
+    def _version_seven(self, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+        """A schema-7 file as the build before H5c wrote it: no `pending_parts`."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 7
+        for entry in payload["positions"]:
+            entry.pop("pending_parts")
+        return path, payload
+
+    def test_a_version_seven_file_loads_with_nothing_pending(self, tmp_path: Path) -> None:
+        """THE OLD VERSION LOADS (R-OD). MUTATION: stop supplying `()` for version 7 (refused as
+        lacking a required key); supply a pending part."""
+        path, payload = self._version_seven(tmp_path)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        assert loaded.schema_version == s.SCHEMA_VERSION
+        assert loaded.positions[0].pending_parts == ()
+
+    def test_a_version_seven_record_carrying_pending_parts_is_corrupt(self, tmp_path: Path) -> None:
+        """No build writes a schema-7 record with a schema-8 key. MUTATION: drop the carried-keys branch."""
+        path, payload = self._version_seven(tmp_path)
+        payload["positions"][0]["pending_parts"] = []
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 8"):
+            s.load(path)
+
+    def test_a_version_eight_record_that_lost_the_key_is_refused(self, tmp_path: Path) -> None:
+        """A truncated record raises rather than reading as "nothing pending". MUTATION: default the key."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        del payload["positions"][0]["pending_parts"]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError):
+            s.load(path)
+
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"pending_parts": (), "exited_cost": D("0")},
+            {
+                "pending_parts": (
+                    s.PendingPartRecord(
+                        order_id="OTHER", quantity=D("0.01"), net_quote=D("779.22000000")
+                    ),
+                )
+            },
+            {
+                "pending_parts": (
+                    s.PendingPartRecord(
+                        order_id="A1", quantity=D("0.02000000"), net_quote=D("779.22000000")
+                    ),
+                )
+            },
+        ],
+        ids=[
+            "a-part-with-neither-a-cost-nor-a-pending-entry",
+            "an-order-id-not-booked",
+            "more-pending-than-sold",
+        ],
+    )
+    def test_an_impossible_pending_record_is_refused(self, overrides: dict[str, object]) -> None:
+        """A part has a cost share or waits for one; a pending part is a booked part, and no more than was sold.
+
+        MUTATION: drop any branch of `_check_exits`.
+        """
+        with pytest.raises(ValidationError):
+            self._pending(**overrides)
 
 
 class TestAToolsSaveCarriesTheWatermark:

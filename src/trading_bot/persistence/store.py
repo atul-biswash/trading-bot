@@ -178,6 +178,7 @@ __all__ = [
     "OrphanSaleRecord",
     "PendingBookingRecord",
     "PendingCloseRecord",
+    "PendingPartRecord",
     "PendingRecord",
     "PersistedState",
     "PositionRecord",
@@ -252,14 +253,21 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: refuses a version 1 to 6 file already carrying a version-7 key, and **refuses a version-6
 #: position record that has sold a part**: it was written under the accumulated basis, no cost
 #: was allocated to it, and reading it under allocation would invent one.
-SCHEMA_VERSION = 7
+#:
+#: **BUMPED TO 8 AT M5o P168 (H5c, R-OH-2), by the same rule and for the same reason.** A
+#: position record gains ``pending_parts``: the parts sold while the entry cost was unknown,
+#: whose cash and quantity are booked and whose realised figure is owed. A version-7 build would
+#: load a file carrying it, ignore it, and erase it at its next whole-file save -- dropping a
+#: sold part from the books. :func:`load` reads 1 to 8, refuses everything else, supplies ``()``
+#: for a version 1 to 7 record, and refuses a version 1 to 7 record already carrying the key.
+SCHEMA_VERSION = 8
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -398,6 +406,18 @@ class OrphanSaleRecord(_Frozen):
     recorded_at: datetime
 
 
+class PendingPartRecord(_Frozen):
+    """One executed part whose realised figure waits for the entry cost. M5o P168, R-OH-2 (1).
+
+    The venue order id, the quantity executed and the NET proceeds (the total less the fee),
+    which is all completing the part needs. Money is exact, as everywhere in this module.
+    """
+
+    order_id: str
+    quantity: Money = Field(gt=0)
+    net_quote: Money = Field(gt=0)
+
+
 class DustCloseRecord(_Frozen):
     """A remainder the bot closed as DUST, kept for good. M5o P167, R-OH-1 (5).
 
@@ -508,6 +528,12 @@ class PositionRecord(_Frozen):
     #: Files of version 1 to 6 carry none; :func:`_load_positions` supplies ``0`` for a record
     #: that sold nothing and REFUSES one that sold a part.
     exited_cost: Money = Field(ge=0)
+    #: **ANNOTATED AT M5o P168 (H5c, R-OH-2 (1)): THE PARTS SOLD WHILE THE ENTRY COST WAS UNKNOWN**,
+    #: whose cash and quantity are booked and whose realised figure is owed. A restart that
+    #: forgot one would drop a sold part from the books. A **required key** (an empty list is
+    #: "none pending"): a truncated record raises. Files of version 1 to 7 carry none, and
+    #: :func:`_load_positions` supplies ``()``.
+    pending_parts: tuple[PendingPartRecord, ...]
 
     @model_validator(mode="after")
     def _check_exits(self) -> PositionRecord:
@@ -529,11 +555,27 @@ class PositionRecord(_Frozen):
                 f"{self.exited_net_quote} brought in; a part brings in something, and "
                 "proceeds come from a part"
             )
-        if (self.exited_quantity > 0) != (self.exited_cost > 0):
+        # P168: a part's cost share is allocated OR the part is pending, so a record that sold a
+        # part has a cost allocated or a part pending (or both), and one that sold nothing has
+        # neither.
+        if (self.exited_quantity > 0) != (self.exited_cost > 0 or len(self.pending_parts) > 0):
             raise ValueError(
                 f"{self.symbol} records {self.exited_quantity} sold in parts with "
-                f"{self.exited_cost} of cost allocated; a part carries a share of the entry "
-                "cost, and a share of the cost comes from a part"
+                f"{self.exited_cost} of cost allocated and {len(self.pending_parts)} part(s) "
+                "pending; a part carries a share of the entry cost or waits for one, and neither "
+                "comes from nothing"
+            )
+        pending_ids = {part.order_id for part in self.pending_parts}
+        if len(pending_ids) != len(self.pending_parts) or not pending_ids <= set(
+            self.booked_exit_order_ids
+        ):
+            raise ValueError(
+                f"{self.symbol} has pending part(s) {sorted(pending_ids)} that are duplicated or "
+                f"are not among its booked order ids {list(self.booked_exit_order_ids)}"
+            )
+        if sum((part.quantity for part in self.pending_parts), Decimal(0)) > self.exited_quantity:
+            raise ValueError(
+                f"{self.symbol} has pending parts of more than the {self.exited_quantity} it sold"
             )
         return self
 
@@ -866,6 +908,14 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "exited_net_quote": _dump_money(record.exited_net_quote),
         "booked_exit_order_ids": list(record.booked_exit_order_ids),
         "exited_cost": _dump_money(record.exited_cost),
+        "pending_parts": [
+            {
+                "order_id": part.order_id,
+                "quantity": _dump_money(part.quantity),
+                "net_quote": _dump_money(part.net_quote),
+            }
+            for part in record.pending_parts
+        ],
     }
 
 
@@ -932,6 +982,8 @@ def _dump_dust(record: DustCloseRecord) -> dict[str, Any]:
 _SCHEMA_6_POSITION_KEYS = ("exited_quantity", "exited_net_quote", "booked_exit_order_ids")
 #: The key schema 7 added to a position record.
 _SCHEMA_7_POSITION_KEYS = ("exited_cost",)
+#: The key schema 8 added to a position record.
+_SCHEMA_8_POSITION_KEYS = ("pending_parts",)
 #: The top-level key schema 7 added to the file.
 _SCHEMA_7_FILE_KEYS = ("dust_closes",)
 #: The top-level keys schema 5 added to the file.
@@ -1069,6 +1121,20 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             seventh_entries.append({**entry, "exited_cost": Decimal(0)})
         entries = seventh_entries
+    if version in (1, 2, 3, 4, 5, 6, 7):
+        # M5o H5c (the rule once more): the key arrived at schema 8. An older file that carries
+        # it is a shape no build writes, and reading it as the older version would be reading
+        # past a key -- here, a sold part whose figure is owed.
+        eighth_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_8_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 8, so no build writes that shape"
+                )
+            eighth_entries.append({**entry, "pending_parts": ()})
+        entries = eighth_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 

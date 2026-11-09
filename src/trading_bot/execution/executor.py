@@ -333,6 +333,7 @@ _EVENT_ORPHAN_RECORD_FAILED = "orphan_sale_record_failed"
 #: (WARNING), or the ledger refused to book it (CRITICAL).
 _EVENT_EXIT_PART_BOOKED = "exit_part_booked"
 _EVENT_EXIT_PART_BOOK_FAILED = "exit_part_book_failed"
+_EVENT_PENDING_PART_COMPLETED = "exit_pending_part_completed"
 #: The remainder's sale: sent (WARNING), waiting because the legs do not plan SELL (WARNING), executed
 #: nothing (WARNING), held after the bound (CRITICAL).
 _EVENT_REMAINDER_SENT = "remainder_sale_sent"
@@ -2221,6 +2222,20 @@ class OrderExecutor:
             if outcome.status is SettlementStatus.SETTLED and outcome.settlement is not None:
                 settlement = outcome.settlement
                 self._portfolio.complete_entry_settlement(symbol, settlement)
+                # M5o P168 (R-OH-2 (1)): parts sold while the cost was unknown are booked as
+                # soon as it is known, before this close's own sale is.
+                for booked in self._portfolio.complete_pending_parts(symbol, now=utc_now()):
+                    _log.warning(
+                        "%s: a pending part was COMPLETED, its entry cost now known",
+                        symbol,
+                        extra={
+                            "event": _EVENT_PENDING_PART_COMPLETED,
+                            "symbol": symbol,
+                            "net_proceeds": booked.net,
+                            "allocated_cost": booked.cost,
+                            "realised": booked.realised,
+                        },
+                    )
                 _log.info(
                     "Entry settled at the moment of its close",
                     extra={
@@ -3244,6 +3259,7 @@ class OrderExecutor:
                 "net_proceeds": booking.net,
                 "allocated_cost": booking.cost,
                 "realised": booking.realised,
+                "pending_part": booking.pending,
                 "exited_net_quote": position.exited_net_quote,
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=order.created_at),

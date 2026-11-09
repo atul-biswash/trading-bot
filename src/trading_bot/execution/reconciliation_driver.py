@@ -39,6 +39,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final
 
 from trading_bot.core.enums import EntrySettlementState, ProtectionState
@@ -135,6 +136,7 @@ _EVENT_BOOK_REFUSED = "exit_book_refused"
 #: refused it (CRITICAL). The same two names the executor emits at its own sites.
 _EVENT_EXIT_PART_BOOKED = "exit_part_booked"
 _EVENT_EXIT_PART_BOOK_FAILED = "exit_part_book_failed"
+_EVENT_PENDING_PART_COMPLETED = "exit_pending_part_completed"
 _EVENT_LEDGER_UNWRITABLE = "ledger_unwritable"
 _EVENT_EXIT_UNBOOKABLE = "exit_unbookable"
 #: A bookable exit whose settlement could not be read or used this pass. The
@@ -828,6 +830,10 @@ class ReconciliationDriver:
                         "fees": ",".join(f"{fee.asset}={fee.amount}" for fee in settlement.fees),
                     },
                 )
+                # M5o P168 (R-OH-2 (1)): the parts sold while the cost was unknown are booked
+                # FIRST, in this same step, so a sale owed to the books completes against a
+                # cost that already carries their shares. `_complete_parts` never raises.
+                self._complete_parts(position, now=now)
                 if position.pending_booking is not None:
                     # R-OG: the entry's fills now read, so the sale it was owed is booked in
                     # this same step. `_book_pending` never raises.
@@ -877,6 +883,8 @@ class ReconciliationDriver:
                         "failed_attempts": position.entry_settlement_attempts,
                         "limit": ENTRY_SETTLEMENT_ATTEMPT_LIMIT,
                         "failure": failure,
+                        # R-OH-2 (1): parts sold while the cost was unknown wait on the same read.
+                        "pending_parts": len(position.pending_parts),
                         **_owed_total_fields(booking),
                         **pending_booking_fields(booking),
                         "resolution": (
@@ -886,6 +894,47 @@ class ReconciliationDriver:
                             "read the entry order's fills at the venue and enter the trade by "
                             "hand, then release the record with scripts/release_position.py; a "
                             "restart retries the entry read with a fresh set of attempts."
+                        ),
+                    },
+                )
+                return
+            if position.pending_parts:
+                # M5o P168 (R-OH-2 (1)): "after the bound, one CRITICAL and the record is held,
+                # never dropped". The position sold part of itself while its cost was unknown;
+                # its figures wait for this read, its remainder is the executor's to sell, and
+                # it is NOT protected, so the generic line below ("stays protected") would be
+                # false. HELD: kept, persisted, counted, refusing entries, and the remainder is
+                # no longer sold by the bot. A restart retries the read with a fresh set.
+                position.hold_settlement()
+                _log.critical(
+                    "%s's %d pending part(s) are NOT BOOKED: the entry's fills could not be "
+                    "read in %d attempts, and the record is HELD for an operator",
+                    position.symbol,
+                    len(position.pending_parts),
+                    position.entry_settlement_attempts,
+                    extra={
+                        "event": _EVENT_BOOKING_ABANDONED,
+                        "symbol": position.symbol,
+                        "leg": "entry",
+                        "failed_attempts": position.entry_settlement_attempts,
+                        "limit": ENTRY_SETTLEMENT_ATTEMPT_LIMIT,
+                        "failure": failure,
+                        "pending_parts": len(position.pending_parts),
+                        "pending_quantity": sum(
+                            (part.quantity for part in position.pending_parts), Decimal(0)
+                        ),
+                        "pending_net_quote": sum(
+                            (part.net_quote for part in position.pending_parts), Decimal(0)
+                        ),
+                        "remaining_quantity": position.quantity,
+                        "resolution": (
+                            "THE PARTS ARE SOLD AND THEIR CASH IS IN THE BALANCE. The record is "
+                            "kept on disk with the parts pending and keeps refusing entries; the "
+                            "remainder is NOT sold by the bot while it is held. OPERATOR: read "
+                            "the entry order's fills at the venue, sell the remainder by hand "
+                            "and enter the trade, then release the record with "
+                            "scripts/release_position.py; a restart retries the entry read with "
+                            "a fresh set of attempts."
                         ),
                     },
                 )
@@ -906,6 +955,44 @@ class ReconciliationDriver:
                         "OPERATOR: read the entry order's fills at the venue; a restart "
                         "re-reads the entry order at boot and may restore a cost basis."
                     ),
+                },
+            )
+
+    def _complete_parts(self, position: Position, *, now: datetime) -> None:
+        """Book the realised figure of every part the position sold while its cost was unknown. **Never raises.**
+
+        R-OH-2 (1). Called by the step that gives the position its cost, one line each at
+        ``WARNING`` so an operator sees the loss land on the day it became knowable. A failure
+        is ``CRITICAL`` and leaves the parts pending, retried by whatever settles next.
+        """
+        if not position.pending_parts:
+            return
+        try:
+            done = self._portfolio.complete_pending_parts(position.symbol, now=now)
+        except Exception as exc:
+            _log.critical(
+                "Completing the pending part(s) of %s failed; they are still owed to the books",
+                position.symbol,
+                extra={
+                    "event": _EVENT_EXIT_PART_BOOK_FAILED,
+                    "symbol": position.symbol,
+                    "site": "entry_settlement",
+                    "pending_parts": len(position.pending_parts),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+            return
+        for booked in done:
+            _log.warning(
+                "%s: a pending part was COMPLETED, its entry cost now known",
+                position.symbol,
+                extra={
+                    "event": _EVENT_PENDING_PART_COMPLETED,
+                    "symbol": position.symbol,
+                    "net_proceeds": booked.net,
+                    "allocated_cost": booked.cost,
+                    "realised": booked.realised,
                 },
             )
 
@@ -1280,8 +1367,10 @@ class ReconciliationDriver:
                     # Its own fills are settled ONCE and the executed part is BOOKED
                     # (`Portfolio.book_partial_exit`: cash credited, quantity reduced, and from
                     # P167 (R-OH-1 (1)) the part's own realised figure booked against its share
-                    # of the entry cost, so the part NEEDS the cost basis and a position without
-                    # one is refused and retried). This is U10's shape, three times in S4. The
+                    # of the entry cost; ANNOTATED AT P168 (R-OH-2 (1)): a position without a
+                    # cost books the part as a PENDING part, its cash and quantity now and its
+                    # figure when the entry settles, where P167 refused and retried it). This
+                    # is U10's shape, three times in S4. The
                     # driver books and never sells: the remainder is the executor's, which
                     # re-reads the legs before it sends anything. A leg that is still live falls
                     # to the refusal below, exactly as before (H5's HALT).
@@ -1626,6 +1715,7 @@ class ReconciliationDriver:
                 "net_proceeds": booking.net,
                 "allocated_cost": booking.cost,
                 "realised": booking.realised,
+                "pending_part": booking.pending,
                 "exited_net_quote": position.exited_net_quote,
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=fill.order_created_at),

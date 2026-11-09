@@ -83,12 +83,19 @@ class PartialExitBooking:
 
     ``net`` is the cash credited (``quote_total - fee``), ``cost`` the share of the entry cost
     allocated to the part, and ``realised`` their difference, which is what the part added to
-    the day's realised P&L.
+    the day's realised P&L. **``cost`` AND ``realised`` ARE ``None`` FOR A PENDING PART** (M5o
+    P168, R-OH-2 (1)): the entry cost was unknown, so the cash and the quantity were booked and
+    the figure waits (:attr:`pending`).
     """
 
     net: Decimal
-    cost: Decimal
-    realised: Decimal
+    cost: Decimal | None
+    realised: Decimal | None
+
+    @property
+    def pending(self) -> bool:
+        """``True`` when the part's cash and quantity were booked and its realised figure was not."""
+        return self.realised is None
 
 
 #: Protection states in which a position's recorded stop level may be trusted
@@ -643,10 +650,14 @@ class Portfolio(BaseModel):
                 f"{symbol} is not pending settlement ({position.entry_settlement.value}); "
                 "nothing was written"
             )
-        if settlement.quantity != position.quantity:
+        # M5o P168 (R-OH-2 (1)): the entry's quantity is what was BOUGHT, the remainder plus every
+        # part already sold. A part sold while the cost was unknown leaves `quantity` smaller than
+        # the entry, and comparing with it would refuse the settlement the pending part waits for.
+        bought = position.quantity + position.exited_quantity
+        if settlement.quantity != bought:
             raise ValueError(
                 f"{symbol}'s entry settled for {settlement.quantity} against a position of "
-                f"{position.quantity}; nothing was written"
+                f"{bought}; nothing was written"
             )
         estimate = position.entry_debit_estimate
         if estimate is not None:
@@ -738,6 +749,9 @@ class Portfolio(BaseModel):
                 f"{symbol}'s sale {booking.order_id} is not measured yet (its fills were not "
                 "read); nothing was written"
             )
+        self._complete_parts(
+            position, now=now
+        )  # R-OH-2 (1): parts first; close_position repeats it
         quote_total, _source = booking.figures()
         if not position.pending_booking_in_balance:
             return self.close_position(
@@ -979,6 +993,9 @@ class Portfolio(BaseModel):
                 f"close_position was asked to book {symbol}, which this portfolio does not hold; "
                 "nothing was written"
             )
+        # M5o P168 (R-OH-2 (1)): parts sold while the cost was unknown are booked FIRST, so the
+        # last exit takes the exact remainder of a cost that already carries their shares.
+        self._complete_parts(position, now=now)
 
         if exit_quote_total is not None:
             pnl = self._realised_from_total(position, exit_quote_total) - fee.amount
@@ -1051,9 +1068,13 @@ class Portfolio(BaseModel):
         direction a loss limit may err in; the share is clamped to the cost left, so the last
         exit is never given a negative cost.
 
-        **IT NEEDS THE COST BASIS NOW.** P166's "it needs no cost basis" is reversed: a position
-        with no ``entry_fill_price`` refuses the part (:class:`ValueError`, before anything is
-        written) and the caller's failed-booking handling retries it on the next pass or bar.
+        **IT NEEDS THE COST BASIS FOR THE FIGURE, NOT FOR THE PART.** P167 made a position with no
+        ``entry_fill_price`` REFUSE the part; **ANNOTATED AT M5o P168 (R-OH-2 (1)): THAT IS NO
+        LONGER TRUE.** The owner's ruling: *"A part whose entry cost is unknown becomes a pending
+        part-booking carrying the leg's fills; the remainder sale proceeds; the booking completes
+        when the entry settles."* Such a part credits its cash, leaves the quantity and joins
+        :attr:`~trading_bot.core.models.Position.pending_parts`, and :meth:`complete_pending_parts`
+        books its figure when the cost is known.
 
         **``credit=False`` IS THE BOOT'S**, as for :meth:`book_restored_exit`: ``free_quote`` was
         seeded from the venue after the fill, so the cash is already in it and crediting it
@@ -1112,6 +1133,15 @@ class Portfolio(BaseModel):
                 "sale cannot cost more than it received, and nothing was written"
             )
         _require_aware("now", now)
+        if self._entry_cost_or_none(position) is None:
+            # M5o P168 (R-OH-2 (1)): THE ENTRY COST IS UNKNOWN, so the part is booked in two steps.
+            # The cash and the quantity go in now (the balance rose, and the remainder is what is
+            # left to sell); the realised figure waits in `pending_parts` for
+            # `complete_pending_parts`, which the entry settlement triggers.
+            if credit:
+                self.free_quote = self.free_quote + net
+            position.record_pending_part(order_id=order_id, quantity=quantity, net_quote=net)
+            return PartialExitBooking(net=net, cost=None, realised=None)
         share = self.part_cost_share(position, quantity)
         realised = net - share
         if credit:
@@ -1121,6 +1151,50 @@ class Portfolio(BaseModel):
             order_id=order_id, quantity=quantity, net_quote=net, cost=share
         )
         return PartialExitBooking(net=net, cost=share, realised=realised)
+
+    def complete_pending_parts(
+        self, symbol: str, *, now: datetime
+    ) -> tuple[PartialExitBooking, ...]:
+        """Book the realised figure of every pending part of ``symbol``, now its cost is known. R-OH-2 (1).
+
+        The pending parts are completed IN THE ORDER THEY WERE SOLD, each against
+        :meth:`part_cost_share` of the cost as it stands, so the shares and the last exit's exact
+        remainder still sum to the whole trade. Each figure lands on the day of ``now``: the loss
+        was not knowable earlier. Returns one :class:`PartialExitBooking` per part (none when
+        nothing is pending).
+
+        **Refused before anything is written** when the cost is still unknown (the
+        :meth:`_entry_cost` refusal), for a symbol not held, and for a naive ``now``. The ledger
+        and the position are written part by part, the accrual first and the position's own
+        update second, so an interrupted pass leaves the remaining parts pending and retried.
+
+        :raises PositionNotHeldError: ``symbol`` is not held.
+        :raises ValueError: the cost basis is unknown, or ``now`` is naive.
+        """
+        position = self.positions.get(symbol)
+        if position is None:
+            raise PositionNotHeldError(
+                f"complete_pending_parts was asked about {symbol}, which this portfolio does not "
+                "hold; nothing was written"
+            )
+        return self._complete_parts(position, now=now)
+
+    def _complete_parts(
+        self, position: Position, *, now: datetime
+    ) -> tuple[PartialExitBooking, ...]:
+        """:meth:`complete_pending_parts` for a position in hand, which may be a detached basis."""
+        if not position.pending_parts:
+            return ()
+        _require_aware("now", now)
+        self._entry_cost(position)  # refuses before any write while the cost is unknown
+        done: list[PartialExitBooking] = []
+        for part in position.pending_parts:
+            share = self.part_cost_share(position, part.quantity)
+            realised = part.net_quote - share
+            self.record_realised_pnl(realised, now=now)
+            position.complete_part(order_id=part.order_id, cost=share)
+            done.append(PartialExitBooking(net=part.net_quote, cost=share, realised=realised))
+        return tuple(done)
 
     def close_dust(self, symbol: str, *, now: datetime) -> Decimal:
         """Close a position whose remainder is DUST: book the realised figure, send nothing. R-OH (3).
@@ -1160,6 +1234,7 @@ class Portfolio(BaseModel):
                 "an exit; nothing was written"
             )
         _require_aware("now", now)
+        self._complete_parts(position, now=now)
         pnl = self._realised_from_total(position, Decimal(0))
         self.record_realised_pnl(pnl, now=now)
         del self.positions[symbol]
@@ -1214,6 +1289,7 @@ class Portfolio(BaseModel):
                 "count it twice"
             )
         _require_aware("filled_at", filled_at)
+        self._complete_parts(position, now=filled_at)  # R-OH-2 (1), on the detached basis
         pnl = self._realised_from_total(position, exit_quote_total) - fee.amount
         self.record_realised_pnl(pnl, now=filled_at)
         return pnl
@@ -1238,6 +1314,19 @@ class Portfolio(BaseModel):
             (entry_cost * quantity / bought).quantize(_COST_QUANTUM, rounding=ROUND_CEILING),
             left,
         )
+
+    @staticmethod
+    def _entry_cost_or_none(position: Position) -> Decimal | None:
+        """:meth:`_entry_cost`, or ``None`` when the cost basis is unknown (its one refusal).
+
+        **ASKS THE ENFORCER AND DOES NOT COPY ITS TEST.** The tree keeps one site for the
+        ``entry_fill_price`` comparison and ``test_bookability_criterion_census`` holds it
+        there; a second ``is None`` here is the copy that census exists to refuse.
+        """
+        try:
+            return Portfolio._entry_cost(position)
+        except ValueError:
+            return None
 
     @staticmethod
     def _entry_cost(position: Position) -> Decimal:

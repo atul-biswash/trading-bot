@@ -25,9 +25,16 @@ from decimal import ROUND_CEILING, Decimal
 
 import pytest
 
-from trading_bot.core.enums import PositionSide, ProtectionState
+from trading_bot.core.enums import EntrySettlementState, PositionSide, ProtectionState
 from trading_bot.core.exceptions import FeeUnresolvableError, PositionNotHeldError
-from trading_bot.core.models import Fee, PendingBooking, Position, SaleSettlement
+from trading_bot.core.models import (
+    EntrySettlement,
+    Fee,
+    PendingBooking,
+    PendingPart,
+    Position,
+    SaleSettlement,
+)
 from trading_bot.core.portfolio import PartialExitBooking, Portfolio
 
 D = Decimal
@@ -336,24 +343,38 @@ class TestRefusalsLeaveTheLedgerUntouched:
         assert position.booked_exit_order_ids == ("already",)
         assert position.protection is ProtectionState.ACTIVE
 
-    def test_a_part_with_an_unknown_cost_basis_is_refused_and_not_booked_as_cash(self) -> None:
-        """R-OH-1 (1) reverses P166's "it needs no cost basis": a share needs the cost.
+    def test_a_part_with_an_unknown_cost_basis_is_booked_pending_and_not_refused(self) -> None:
+        """R-OH-2 (1): the cash and the quantity are booked, the realised figure waits.
 
-        **OVERTURNED, quoted.** Old docstring: *"a part whose entry is unpriced is booked as
-        cash, and the realised figure waits for the basis"*. Now it is refused before anything
-        is written and the caller's failed-booking handling retries. MUTATION: credit the cash
-        first; book the net as realised with no cost.
+        **OVERTURNED BY R-OH-2 (1), quoted.** P167's `test_a_part_with_an_unknown_cost_basis_is_
+        refused_and_not_booked_as_cash` raised `ValueError, match="cost basis"` and asserted
+        `free_quote == 1000`, `quantity == QTY`, no booked order id and `ledger is None`. The
+        owner's ruling: *"A part whose entry cost is unknown becomes a pending part-booking
+        carrying the leg's fills."* Now the balance rises by the net, the quantity falls by the
+        part, the order is recorded and the figure is NOT booked.
+
+        MUTATION: refuse as before; book a realised figure of the whole net (a part with no cost
+        realised as pure profit); leave the quantity (the remainder is then sold twice).
         """
         position = _position(entry_fill=None, entry_total=None)
         portfolio = _portfolio(position)
 
-        with pytest.raises(ValueError, match="cost basis"):
-            _book_part(portfolio)
+        booking = _book_part(portfolio)
 
-        assert portfolio.free_quote == D("1000")
-        assert position.quantity == QTY
-        assert position.booked_exit_order_ids == ()
+        assert booking.pending
+        assert (booking.net, booking.cost, booking.realised) == (PART_NET, None, None)
+        assert portfolio.free_quote == D("1000") + PART_NET
+        assert position.quantity == REST
+        assert position.exited_quantity == PART
+        assert position.exited_net_quote == PART_NET
+        assert position.exited_cost == D("0")
+        assert position.booked_exit_order_ids == ("7022204",)
+        assert position.pending_parts == (
+            PendingPart(order_id="7022204", quantity=PART, net_quote=PART_NET),
+        )
+        assert position.protection is ProtectionState.UNKNOWN
         assert portfolio.ledger is None
+        assert portfolio.realised_today(NOW) == D("0")
 
     def test_a_symbol_not_held_and_a_short_are_refused(self) -> None:
         """MUTATION: drop the held guard (an AttributeError instead); drop the long-only guard."""
@@ -369,6 +390,168 @@ class TestRefusalsLeaveTheLedgerUntouched:
         short = _portfolio(_position(side=PositionSide.SHORT))
         with pytest.raises(ValueError, match="not long"):
             _book_part(short)
+
+
+def _pending_entry_position() -> Position:
+    """FIXTURE H5c-1's position: 0.03 BTC bought, the entry's fills unread, so the cost unknown."""
+    return Position(
+        symbol=SYMBOL,
+        side=PositionSide.LONG,
+        quantity=D("0.03000000"),
+        entry_price=D("80000"),
+        entry_settlement=EntrySettlementState.PENDING_SETTLEMENT,
+        entry_bar_time=BAR,
+        protection=ProtectionState.ACTIVE,
+        opened_at=BAR,
+        last_reconciled_at=BAR,
+    )
+
+
+def _entry_settles(portfolio: Portfolio) -> None:
+    """The entry's fills read: 0.03 for 2400, a zero commission in each asset (invented shape)."""
+    portfolio.complete_entry_settlement(
+        SYMBOL,
+        EntrySettlement(
+            order_id="E1",
+            quantity=D("0.03000000"),
+            quote_quantity=D("2400.00000000"),
+            price=D("80000.00000000"),
+            fees=(Fee(amount=D("0E-8"), asset="BTC"), Fee(amount=D("0E-8"), asset="USDT")),
+            filled_at=NOW,
+            fill_count=1,
+        ),
+    )
+
+
+class TestAPartSoldWithNoCostIsPendingUntilTheEntrySettles:
+    """R-OH-2 (1), M5o P168: FIXTURES H5c-1 and H5c-2 of section 115, worked by hand."""
+
+    def test_the_entry_settling_completes_the_pending_part(self) -> None:
+        """H5c-2. A 0.01 part (net 779.22) sold while the cost was unknown; the entry then settles.
+
+        `complete_entry_settlement` must accept a settlement of the quantity BOUGHT (0.03) though
+        the position now holds 0.02; the part then books share 2400 x 0.01 / 0.03 = 800, realised
+        -20.78, on the day of completion. MUTATION: compare the settlement with `quantity` (the
+        settlement is refused and the part waits for ever); complete nothing; drop the part from
+        the list without costing it.
+        """
+        portfolio = _portfolio(_pending_entry_position())
+        _hand_part(portfolio, "A1", "0.01000000", "780.00000000", "0.78000000")
+        position = portfolio.positions[SYMBOL]
+        assert portfolio.realised_today(NOW) == D("0")
+
+        _entry_settles(portfolio)
+        done = portfolio.complete_pending_parts(SYMBOL, now=NOW)
+
+        assert done == (
+            PartialExitBooking(
+                net=D("779.22000000"), cost=D("800.00000000"), realised=D("-20.78000000")
+            ),
+        )
+        assert position.pending_parts == ()
+        assert position.exited_cost == D("800.00000000")
+        assert position.quantity == D("0.02000000")
+        assert portfolio.realised_today(NOW) == D("-20.78000000")
+
+    def test_the_whole_trade_books_exactly_through_a_pending_part_and_a_pending_booking(
+        self,
+    ) -> None:
+        """H5c-1. The part, then the remainder's sale recorded as a pending booking, then the entry.
+
+        Part 0.01 for 780 (fee 0.78): the balance rises by 779.22 and nothing is realised.
+        Remainder 0.02 for 1600 (fee 1.6): a pending booking (R-OG). The entry settles at 2400:
+        the part books -20.78, the pending booking -1.6, the balance rises by 1598.4, and the trade
+        is -22.38 = (780 + 1600) - (0.78 + 1.6) - 2400. MUTATION: complete the booking before the
+        part (the booking then takes the whole 2400 as its cost: -800 + ...); drop the parts from
+        `complete_pending_booking`.
+        """
+        portfolio = _portfolio(_pending_entry_position())
+        _hand_part(portfolio, "A1", "0.01000000", "780.00000000", "0.78000000")
+        assert portfolio.free_quote == D("1779.22000000")
+        portfolio.record_pending_booking(
+            SYMBOL,
+            PendingBooking(
+                order_id="S1",
+                quantity=D("0.02000000"),
+                quote_total=D("1600.00000000"),
+                total_source="venue",
+                settlement=SaleSettlement(
+                    fee=Fee(amount=D("1.60000000"), asset="USDT"), filled_at=NOW, fill_count=1
+                ),
+            ),
+        )
+        assert portfolio.realised_today(NOW) == D("0")
+
+        _entry_settles(portfolio)
+        realised = portfolio.complete_pending_booking(SYMBOL, now=NOW)
+
+        assert realised == D("-1.60000000")
+        assert portfolio.realised_today(NOW) == D("-22.38000000")
+        assert portfolio.free_quote == D("1779.22000000") + D("1598.40000000")
+        assert SYMBOL not in portfolio.positions
+
+    def test_a_close_completes_the_pending_parts_first(self) -> None:
+        """A caller that settled the entry and closed without completing the parts books them anyway.
+
+        MUTATION: drop `_complete_parts` from `close_position` (the last exit then takes the
+        WHOLE entry cost: -1.6 - 800 = -801.6, and the part's share is never booked).
+        """
+        portfolio = _portfolio(_pending_entry_position())
+        _hand_part(portfolio, "A1", "0.01000000", "780.00000000", "0.78000000")
+        _entry_settles(portfolio)
+
+        last = portfolio.close_position(
+            SYMBOL,
+            exit_quote_total=D("1600.00000000"),
+            now=NOW,
+            fee=Fee(amount=D("1.60000000"), asset="USDT"),
+        )
+
+        assert last == D("-1.60000000")
+        assert portfolio.realised_today(NOW) == D("-22.38000000")
+
+    def test_pending_parts_complete_in_the_order_they_were_sold(self) -> None:
+        """Two pending parts, 0.01 then 0.007: shares 800 and 560, realised -20.78 and -14.546.
+
+        MUTATION: complete in reverse (the clamp does not bind here, so only the figures show it
+        for a share that does not divide; this fixture's divide exactly and the ORDER is shown by
+        the pending list emptying oldest first).
+        """
+        portfolio = _portfolio(_pending_entry_position())
+        _hand_part(portfolio, "A1", "0.01000000", "780.00000000", "0.78000000")
+        _hand_part(portfolio, "A2", "0.00700000", "546.00000000", "0.54600000")
+        _entry_settles(portfolio)
+
+        done = portfolio.complete_pending_parts(SYMBOL, now=NOW)
+
+        assert [(d.cost, d.realised) for d in done] == [
+            (D("800.00000000"), D("-20.78000000")),
+            (D("560.00000000"), D("-14.54600000")),
+        ]
+        assert portfolio.positions[SYMBOL].exited_cost == D("1360.00000000")
+        assert portfolio.realised_today(NOW) == D("-35.32600000")
+
+    def test_pending_parts_are_refused_while_the_cost_is_unknown_and_nothing_is_written(
+        self,
+    ) -> None:
+        """No cost, no figure: the completion raises BEFORE any write, a dust close is refused too.
+
+        MUTATION: complete with a cost of zero (every part realised as pure profit).
+        """
+        portfolio = _portfolio(_pending_entry_position())
+        _hand_part(portfolio, "A1", "0.01000000", "780.00000000", "0.78000000")
+        position = portfolio.positions[SYMBOL]
+
+        with pytest.raises(ValueError, match="cost basis"):
+            portfolio.complete_pending_parts(SYMBOL, now=NOW)
+        with pytest.raises(ValueError, match="cost basis"):
+            portfolio.close_dust(SYMBOL, now=NOW)
+        with pytest.raises(PositionNotHeldError):
+            portfolio.complete_pending_parts("ETHUSDT", now=NOW)
+
+        assert len(position.pending_parts) == 1
+        assert position.exited_cost == D("0")
+        assert portfolio.ledger is None
 
 
 class TestTheLastExitCarriesTheParts:

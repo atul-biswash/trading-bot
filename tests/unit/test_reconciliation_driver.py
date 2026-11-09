@@ -1223,18 +1223,20 @@ class TestATerminalPartialLegIsBookedAsAPart:
         assert vars(booked[0]).get("quote_total_source") == "fills"
         assert portfolio.positions["BTCUSDT"].exited_net_quote == Decimal("789.21000000")
 
-    async def test_a_terminal_partial_with_no_cost_basis_is_refused_and_retried(
+    async def test_a_terminal_partial_with_no_cost_basis_is_booked_as_a_pending_part(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A part realises a figure against its share of the entry cost, so it needs the cost.
+        """A part with no entry cost books its cash and quantity and waits for the figure.
 
-        **OVERTURNED BY R-OH-1 (1), quoted.** Old name `..._needs_no_cost_basis_to_be_booked_as_
-        cash`, docstring *"Accumulation: the proceeds are the venue's, so an unpriced entry books
-        its part"*, asserting `exited_quantity == BOOK_PARTIAL` and `free_quote == 10000 +
-        BOOK_TOTAL`. Now one `exit_part_book_failed` at CRITICAL and nothing written; the next
-        pass retries, by which time H1's entry settlement may have priced the entry.
+        **OVERTURNED TWICE, quoted.** P166's `..._needs_no_cost_basis_to_be_booked_as_cash`
+        asserted `exited_quantity == BOOK_PARTIAL` and `free_quote == 10000 + BOOK_TOTAL`;
+        P167's `..._is_refused_and_retried` asserted one `exit_part_book_failed` at CRITICAL,
+        `exited_quantity == 0`, `free_quote == 10000` and `ledger is None`. The owner's R-OH-2
+        (1): *"A part whose entry cost is unknown becomes a pending part-booking carrying the
+        leg's fills."* Now the cash and quantity are booked, the part is pending, no realised
+        figure exists and nothing is refused.
 
-        MUTATION: book the part as cash when the basis is unknown.
+        MUTATION: refuse as P167 did; book a realised figure with no cost.
         """
         portfolio = _portfolio(_booking_position(entry_fill_price=None))
         client = _StubClient(
@@ -1248,11 +1250,16 @@ class TestATerminalPartialLegIsBookedAsAPart:
         with caplog.at_level(logging.WARNING):
             await _driver(portfolio, client)(_candle())
 
-        failed = [r for r in caplog.records if getattr(r, "event", None) == "exit_part_book_failed"]
-        assert len(failed) == 1
-        assert failed[0].levelno == logging.CRITICAL
-        assert portfolio.positions["BTCUSDT"].exited_quantity == Decimal("0")
-        assert portfolio.free_quote == Decimal("10000")
+        events = [getattr(r, "event", None) for r in caplog.records]
+        assert "exit_part_book_failed" not in events
+        booked = [r for r in caplog.records if getattr(r, "event", None) == "exit_part_booked"]
+        assert len(booked) == 1
+        assert vars(booked[0]).get("pending_part") is True
+        position = portfolio.positions["BTCUSDT"]
+        assert position.exited_quantity == BOOK_PARTIAL
+        assert [p.order_id for p in position.pending_parts] == ["777"]
+        assert position.exited_cost == Decimal("0")
+        assert portfolio.free_quote == Decimal("10000") + BOOK_TOTAL
         assert portfolio.ledger is None
 
     async def test_a_leg_whose_part_is_booked_is_not_read_again_even_if_it_equals_what_is_left(
@@ -2755,6 +2762,80 @@ async def test_the_attempt_ceiling_stops_the_retry_and_says_so_once(
     # the later passes re-read the book (the stamp) but never the entry
     assert client.queried.count(WORKING_ID) == 1
     assert asked_after_first >= 1
+
+
+def _pending_entry_with_a_part(*, attempts: int) -> Position:
+    """A pending entry of QTY that sold a quarter of itself while its cost was unknown (R-OH-2 (1))."""
+    position = _pending_entry(attempts=attempts)
+    position.record_pending_part(
+        order_id="777", quantity=Decimal("0.00025000"), net_quote=Decimal("11.50000000")
+    )
+    return position
+
+
+async def test_a_pending_part_completes_when_the_entry_settles_on_a_later_pass(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FIXTURE H5c-2 at the driver: the entry read books the part's figure in the same step.
+
+    The entry bought 0.001 for 46.99; the part, 0.00025 for a net 11.50, has share
+    46.99 x 0.00025 / 0.001 = 11.7475 and realises -0.2475; the ledger started at 1.0, so it reads
+    0.7525. The settlement is for the quantity BOUGHT (0.001) though the position holds 0.00075.
+    MUTATION: do not complete the parts after the settlement; compare the settlement with
+    `quantity` (the pass counts a failed attempt and the part waits for ever).
+    """
+    position = _pending_entry_with_a_part(attempts=3)
+    portfolio = _ledgered(position)
+    client = _entry_client()
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    assert position.entry_settlement is EntrySettlementState.SETTLED
+    assert position.pending_parts == ()
+    assert position.exited_cost == Decimal("11.74750000")
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("0.75250000")
+    completed = _entry_events(caplog, "exit_pending_part_completed")
+    assert len(completed) == 1
+    line = completed[0]
+    assert vars(line).get("realised") == Decimal("-0.24750000")
+    assert vars(line).get("allocated_cost") == Decimal("11.74750000")
+
+
+async def test_the_ceiling_with_a_pending_part_holds_the_position_with_one_critical(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """R-OH-2 (1): *"after the bound, one CRITICAL and the record is held, never dropped"*.
+
+    The position is at 7 attempts, fails to 8: ONE `CRITICAL` naming the pending part, the
+    position held, the part still pending and its cash still in the balance, and the next pass
+    makes no call. The generic abandonment line ("stays protected") is NOT emitted: it would be
+    false for a position that sold part of itself. MUTATION: no hold; the generic line; the
+    CRITICAL on every pass; delete the part.
+    """
+    position = _pending_entry_with_a_part(attempts=7)
+    portfolio = _ledgered(position)
+    client = _entry_client(trades=ExchangeConnectionError("reset"))
+    ticks = iter(NOW + timedelta(minutes=2 * n) for n in range(10))
+    driver = _driver(
+        portfolio, client, persist_ledger=_RecordingWriter(), clock=lambda: next(ticks)
+    )
+
+    with caplog.at_level(logging.INFO):
+        await driver(_candle())
+        await driver(_candle())
+
+    critical = _entry_events(caplog, "close_booking_abandoned")
+    assert len(critical) == 1
+    assert critical[0].levelno == logging.CRITICAL
+    assert vars(critical[0]).get("pending_parts") == 1
+    assert vars(critical[0]).get("pending_quantity") == Decimal("0.00025000")
+    assert _entry_events(caplog, "entry_settlement_abandoned") == []
+    assert position.settlement_hold is True
+    assert [p.order_id for p in position.pending_parts] == ["777"]
+    assert portfolio.positions["BTCUSDT"] is position
+    assert client.queried.count(WORKING_ID) == 1  # the later pass made no entry read
 
 
 async def test_the_retry_spends_only_the_calls_the_pass_left_of_its_cap() -> None:

@@ -786,6 +786,24 @@ class DustClose(_Frozen):
     closed_at: datetime
 
 
+class PendingPart(_Frozen):
+    """One executed PART of a position's exit whose REALISED figure waits for the entry cost. R-OH-2 (1).
+
+    **M5o P168 (H5c).** The owner's ruling: *"A part whose entry cost is unknown becomes a pending
+    part-booking carrying the leg's fills; the remainder sale proceeds; the booking completes when
+    the entry settles."* The part's cash and quantity are booked at once (the balance rose, and the
+    remainder is what is left to sell); what waits is the share of the entry cost it is set
+    against, which needs the cost. It carries the fills' own figures: the venue order id, the
+    quantity executed and the NET proceeds (the total less the fee), so completing it later needs
+    nothing the venue would have to be asked again. **PERSISTED** (schema 8): a restart that
+    forgot one would drop a sold part from the books.
+    """
+
+    order_id: str
+    quantity: Money = Field(gt=0)
+    net_quote: Money = Field(gt=0)
+
+
 class PendingBooking(_Frozen):
     """A SALE that happened and has not been booked, because a leg of it is not measured. R-OG, R-OG-1.
 
@@ -1116,6 +1134,12 @@ class Position(BaseModel):
     #: has sold no part. **PERSISTED** (schema 7): a restart that forgot it would allocate the
     #: whole cost to the remainder and book the parts' cost twice.
     exited_cost: Money = Decimal(0)
+    #: **THE PARTS WHOSE REALISED FIGURE IS NOT BOOKED YET** (M5o P168, R-OH-2 (1)): parts sold
+    #: while the entry cost was unknown. Their cash is in ``free_quote``, their quantity is out of
+    #: :attr:`quantity` and their net proceeds are in :attr:`exited_net_quote`; only the share of
+    #: the entry cost is owed, so :attr:`exited_cost` does NOT yet include them. Empty for every
+    #: position that never sold a part with an unknown cost. **PERSISTED** (schema 8).
+    pending_parts: tuple[PendingPart, ...] = ()
     #: The venue order ids already booked as parts, so a part is booked ONCE however many
     #: passes read the same expired leg. **PERSISTED** (schema 6).
     booked_exit_order_ids: tuple[str, ...] = ()
@@ -1303,6 +1327,36 @@ class Position(BaseModel):
         self.exited_cost = self.exited_cost + cost
         self.booked_exit_order_ids = (*self.booked_exit_order_ids, order_id)
         self.quantity = self.quantity - quantity
+
+    def record_pending_part(self, *, order_id: str, quantity: Decimal, net_quote: Decimal) -> None:
+        """Take one executed part out of this position WITHOUT its cost share. R-OH-2 (1).
+
+        The pending twin of :meth:`record_partial_exit`: the same writes (``UNKNOWN``
+        protection, the quantity out, the proceeds and the order id in) and, in place of
+        ``exited_cost``, the part appended to :attr:`pending_parts` until
+        :meth:`complete_part` gives it a cost. One method for the reason
+        :meth:`record_partial_exit` gives, and ``quantity`` is written last.
+        """
+        self.protection = ProtectionState.UNKNOWN
+        self.exited_quantity = self.exited_quantity + quantity
+        self.exited_net_quote = self.exited_net_quote + net_quote
+        self.booked_exit_order_ids = (*self.booked_exit_order_ids, order_id)
+        self.pending_parts = (
+            *self.pending_parts,
+            PendingPart(order_id=order_id, quantity=quantity, net_quote=net_quote),
+        )
+        self.quantity = self.quantity - quantity
+
+    def complete_part(self, *, order_id: str, cost: Decimal) -> None:
+        """Give the pending part ``order_id`` its cost share and take it off the pending list.
+
+        Two plain assignments of values the caller built, so nothing here can raise on a
+        ``Decimal``; the cost goes first so that an interrupted write could never drop a part
+        from the list that was not costed. ``order_id`` must be pending; the guard is the
+        caller's (``Portfolio._complete_parts`` iterates the list itself).
+        """
+        self.exited_cost = self.exited_cost + cost
+        self.pending_parts = tuple(p for p in self.pending_parts if p.order_id != order_id)
 
     def record_remainder_attempt(self) -> int:
         """Count one sale of the remainder as SENT and return the new count. R-OH (2) and (4).
