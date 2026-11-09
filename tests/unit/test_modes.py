@@ -78,6 +78,7 @@ from trading_bot.core.interfaces import (
 from trading_bot.core.models import (
     Balance,
     Candle,
+    DustClose,
     Fee,
     Order,
     OrderList,
@@ -8116,6 +8117,98 @@ class TestAPartAndAnExitBookInFillTimeOrder:
             assert system.portfolio.daily_history == {
                 date(2026, 9, 20): DaySummary(realised=D("-27.34146200"), trades_count=1)
             }
+
+
+class TestTwoPartsOnDifferentDaysBookInFillTimeOrder:
+    """M5o P168 PIN H5c-7 (a): two PARTS, no exit, found at one boot, the later day's symbol FIRST.
+
+    `TestAPartAndAnExitBookInFillTimeOrder` pins a part merged with an exit; the survey (section
+    113, `m20`) named the part-with-part case unpinned. BTCUSDT's part filled `2026-09-20T10:00Z`,
+    ETHUSDT's `2026-09-21T10:00Z`, each `-27.34146200` (579.66975 net less 60100.12 x 0.0101).
+    """
+
+    async def test_the_later_days_part_is_the_ledger_and_the_earlier_days_is_history(
+        self, tmp_path: Path
+    ) -> None:
+        """Booked in fill order the 21st's part rolls the 20th's into history; booked in STORE order
+        (ETHUSDT first) the ledger would hold `-54.68292400` and the history nothing.
+
+        MUTATION: book the parts in store order (drop the sort); sort descending.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(_OTHER), _record())))
+        btc_at = datetime(2026, 9, 20, 10, 0, tzinfo=timezone.utc)
+        eth_at = datetime(2026, 9, 21, 10, 0, tzinfo=timezone.utc)
+        client = _ResolvingRootClient(
+            legs=[*_partly_executed_legs(), *_partly_executed_legs(_OTHER)],
+            order_lists=[_our_list(status="ALL_DONE"), _our_list(_OTHER, status="ALL_DONE")],
+            balances=[
+                *_balances_with_base(_QTY - _PART),
+                Balance(asset="ETH", free=_QTY - _PART, locked=D("0")),
+            ],
+            my_trades=[
+                _part_trade().model_copy(update={"filled_at": btc_at}),
+                _part_trade(_OTHER).model_copy(update={"filled_at": eth_at}),
+            ],
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            ledger = system.portfolio.ledger
+            assert ledger is not None
+            assert ledger.pnl_date == date(2026, 9, 21)
+            assert ledger.realised_pnl == D("-27.34146200")
+            assert ledger.trades_count == 1
+            assert system.portfolio.daily_history == {
+                date(2026, 9, 20): DaySummary(realised=D("-27.34146200"), trades_count=1)
+            }
+
+
+class TestADustCloseSurvivesALaterLedgerWriteInTheSameProcess:
+    """M5o P168 PIN H5c-7 (b): the dust the EXECUTOR records, then the reconciler's ledger write."""
+
+    async def test_the_ledger_closure_carries_the_dust_the_executor_recorded(
+        self, tmp_path: Path
+    ) -> None:
+        """Both whole-state writers read the one dust list live, so neither erases the other's slice.
+
+        The executor hands a dust close to the root (`record_dust`) and persists; the reconciler
+        then books an exit on the OTHER symbol and writes through the ledger closure. The file
+        must hold the dust close. MUTATION: `dust_closes=()` or the file-as-read in
+        `_persist_ledger`; copy the list instead of reading it live.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        closed_at = datetime(2026, 9, 22, 9, 0, tzinfo=timezone.utc)
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            record_dust = system.executor._record_dust
+            assert record_dust is not None
+            record_dust(
+                DustClose(
+                    symbol=SYMBOL,
+                    entry_bar_time=_LIST_BAR,
+                    quantity=D("0.00050000"),
+                    reason="below the lot step",
+                    realised=D("-30.05006000"),
+                    closed_at=closed_at,
+                )
+            )
+            pending_writer = system.executor._persist_pending
+            assert pending_writer is not None
+            pending_writer(())
+            ledger_writer = system.reconciler._persist_ledger
+            assert ledger_writer is not None
+            ledger_writer(
+                Ledger(realised_pnl=D("12.50000000"), pnl_date=date(2026, 9, 22), trades_count=1)
+            )
+
+        after = store.load()
+        assert after is not None
+        assert [d.symbol for d in after.dust_closes] == [SYMBOL]
+        assert after.dust_closes[0].quantity == D("0.00050000")
+        assert after.dust_closes[0].realised == D("-30.05006000")
+        assert after.ledger == store.LedgerRecord(
+            realised_pnl=D("12.50000000"), pnl_date=date(2026, 9, 22), trades_count=1
+        )
 
 
 class TestARestartCompletesAPendingPart:
