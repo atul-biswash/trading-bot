@@ -10212,3 +10212,78 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 ### 4. Findings recorded by this section
 
 - `M5o-228`: the follow-up survey scored 2 of 2 MATCH (1 and 1 kills), each killed by the test written for it and by no other, so the dust list's carry through the ledger closure and the boot's part-with-exit merge are pinned; two items stay unpinned (two parts on different days, and dust recorded in the same process before a ledger write). MEASURED.
+
+## 115. M5o P168 H5c and H3: the predictions, before any code (P168 C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. Written at `main` HEAD `c3bc84f`, ahead of every P168 code commit (R-T, R-DQ). **Nothing here has been run; every figure is arithmetic done by hand on INVENTED prices and INVENTED non-zero fees** (Testnet charges zero commission, section 84), and the tests that carry them are written to these figures and not the figures to the tests.
+
+### 1. What changes
+
+**H5c (schema 8).**
+
+- A part whose entry cost is unknown is booked in two steps. `Portfolio.book_partial_exit` credits its cash, reduces `Position.quantity`, records the order id and adds the net to `exited_net_quote` exactly as for a priced part, and appends a `PendingPart(order_id, quantity, net_quote)` to `Position.pending_parts` instead of raising. Only the realised figure waits. It returns a `PartialExitBooking` whose `cost` and `realised` are absent and which says it is pending.
+- `Portfolio.complete_pending_parts` books each pending part in order once the cost is known: the share is `part_cost_share`, the figure `net - share`, on the day it completes. `complete_entry_settlement` compares the settlement's quantity with the quantity BOUGHT (`quantity + exited_quantity`), where it compared with `quantity` and would refuse every part-sold position. `close_position`, `close_dust` and `complete_pending_booking` complete pending parts first.
+- At the entry settlement's ceiling with parts pending and no pending booking, the driver emits ONE `CRITICAL` naming the parts and HOLDS the position; with a pending booking the existing `CRITICAL` stands and names the parts too.
+- A boot that restores a record with pending parts and a readable cost completes them at boot.
+- `PositionRecord` gains `pending_parts` (required key); the record validator accepts an `exited_cost` of zero when pending parts account for the parts sold.
+- `classify` answers a part-sold record with cancelled legs and a base total under the lot step with a new decision, `CloseDust`, and no longer with `Gone`; a record that has sold nothing stays `Gone`. The boot closes it through `Portfolio.close_dust` and writes its dust to the list in the same save; a cost the boot cannot read holds the symbol.
+- The executor keeps a restored close record while its symbol is blocked by a boot hold.
+
+**H3 (schema 9).**
+
+- `Position.entry_fees: tuple[Fee, ...] | None`, set from H1's settlement at open and at late settlement, persisted on `PositionRecord`, restored at boot. `None` is an explicit absence.
+- `Portfolio._entry_cost` adds the quote-asset entry fee to the entry cost, the one place every booking takes the cost from, so the whole close, the deferred booking, each part's share and the dust close all include it. The open debit and the late true-up include it too. A base-asset fee changes no figure; a third-asset fee changes none and marks the trade `net_pnl_unmeasured`.
+- Every booking line carries `entry_fee_fields`. The false comment at `risk/manager.py:532-533` is corrected; `CLAUDE.md`'s R-a bullet is annotated in place (R-OD).
+
+### 2. The fixtures, worked by hand
+
+**H5c-1, a pending part and the sale that follows it.** BTCUSDT bought `0.03000000`, entry cost unknown (settlement pending). Part `0.01000000` sold for `780.00000000`, fee `0.78000000` USDT, net `779.22000000`: the balance rises by `779.22`, the quantity falls to `0.02000000`, `realised_today` is **0**, one pending part is held. Remainder `0.02000000` sold for `1600.00000000`, fee `1.60000000`: the cost is still unknown, so the sale becomes a pending booking (R-OG, unchanged). The entry then settles at `2400.00000000`, fee `0` in USDT and `0` in BTC. The pending part completes: share `2400 x 0.01 / 0.03 = 800.00000000`, realised **-20.78000000**. The pending booking completes: `1600 - 1.6 - (2400 - 800) =` **-1.60000000**, and the balance rises by `1598.4`. **The trade is -22.38000000 = (780 + 1600) - (0.78 + 1.6) - 2400**, to the digit.
+
+**H5c-2, a pending part completes before the remainder is sold.** The same entry settles after the part and before any sale: the part books **-20.78000000**, `exited_cost` is `800.00000000`, the pending list is empty, the quantity stays `0.02000000`.
+
+**H5c-3, the ceiling.** The entry settlement fails to its ceiling with the part pending and nothing sold: exactly **one** `CRITICAL`, the position held, the balance as it was after the part, `realised_today` **0**, nothing dropped.
+
+**H5c-4, a restart with a pending part.** A record carrying one pending part (`0.01000000`, net `779.22000000`), restored with an entry total the boot reads (`2400.00000000`): the part completes at boot, **-20.78000000** on the boot's day, and the record on disk afterwards has `exited_cost` `800.00000000` and no pending part.
+
+**H5c-5, a lot-step dust remainder at boot.** BTCUSDT record, quantity `0.02310000`, `exited_quantity` `0.02260000`, `exited_cost` `1358.26271200` (`60100.12 x 0.0226`), legs all cancelled, the account holding `0.00050000` BTC (the step is `0.001`). The entry total the boot reads is `1388.31277200`. The decision is `CloseDust`, not `Gone`; the position never enters the portfolio's open set; the dust close books **-30.05006000** (`-(1388.312772 - 1358.262712)`); the dust list gains `0.00050000` with a reason naming the lot step; both are in the one save. A record that sold nothing with the same base stays `Gone`. A record with no readable cost holds its symbol.
+
+**H5c-6, a close record beside a held symbol.** A part-sold record beside a pending close (the P167 fixture E (b)); the symbol is held; after the symbol's first candle the close is still in `pending_records()` and still on disk.
+
+**H5c-7, two pins.** (a) Two parts at one boot, the later day's symbol FIRST in the store: BTCUSDT's part filled `2026-09-20T10:00Z`, ETHUSDT's `2026-09-21T10:00Z`, each **-27.34146200** (the P167 numbers): the ledger is the 21st's, `-27.34146200`, and `daily_history` holds the 20th's, `-27.34146200`, one trade. Booked in store order instead, the ledger would hold `-54.68292400` and the history nothing. (b) A dust close recorded by the executor in THIS process, then a reconciler-booked exit on the other symbol, which writes through the ledger closure: the file holds the dust close.
+
+**H3-1, a quote-asset entry fee, a whole close.** Entry `0.03000000` for `2400.00000000`, entry fee `2.40000000` USDT. The open debit is `2402.40000000`. Sold for `2450.00000000`, fee `2.45000000`: realised **45.15000000** = `2450 - 2.45 - 2400 - 2.40` (without the entry fee it would be `47.55`).
+
+**H3-2, a quote fee across two parts and a remainder.** Effective cost `2402.40000000`. Part `0.01000000` sold `780`, fee `0.78`: share `800.80000000`, realised **-21.58000000**. Part `0.00700000` sold `546`, fee `0.546`: share `560.56000000`, realised **-15.10600000**. Remainder `0.01300000` sold `1000.10`, fee `1.0001`: remaining cost `2402.4 - 800.8 - 560.56 = 1041.04`, realised **-41.94010000**. **Sum -78.62610000 = P167's fixture A (-76.2261) - 2.40**, to the digit.
+
+**H3-3, a base-asset entry fee.** Same entry with a fee of `0.00003000` BTC (invented). Recorded. The whole close above realises **47.55000000**, unchanged by it; the cost is `2400.00000000`; nothing is deducted twice.
+
+**H3-4, a third-asset fee.** Fee `0.00120000` BNB (invented). Recorded; realised **47.55000000**; the booking line says `net_pnl_unmeasured` with `BNB`.
+
+**H3-5, a deferred booking with a quote fee.** The close happens while the entry is pending: a pending booking (sale `2450`, fee `2.45`). The entry settles at `2400.00000000` with fee `2.40000000` USDT: the booking completes at **45.15000000**, and the debit true-up credits `estimate - (2400 + 2.40)`.
+
+**H3-6, the daily-loss input.** After H3-2's first part, `realised_today` is **-21.58000000** (it is `-20.78` without the fee).
+
+**H3-7, a restart with a persisted fee.** A record carrying the entry fee `2.40000000` USDT restores a position that carries it; closing it as H3-1 realises **45.15000000**. A schema-8 record loads with `entry_fees` absent, books **gross** (`47.55000000`) and its line says the fee was unrecorded.
+
+### 3. The schema changes
+
+- **8, H5c:** `PositionRecord.pending_parts`, a required key. The loader reads 1 to 8, refuses everything else, supplies `[]` for a version 1 to 7 record, and refuses a version 1 to 7 record that already carries the key. A test loads version 7 and refuses version 10.
+- **9, H3:** `PositionRecord.entry_fees`, a required key with a nullable value. The loader reads 1 to 9, supplies `None` for a version 1 to 8 record, refuses a version 1 to 8 record carrying the key, refuses 10. Each bump annotates the previous integers in `test_persistence_store.py` with the old assertion quoted.
+
+### 4. Which existing tests change, predicted (ruled-overturn authority; each old assertion is quoted where it changes)
+
+- **R-OH-2 (1):** `test_partial_exit.py` (`test_a_part_with_an_unknown_cost_basis_is_refused_and_not_booked_as_cash`), `test_executor.py` (`test_a_partial_fill_with_no_cost_basis_is_refused_its_part_and_records_no_pending_booking`), `test_reconciliation_driver.py` (`test_a_terminal_partial_with_no_cost_basis_is_refused_and_retried`), and `test_modes.py` wherever a part without a readable cost refused the boot.
+- **R-OH-2 (2):** `test_restoration.py` (a `Gone` row for a part-sold record; `len(DECISION_TYPES) == 9` becomes 10).
+- **Schema 8 and 9:** `test_persistence_store.py` (the integers, the readable versions, the version-N refusal, the field set), `test_modes.py` and `test_restoration.py` and `test_normalize_ledger_exponents.py` (the new required keys on every `PositionRecord` fixture), `test_models.py` (the money-field list does not move; the field defaults do).
+- **H3:** the booking-line tests that enumerate a booking line's keys; nothing else, because every existing fixture carries a zero fee or none.
+- **Not predicted to change:** the remainder, close-plan and dust-sale tests; the R-OH-1 fixtures A to D (they carry no entry fee, and `entry_fees=None` books gross, as they do).
+
+### 5. Decisions the code will take that the prompt did not state, REASONED
+
+- A pending part's realised figure lands on the day it completes. A restart does not keep the fill's day (the record carries no fill time for a pending part).
+- `Portfolio` derives a symbol's base asset as `symbol` without its quote-asset suffix, for the base-versus-third classification, and refuses to classify a symbol that does not end in it (the fee is then recorded and the trade marked unmeasured).
+- A quote-asset fee of zero changes nothing and is recorded.
+
+### 6. Findings recorded by this section
+
+- `M5o-231`: the fixtures' figures (H5c-1: -20.78, -1.60, trade -22.38; H5c-5: -30.05006; H3-1: 45.15; H3-2: -21.58, -15.106, -41.9401, sum -78.6261; H3-3 and H3-4: 47.55 unchanged) are worked by hand and committed before the code that must reproduce them. REASONED.
