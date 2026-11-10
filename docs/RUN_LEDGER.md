@@ -10336,3 +10336,65 @@ Predicted killers are test function names; "none" is a declared unpinned site.
 ### 4. Findings recorded by this section
 
 - `M5o-260`: the survey's predictions (32 kills over 16 mutations, 3 survivors, 4 crashes) are committed before the first mutation runs, derived by reading the test bodies, and each anchor was asserted to occur once at HEAD. REASONED.
+
+## 117. M5o P168: the survey scored, and a follow-up predicted (P168 C9)
+
+The survey of section 116, run at HEAD `edb7b78` (code identical to `8e34498`) by `scripts/worktree_survey.py` in a detached worktree outside the repository, credentials blanked, the log's SHA-256 `a15ac713cde955a10d54ccdb14ecfc5f8a6fbf552d4c4b78191cd27d27491bea`. **Before any result counts:** the baseline in the worktree read `885 passed`, `trading_bot` and the `tests` package were imported from inside the worktree (both printed), all 19 mutations applied byte-exact with one match and printed their content, all 19 restores were SHA-equal (`19` lines of `sha equal to before = True`, none `False`), and `git worktree list` showed the main worktree only afterwards.
+
+### 1. The score
+
+**14 MATCH, 5 MORE, 0 FEWER.** MEASURED: 32 assertion kills and 41 crashes. The kill total equals the 32 predicted, by coincidence: two extra kills (s09, s14) offset the two kills s05 was predicted to make and did not.
+
+| # | Mutation | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| s01 | the quote-fee sum counts every asset | 7 | 7 kills | MATCH |
+| s02 | the true-up ignores the quote fee | 2 | 2 kills | MATCH |
+| s03 | the settlement does not record the fees | 2 | 2 kills | MATCH |
+| s04 | the open debit leaves out the quote fee | 1 | 1 kill | MATCH |
+| s05 | the dispatch caller drops the fees | 2 | **0 kills, 31 crashes** | MORE (a different experiment, section 2) |
+| s06 | the recovery caller drops the fees | 0 | **0 kills, 6 crashes** | MORE (same) |
+| s07 | `_entry_fees_of` returns `None` | 3 | 3 kills | MATCH |
+| s08 | `_to_position_record` writes no fees | 1 | 1 kill | MATCH |
+| s09 | the unmeasured mark includes the base asset | 3 | 4 kills | MORE |
+| s10 | the boot-held close is released | 1 | 1 kill | MATCH |
+| s11 | `CloseDust` of nothing | 1 | 1 kill | MATCH |
+| s12 | a record that sold nothing is `CloseDust` | 1 | 1 kill | MATCH |
+| s13 | the boot writes no dust record | 2 | 2 kills | MATCH |
+| s14 | the boot does not sort its writes | 2 | 3 kills | MORE |
+| s15 | the ledger closure drops the dust list | 2 | 2 kills | MATCH |
+| s16 | the settlement is compared with the remainder | 1 kill, 4 crashes | 1 kill, 4 crashes | MATCH (the harness lists the crashes as beyond the predicted kill) |
+| s17 | the executor completes no pending parts | 0 | 0 | MATCH |
+| s18 | the pending-booking line drops the fee fields | 0 | 0 | MATCH |
+| s19 | the dust line drops its fee call | 1 | 1 kill | MATCH |
+
+### 2. s05 and s06 were not the experiment their names say (`M5e-079`, again)
+
+`_open_position` takes `entry_fees` as a **required** keyword. Deleting the argument at a caller therefore does not "drop the fees": it makes every open raise `TypeError`, which is what 31 and 6 tests reported, each as a crash and none as a kill. The two killers section 116 predicted for s05 are among the 31, as crashes. So the survey measured something real and different from what was asked: **the type enforces that both callers state the fees**, which is a stronger guard than a test, and **it says nothing about whether any test reads the fees each caller passes.** That second question is the one section 116 meant, and it is re-asked below as s05b and s06b, which pass `entry_fees=None` and so stay valid calls.
+
+### 3. The other two misses
+
+- **s09 killed one more** than predicted: `test_a_quote_fee_is_listed_beside_its_asset_and_counted_as_netted`. Its fee list holds a BTC fee beside the USDT one, so marking the base asset puts `net_pnl_unmeasured` on a line the test asserts has none. A reach error, recorded, and the extra kill is real coverage.
+- **s14 killed one more**, and the abstention that was wrong is worth the lesson: section 116 abstained `test_a_part_and_an_exit_are_booked_in_fill_time_order_across_days` on the ground that "its store order is already ascending". The unsorted list is not in store order: `boot_writes` is built as every booking, then every part, so with the sort gone the exit (the 21st) is booked before the part (the 20th). The test pins the part-with-exit merge after all. **An abstention reasoned from the input's order has to name the order the code actually produces.**
+
+### 4. The two survivors, confirmed
+
+s17 (the executor's completion of pending parts inside `_settle_entry_before_sale`) and s18 (the fee fields on the driver's pending-booking line) killed nothing, as predicted. Both are real gaps and are carried as open items, not pinned here: the commit that would pin them is the next one's. (The driver's twin of s17 is pinned by `test_a_pending_part_completes_when_the_entry_settles_on_a_later_pass`, which s16 killed.)
+
+### 5. The follow-up, predicted before it runs
+
+Two mutations at HEAD, tests `tests/unit/test_executor.py` only (the file that holds every reader of an opened position's fees), anchors asserted once.
+
+| # | Mutation | Predicted kills |
+|---|---|---|
+| s05b | the dispatch caller passes `entry_fees=None` | `test_a_quote_asset_fee_is_recorded_and_added_to_the_debit`, `test_a_third_asset_fee_is_recorded_and_debits_nothing_extra` (2) |
+| s06b | the recovery caller passes `entry_fees=None` | none (UNPINNED) |
+
+s05b abstains `test_an_unread_settlement_leaves_the_fees_unrecorded` (`None` either way) and every dispatch test that does not read the fees. s06b abstains every test, for the reason section 116 gave for s06 and which s06's crashes did not test: a position opened by the `PLACED_LIVE` resolution has its fees read by no test.
+
+### 6. Findings recorded by this section
+
+- `M5o-261`: the survey scored 14 MATCH, 5 MORE and 0 FEWER over 19 mutations, with 32 kills and 41 crashes, the worktree's imports proven inside it and every restore SHA-equal. MEASURED.
+- `M5o-262`: s05 and s06, as written, removed a required keyword and so measured that the type forces both callers to state the fees, via 37 `TypeError` crashes; the question whether any test reads those fees is re-asked as s05b and s06b. MEASURED.
+- `M5o-263`: s14's abstention was wrong because the unsorted pass books every exit before every part, not in store order, so the part-with-exit test does pin the sort. MEASURED.
+- `M5o-264`: s17 and s18 survive as predicted; the executor's completion of pending parts, and the fee fields on the driver's pending-booking line, are unpinned. MEASURED.
+- `M5o-265`: the follow-up predicts 2 kills for s05b and none for s06b, committed before it runs. REASONED.
