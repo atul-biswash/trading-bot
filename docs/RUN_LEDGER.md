@@ -10287,3 +10287,52 @@ An observation log, so this section only adds; a citation names its file (R-EG).
 ### 6. Findings recorded by this section
 
 - `M5o-231`: the fixtures' figures (H5c-1: -20.78, -1.60, trade -22.38; H5c-5: -30.05006; H3-1: 45.15; H3-2: -21.58, -15.106, -41.9401, sum -78.6261; H3-3 and H3-4: 47.55 unchanged) are worked by hand and committed before the code that must reproduce them. REASONED.
+
+## 116. M5o P168: the survey of the new tests, predictions before the run (P168 C8)
+
+Written at HEAD `8e34498`, after the code of C3 to C7 and before any mutation is run. Nothing here is observed; every kill is a prediction, derived by reading the test bodies, and each is REASONED until section 117 scores it. The survey runs through `scripts/worktree_survey.py` in a detached worktree outside the repository, from a spec built by a script that asserts each anchor occurs exactly once at HEAD (it did, for all 19). A kill is an assertion, an unmet `pytest.raises` or `pytest.fail`; a production exception escaping a test is a crash and is not a kill. A miss that kills MORE is recorded; one that kills FEWER halts.
+
+### 1. What the build landed as, against section 115
+
+Commits, in order: C3 `2bd9a81` (pending part-booking, schema 8), C4 `2179f39` (`CloseDust`, and a close record kept beside a held symbol), C5 `337f568` (the two H5c-7 pins), C6 `9ea80d9` (the ledger nets a quote-asset entry fee), C7 `8e34498` (the fee recorded, persisted at schema 9, restored and named on every booking line). Section 115's schema numbers held: 8 for H5c and 9 for H3. Its fixtures were reproduced exactly: H5c-1, H5c-2, H5c-4 and H5c-5 by the C3/C4 tests, H5c-6 by `TestACloseRecordBesideAHeldSymbolIsKept`, H3-1 to H3-6 by `test_entry_fee.py` and H3-7 by `TestARestartWithAPersistedEntryFee`. Three decisions the prompt did not state were taken and are recorded as findings in their commits: a part-sold record with NO base stays `Gone` (`M5o-240`); the skip of a restored close keys on the symbols the boot held and not on `blocked_symbols` (`M5o-243`); and an unrecorded fee is `None`, kept apart from an empty tuple (`M5o-248`).
+
+### 2. The 19 mutations
+
+Predicted killers are test function names; "none" is a declared unpinned site.
+
+| # | Mutation | Predicted kills | Count |
+|---|---|---|---|
+| s01 | `entry_fee_in_quote` sums every asset | `test_h3_3_...`, `test_h3_4_...`, the executor's two third-asset tests, the boot's BNB test, the booking-line quote-fee and third-asset tests | 7 |
+| s02 | the true-up ignores the quote fee | `test_h3_5_...`, the driver's late-settlement test | 2 |
+| s03 | the settlement does not record `entry_fees` | `test_h3_5_...`, the driver's late-settlement test | 2 |
+| s04 | the open debit leaves out the quote fee | the executor's quote-fee debit test | 1 |
+| s05 | the dispatch caller drops `fill.fees` | the executor's quote-fee and third-asset tests | 2 |
+| s06 | the recovery caller drops `fill.fees` | none (UNPINNED) | 0 |
+| s07 | `_entry_fees_of` returns `None` | the boot's quote-fee booking, the BNB booking, the open-position-keeps-its-fee test | 3 |
+| s08 | `_to_position_record` writes no fees | the open-position-keeps-its-fee test | 1 |
+| s09 | the unmeasured mark includes the base asset | `test_h3_3_...`, `test_h3_4_...`, the booking-line third-asset test | 3 |
+| s10 | the boot-held close is released | `test_the_close_survives_the_symbols_first_candle_in_memory_and_on_disk` | 1 |
+| s11 | `CloseDust` of nothing (`exited > 0` alone) | `test_a_part_sold_record_whose_base_is_wholly_gone_stays_gone` | 1 |
+| s12 | a record that sold nothing is `CloseDust` (`total > 0` alone) | `test_a_record_that_sold_nothing_with_the_same_base_stays_gone` | 1 |
+| s13 | the boot writes no dust record | the one-save test, the second-ledger-write test | 2 |
+| s14 | the boot does not sort its writes | `test_bookings_are_applied_in_ascending_fill_time`, `test_the_later_days_part_is_the_ledger_...` | 2 |
+| s15 | the ledger closure drops the dust list | P167's `test_a_whole_exit_the_reconciler_books_keeps_...`, `test_the_ledger_closure_carries_the_dust_the_executor_recorded` | 2 |
+| s16 | the settlement is compared with the remainder | the driver's later-pass test (a kill); the four `test_partial_exit` settle-after-a-part tests CRASH | 1 |
+| s17 | the executor completes no pending parts | none (UNPINNED, `M5o-238`) | 0 |
+| s18 | the driver's pending-booking line drops the fee fields | none (UNPINNED) | 0 |
+| s19 | the executor's dust line drops its `entry_fee_fields` call | `test_the_booking_sites_consume_the_helper_and_never_write_its_keys` | 1 |
+
+**32 predicted kills across 16 mutations; three predicted to survive (s06, s17, s18).** The survivors are not hopes: each names a site no test reads. s06 is the `PLACED_LIVE` recovery path opening a position (no test reads its fees); s17 is the executor's completion of pending parts inside `_settle_entry_before_sale` (the driver's twin is pinned); s18 is a field on one booking line (the census sees the call and nothing reads the field).
+
+### 3. Abstentions in advance, and why
+
+- s01 abstains `test_a_base_asset_fee_does_not_move_the_debit_true_up`: the true-up carries its own sum of quote fees, a different expression from the one mutated.
+- s05 abstains `test_an_unread_settlement_leaves_the_fees_unrecorded` (`None` either way) and s04 abstains both third-asset tests (a BNB fee is not in the quote sum).
+- s09 abstains the executor's BNB test (only BNB is present) and the odd-symbol test (BTC is reported under either rule).
+- s14 abstains `test_a_part_and_an_exit_are_booked_in_fill_time_order_across_days`: its store order is already ascending, so removing the sort moves nothing.
+- s16's four crashes are not kills by the project's classification (a `ValueError` from production code escaping the test); they are listed so the survey's `crash` column is read against a prediction.
+- Every mutation abstains every test it does not reach; the abstention lists in the spec name the nearest ones.
+
+### 4. Findings recorded by this section
+
+- `M5o-260`: the survey's predictions (32 kills over 16 mutations, 3 survivors, 4 crashes) are committed before the first mutation runs, derived by reading the test bodies, and each anchor was asserted to occur once at HEAD. REASONED.
