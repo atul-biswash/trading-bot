@@ -10412,3 +10412,72 @@ Of the 21 mutations run (19 in section 117 and these 2), every one that was a re
 ### Findings recorded by this section
 
 - `M5o-266`: the follow-up scored 2 of 2 MATCH; s05b is killed by the two executor tests that read the opened position's fees, and s06b by none, so the recovery path's fees are unpinned. MEASURED.
+
+## 119. M5o P169 H4 survey, part 1: the code, read at HEAD (P169 C2)
+
+Read-only. Every claim carries `file:line` at HEAD `0923f0e`, whose `src/`, `scripts/` and `tests/` are those of `67ae597` (P169's first commit changed only the charter). Nothing here was run; each line was read in the tree, and a claim about the VENUE is marked DOCUMENTED or UNMEASURED, never inferred from the code. The H4 design is decided nowhere in this section; section 121 sets the candidates against these facts.
+
+### 1. (a) How the entry and its protection are placed
+
+| Step | Where | What it does |
+|---|---|---|
+| Sizing | `risk/position_sizing.py:247-253` | the raw quantity is capped at `max_position_size_percent` of equity, then `round_step_size(quantity, effective_step_size)` (`ROUND_DOWN`) |
+| Affordability | `risk/manager.py:540` | `cost = sizing.quantity * entry_limit`; no fee in it (the comment above it was annotated at P168) |
+| Intent | `risk/manager.py:551-558` | `EntryIntent(quantity=sizing.quantity, ...)`: the ORDERED quantity |
+| Mapping | `execution/placement.py:134-137` (OTOCO), `:145-148` (OTO), `:162-171` (neither: one `LIMIT` + `FOK`) | `quantity=intent.quantity` on every branch |
+| Request type | `core/models.py:358-372` | `OtocoOrderListRequest` holds ONE `quantity` and says it "spells one quantity twice" on the wire |
+| Wire, OTOCO | `exchange/models.py:857-867` | `workingType=LIMIT`, `workingSide=BUY`, `workingQuantity` (`:860`) and `workingTimeInForce=FOK` (`:861`), then `pendingSide=SELL`, `pendingQuantity` (`:867`): both `format_decimal(request.quantity)` |
+| Wire, OTO | `exchange/models.py:904-915` | the same, `workingQuantity` `:907`, `pendingQuantity` `:915` |
+| Adapter | `exchange/binance_client.py:842` (`_enforce`), `:903` | an `OrderRequest`'s quantity is rounded down to the lot step once more |
+
+**What is fixed before the fill, and from which figure.** Everything: the working leg's quantity, both protective legs' quantity, and the position's recorded quantity are all the sizer's ordered quantity, fixed at `risk/manager.py:554` before any fill exists. The position records it at `execution/executor.py:1590` (dispatch) and `:1200` (the `PLACED_LIVE` recovery, from a `PendingPlacement` built with `quantity=intent.quantity` at `:1408`). Because the working leg is `FOK` (`exchange/models.py:861`), it fills whole or not at all (DOCUMENTED: that is the time-in-force's meaning, not observed here), so an opened position's executed quantity equals the ordered one; **the only gap a commission can open is between executed and RECEIVED base.**
+
+### 2. (b) Every site that decides a SELL quantity
+
+Eleven sites. **None uses a quantity netted of a commission**; each uses the ordered quantity directly or the position's, which is the ordered one less parts already sold.
+
+| # | Site | Where | Quantity used | Ordered or settled |
+|---|---|---|---|---|
+| 1 | protective legs at placement | `exchange/models.py:867`, `:915` | `request.quantity` | ordered, before the fill |
+| 2 | `CLOSE` intent | `risk/manager.py:598-603` | `position.quantity` | ordered (less parts sold) |
+| 3 | close record | `execution/executor.py:2131-2136` | `position.quantity` | ordered |
+| 4 | close `MARKET` sell | `execution/executor.py:2443-2448` | `position.quantity`, then rounded down by `_enforce` (`binance_client.py:903`) | ordered |
+| 5 | remainder sale | `execution/executor.py:3349-3350`, `:3380-3396` | `plan_remainder(position.quantity)`, sold at `decision.quantity` | ordered less parts; the plan carries the UNROUNDED quantity and `_enforce` rounds it |
+| 6 | dust decision | `execution/remainder.py:97-110` | `round_step_size(quantity, step)` against `min_qty` and `min_notional` | ordered less parts |
+| 7 | dust close | `execution/executor.py:3495` | `dust = position.quantity` | the position's |
+| 8 | protection classifier | `execution/reconciliation.py:376`, fed by `:704` | a resting leg's `order.quantity != position.quantity` is `DIVERGED` | ordered |
+| 9 | exit completeness | `execution/bookability.py:319` | `filled_quantity != position.quantity` is `PARTIAL_FILL` | ordered |
+| 10 | boot, entry and legs | `execution/restoration.py:608` (entry `_filled`), `:664` (legs' quantity) | the record's `quantity` | ordered |
+| 11 | boot, base needed to sell | `execution/restoration.py:830`, `:849` (`free >= needed`), `:866` (refusal text), then `_BootCloser` (`engine/modes.py:2248`) into site 4 | `record.quantity - exited` | ordered less parts |
+
+**The only "settled" quantity in the tree is `EntrySettlement.quantity`** (`core/models.py:671-709`, built at `execution/settlement.py:119-190`), the fills' sum compared against the order's EXECUTED quantity: gross of commission. `Portfolio.complete_entry_settlement` only COMPARES it with the quantity bought (`core/portfolio.py:656`) and never writes the position's quantity from it. **So the commission an entry paid in base is known after the fill, exactly, in `EntrySettlement.fees` (`core/models.py:707`) and now on `Position.entry_fees` (`core/portfolio.py:671`), and nothing sizes a sale from it.**
+
+### 3. (c) What the bot reads about commission rates or fee settings
+
+**Nothing about rates.** `get_account` is called once, through `BinanceClient.get_balances` (`exchange/binance_client.py:199-201`), and `to_balances` (`exchange/models.py:193-200`) reads its `balances` key alone; every other key of the response is discarded (section 120 measures sixteen). A grep of `src/` and `scripts/` for `makerCommission`, `takerCommission`, `commissionRates`, `feeTier`, `tradeFee`, `get_trade_fee`, `account/commission` and `bnbBurn` finds no consumer. The library offers the call (`binance/async_client.py:5876`, `v3_get_account_commission`, `GET api/v3/account/commission`; `get_trade_fee` at `:927` is the margin-API `asset/tradeFee`), and the port does not (`core/interfaces.py:45` declares `get_balances` only).
+
+**The only rate in the tree is an assumption.** `fee_percent` defaults to `0.1` in the backtester's config (`config/models.py:583`) and its fill model (`backtesting/fill_model.py:93-99`), "Binance Spot's standard rate", applied to each leg (`fill_model.py:216`, `:298`). It reaches no live path.
+
+**Fee AMOUNTS are read after the fact**, from each fill's own `commission` and `commissionAsset` through `get_my_trades` (M5k), settled into `EntrySettlement.fees` and `ExitSettlement.fee`. So the bot knows what a past fill paid, to the venue's exponent, and has no input that tells it what the next fill will pay.
+
+### 4. (d) Base reconciliation today
+
+**There is none at runtime.** `get_balances` is called at one place in `src/` that matters, the boot (`engine/modes.py:3280`, one read shared by the unmanaged-holding snapshot and the boot classifier, per the root's own note at `:52`). After the boot nothing reads the base balance: no pass, no booking and no close compares the venue's base with any position's quantity. `free_quote` is seeded from the quote asset's `free` in that read (`engine/modes.py:1139`) and then moved only by the ledger's own debits and credits.
+
+**The unmanaged-holding check does not compare either.** `_snapshot_unmanaged_holdings` (`engine/modes.py:1153`) walks the balances and, for a base asset whose symbol the portfolio holds, `continue`s (`:1256`): "its base belongs to the position". For a symbol with no position it prices the asset (`:1260`) and, if `free * price < min_notional` (`:1263`), skips it as dust; otherwise it records `unmanaged_holdings[symbol] = balance.total` and blocks entries on the symbol. So **base beyond a position's quantity, on a symbol the bot holds, is invisible to it**, and **base left after a symbol's position closed is invisible while it is below `min_notional` and BLOCKS the symbol at the next boot once it is not.**
+
+**The boot classifier reads the base for one purpose each**: `Gone` and `CloseDust` read `balance.total` against the lot step (`execution/restoration.py:826`, `:831`), and `RestoreAndClose` and the part-booking paths read `free` against the quantity needed (`:849`, and `:767` for a partly executed leg). `DustClose`'s own docstring names the missing consumer: "H4's reconciliation of the account's base against the bot's records reads the list" (`core/models.py:778`).
+
+### 5. (e) Where R-OH-3 lands
+
+R-OH-3 rules the case `M5o-240` left as `Gone`: a part-sold record whose base at boot is ZERO. **The site is `_unprotected` in `execution/restoration.py:803`**, in the branch the P168 commit `2179f39` added: at `:831` `if total < info.step_size:` the inner `if exited > 0 and total > 0:` returns `CloseDust`, and the fall-through `return Gone(record=record, order_list=order_list)` at `:848` is what answers a part-sold record with `total == 0`. R-OH-3 changes that one return for `exited > 0`; a record that sold nothing keeps it.
+
+Three facts bear on the build, none a decision. **(i)** The existing hold decision, `HoldSymbol` (`execution/restoration.py:348`), carries a `record` and a `reason` and no `order_list`, and `engine/modes.py:2834-2843` applies it under one fixed `kind`, `"part_sold_beside_pending_close"`; reusing it unchanged would label an R-OH-3 hold with a cause it does not have, so the build needs a `kind` on the decision or a second decision (as `CloseDust` was the tenth). **(ii)** `_unprotected` is reached from `_decide` (`restoration.py:623`, the call at `:707`) with the matched list, so an R-OH-3 hold can keep the list id in its detail, which `HoldSymbol` decided from the two records alone cannot. **(iii)** `scripts/release_position.py`'s `_describe` (`:141`) matches every decision exhaustively, so a new decision there is a type error until it is described, which is the safety the ten-decision census gives.
+
+### 6. Findings recorded by this section
+
+- `M5o-268`: the ordered quantity is fixed once, at `risk/manager.py:554`, and reaches the working leg, both protective legs and the recorded position unchanged; the working leg is `FOK`, so executed equals ordered and the only gap a commission can open is between executed and received base. MEASURED for the chain, DOCUMENTED for `FOK`.
+- `M5o-269`: eleven sites decide a SELL quantity and none uses a quantity netted of a commission; the only settled quantity, `EntrySettlement.quantity`, is gross of it and is only compared. MEASURED.
+- `M5o-270`: the bot reads no commission rate and no fee setting; `get_account` is read for `balances` alone, the library offers `v3_get_account_commission` and the port does not, and the only rate in the tree is the backtester's assumed `0.1`. MEASURED.
+- `M5o-271`: nothing compares the venue's base with any position's quantity after the boot, and the boot's unmanaged check skips every symbol a position holds, so base beyond a position is invisible, and base left after a close blocks the symbol only once it reaches `min_notional`. MEASURED.
+- `M5o-272`: R-OH-3 lands at the `Gone` return of `_unprotected` (`restoration.py:848`), and `HoldSymbol` cannot carry it unchanged, because its applied `kind` is fixed to the pending-close case. REASONED.
