@@ -4,6 +4,8 @@
 
 **P159 STATUS (kept as written): DRAFT, until the project owner ratifies it.** Written at P159 on `main`, after the ledger commit `b534cb8` (HEAD at the survey: `0f78bb1`, the `milestone/M5n` tag commit). **Nothing in it is a ruling except the text quoted in section 1.** The items, their order, the tiers and the HALT conditions are the executing session's proposals, REASONED from the survey; section 7 lists the questions that are the owner's and decides none of them. The survey this rests on is `docs/RUN_LEDGER.md` section 84 (findings `M5o-001` to `M5o-019`); every `file:line` there is at `0f78bb1`.
 
+**Amended at P169 on `main` (HEAD `67ae597`).** Section 19 records R-OH-3 (the zero-base case of R-OH-2 (2)), the deferral of `M5o-259` to H4, and the pinning of the three sites P168's survey left unpinned, verbatim, with the executing session's readings marked as the owner's to overrule. Nothing in sections 1 to 18 is edited; section 19's readings say which earlier sentences it widens.
+
 **Amended at P168 on `main` (HEAD `3983dd5`).** Section 18 records R-OH-2 (the three edges R-OH-1 left open at H5) and the H3 design (the entry fee persisted on the position, netted under R-OE), verbatim, with the executing session's readings marked as the owner's to overrule. H3's text in section 4 is left as written; section 18's reading 5 says what the design does to it.
 
 **Amended at P167 on `main` (HEAD `fe9712c`).** Section 17 records R-OH-1, the owner's seven rulings on the readings P166 left open, verbatim, with the executing session's readings marked as the owner's to overrule. It rules reading 4 of section 16 for (B), allocation; the annotation after section 16's reading 9 ("built as (A), accumulation") stays standing as the record of what P166 built.
@@ -431,3 +433,20 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 6. **The entry fee is persisted as a tuple of fees, nullable.** H1's settlement derives one `Fee` per asset; the position carries that tuple. `None` is an explicit absence (the entry's fills were not read, or the record predates schema 9), and a position with `None` books GROSS of its entry fee and says so on its booking line; an empty tuple is not produced. The mark for R-OC is derived from the fees and the symbol's two assets, and surfaces on every booking line as `net_pnl_unmeasured`.
 7. **A quote-asset entry fee also leaves the balance.** `Portfolio.open_position` takes `cost`, "what actually left the account"; a quote fee is part of it, so the open debit and the late-settlement true-up include it. Testnet charges zero, so no existing figure moves.
 8. **H3's evidence is fixtures.** Testnet charges zero commission (R-OD's validation ruling), so every non-zero fee in a test is INVENTED and labelled so, and no commit claims a non-zero capture.
+
+## 19. Rulings recorded at P169, verbatim
+
+**R-OH-3, the `M5o-259` deferral and the H4 pins, as the P169 prompt states them.** Quoted exactly; nothing is reworded. **The readings after the block are the executing session's, REASONED, and each is the owner's to overrule.**
+
+> R-OH-3  A part-sold record whose remainder base is zero at boot is held for the operator with one CRITICAL, not classified Gone: the base left by a route outside the bot, and the operator removes the record with release_position.py if it was a designed sale (widens M5o-240).
+>
+> M5o-259  The entry debit's missing fee allowance is deferred to H4, where the commission rate is known; it matters only for a quote-asset BUY fee.
+>
+> H4 pins  The three sites the P168 survey left unpinned (PLACED_LIVE fees, the executor's pending-part completion, the fee fields on the driver's pending-booking line) are pinned in H4's first code commit.
+
+**Readings, REASONED, the owner's to overrule.**
+
+1. **R-OH-3 replaces `M5o-240`'s reading and nothing else of R-OH-2 (2).** `M5o-240` (P168 C4, `2179f39`) kept a part-sold record with NO base as `Gone`, a narrow reading of "remainder below the lot step". R-OH-3 rules that case: it is held, with one `CRITICAL`, and the operator releases the record with `scripts/release_position.py` if the base left by a designed sale. The other half of R-OH-2 (2) stands: a positive base under the step is a `CloseDust`, and a record that sold nothing with no base stays `Gone`. The build site is the boot classifier; the survey of P169 (section 119) says where.
+2. **"Held" means what R-OH-1 (7) and R-OH-2 (3) mean by it**: the record kept on disk unchanged, no `Position`, the symbol blocked, one `CRITICAL` under `boot_symbol_blocked`, and the boot does not refuse. R-OH-3 names no new mechanism.
+3. **`M5o-259` is deferred, not closed.** The edge stays open in `docs/NEXT_MILESTONE.md` with its arming condition until H4's code commit. "Where the commission rate is known" is read as a precondition H4's design must supply (question 1 of the six H4 design questions), not as a claim that any rate is known today.
+4. **The H4 pins are a fence on H4's first code commit**, not on this one: P169 writes no code.
