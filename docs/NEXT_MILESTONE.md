@@ -3615,6 +3615,18 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > total under the step is a `CloseDust`, not `Gone`, and a record that sold nothing, or whose base is wholly gone, is still `Gone`.
 > **(c)** is built at C4: a restored close record beside a symbol the boot held is kept while the symbol is held. Each sentence above
 > was true when written and stays standing. **What survives:** (d) and (e), and (b)'s two `Gone` cases.
+>
+> **OPEN AFTER P168 (C10), carried here as the single home for live items; each is MEASURED or REASONED as marked.**
+> (1) **Three sites no test reads, MEASURED by survey (`docs/RUN_LEDGER.md` sections 116 to 118):** the fees of a position the
+> `PLACED_LIVE` resolution opens (`s06b`), the executor's completion of pending parts inside `_settle_entry_before_sale`
+> (`s17`, `M5o-238`), and the entry-fee fields on the driver's pending-booking line (`s18`). Arming condition: **whoever next
+> edits `_open_position`'s recovery caller, `_settle_entry_before_sale`, or `_book_pending`.** (2) **The open debit can raise
+> after the order filled** if the free balance is within one entry fee of the cost, because `risk/manager.py`'s affordability
+> check prices the entry without the fee (`M5o-259`, REASONED, UNMEASURED). Arming condition: **whoever next edits the
+> affordability check in `RiskManager.evaluate` or `Portfolio.open_position`.** (3) **A part-sold record with NO base stays
+> `Gone`** (`M5o-240`), a narrow reading of R-OH-2 (2) that is the owner's to widen. (4) **H4 is untouched:** netting a
+> base-asset entry fee out of the quantity, in `calculate_position_size` and `build_placement`, which the live-trading block
+> still waits on together with the fee capture (every commission in every capture is zero).
 
 *Arming condition:* **whoever next edits `build_placement` in `execution/placement.py`, which fixes the protective leg types, or rules on N6's preconditions.**
 

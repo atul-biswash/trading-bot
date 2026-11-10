@@ -10398,3 +10398,17 @@ s05b abstains `test_an_unread_settlement_leaves_the_fees_unrecorded` (`None` eit
 - `M5o-263`: s14's abstention was wrong because the unsorted pass books every exit before every part, not in store order, so the part-with-exit test does pin the sort. MEASURED.
 - `M5o-264`: s17 and s18 survive as predicted; the executor's completion of pending parts, and the fee fields on the driver's pending-booking line, are unpinned. MEASURED.
 - `M5o-265`: the follow-up predicts 2 kills for s05b and none for s06b, committed before it runs. REASONED.
+
+## 118. M5o P168: the follow-up scored, and what stays open (P168 C10)
+
+Section 117's follow-up, run at HEAD `b223afd` (code identical to `8e34498`) in a detached worktree outside the repository, credentials blanked, `tests/unit/test_executor.py` only, the log's SHA-256 `d201fa617b7da6a9fdf1b5449ae8bd664435f2d0e5c0012696ee599cf8263229`. Before any result counted: baseline `199 passed`, `trading_bot` and the `tests` package both imported from inside the worktree, each mutation applied with one match, both restores SHA-equal, and the main worktree alone listed afterwards.
+
+**2 of 2 MATCH.** s05b (the dispatch caller passes `entry_fees=None`) predicted 2 and killed exactly `test_a_quote_asset_fee_is_recorded_and_added_to_the_debit` and `test_a_third_asset_fee_is_recorded_and_debits_nothing_extra`, both as assertions. s06b (the recovery caller passes `entry_fees=None`) predicted none and killed none: the fees of a position the `PLACED_LIVE` resolution opens are read by no test, now MEASURED and not only reasoned.
+
+### What the whole survey established about P168's tests
+
+Of the 21 mutations run (19 in section 117 and these 2), every one that was a real experiment and was predicted to be killed was killed by the test written for it, and three sites are unpinned: s06b, s17 and s18. s05 and s06 as written were a different experiment (a required keyword), and are superseded by s05b and s06b. The unpinned sites and the other items P168 leaves open are carried in `docs/NEXT_MILESTONE.md` under U10's P168 annotation.
+
+### Findings recorded by this section
+
+- `M5o-266`: the follow-up scored 2 of 2 MATCH; s05b is killed by the two executor tests that read the opened position's fees, and s06b by none, so the recovery path's fees are unpinned. MEASURED.
