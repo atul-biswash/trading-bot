@@ -91,6 +91,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         booked_exit_order_ids=(),
         exited_cost=D("0"),
         pending_parts=(),
+        entry_fees=None,
     )
 
 

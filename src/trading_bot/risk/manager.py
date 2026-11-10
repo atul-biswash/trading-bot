@@ -530,7 +530,13 @@ class RiskManager(RiskManagerPort):
 
         # Equity is total portfolio value; free balance is what can actually be
         # spent. The sizer documents that this check is the caller's job. Fees
-        # are not modelled here -- execution applies them at dispatch.
+        # are not modelled here, and ANNOTATED AT M5o P168 (H3): "execution applies
+        # them at dispatch" was never true -- nothing at dispatch applies a fee. The
+        # ledger nets a QUOTE-asset entry fee when the entry is booked, from the
+        # entry's own settlement (R-OE), and a base-asset fee is netted nowhere until
+        # H4 changes the sizing and placement half. So this affordability check sees
+        # the cost WITHOUT the fee, and the entry's debit can exceed it by the fee (a
+        # free balance within one fee of the cost is a case this check does not cover).
         cost = sizing.quantity * entry_limit
         if cost > portfolio.free_quote:
             return refuse(

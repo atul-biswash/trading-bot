@@ -15,12 +15,15 @@ from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
-from trading_bot.core.models import ExitSettlement, Fee, HeldExit
+from trading_bot.core.enums import PositionSide, ProtectionState
+from trading_bot.core.models import ExitSettlement, Fee, HeldExit, Position
+from trading_bot.core.portfolio import Portfolio
 from trading_bot.engine import modes as modes_module
 from trading_bot.execution import executor as executor_module
 from trading_bot.execution import reconciliation_driver as driver_module
 from trading_bot.execution.booking_line import (
     disagreement_fields,
+    entry_fee_fields,
     entry_total_fields,
     hold_fields,
     quote_total_fields,
@@ -283,6 +286,99 @@ def test_all_four_booking_lines_carry_the_entry_total_through_the_helper() -> No
         for function in functions:
             written = _literal_keys_in(module, function) & {"entry_quote_total"}
             assert written == set(), f"{module.__name__}.{function} writes {sorted(written)}"
+
+
+def _position(fees: tuple[Fee, ...] | None) -> Position:
+    return Position(
+        symbol="BTCUSDT",
+        side=PositionSide.LONG,
+        quantity=D("0.03"),
+        entry_price=D("80000"),
+        entry_fill_price=D("80000"),
+        entry_quote_total=D("2400"),
+        entry_fees=fees,
+        entry_bar_time=FILLED_AT,
+        protection=ProtectionState.ACTIVE,
+    )
+
+
+class TestTheEntryFeeFields:
+    """M5o P168 (H3, R-OE): what a booking line says about the entry's commission."""
+
+    def test_fees_never_recorded_say_so_and_nothing_else(self) -> None:
+        """`None` is "unrecorded": the figure is gross. MUTATION: emit it as a recorded zero."""
+        assert entry_fee_fields(_position(None), Portfolio(free_quote=D("1"))) == {
+            "entry_fee_unrecorded": True
+        }
+
+    def test_a_quote_fee_is_listed_beside_its_asset_and_counted_as_netted(self) -> None:
+        """MUTATION: drop the asset; report the netted figure as the sum of every asset."""
+        fields = entry_fee_fields(
+            _position((Fee(amount=D("2.40"), asset="USDT"), Fee(amount=D("0.00003"), asset="BTC"))),
+            Portfolio(free_quote=D("1")),
+        )
+
+        assert fields == {"entry_fee_quote": D("2.40"), "entry_fees": "USDT=2.40,BTC=0.00003"}
+
+    def test_a_recorded_empty_tuple_omits_the_list_and_is_not_unrecorded(self) -> None:
+        """ "Recorded, and there was none" differs from "never recorded". MUTATION: treat as None."""
+        fields = entry_fee_fields(_position(()), Portfolio(free_quote=D("1")))
+
+        assert fields == {"entry_fee_quote": D("0")}
+
+    def test_a_third_asset_fee_marks_the_trade_unmeasured(self) -> None:
+        """R-OC. MUTATION: omit the mark; mark a base-asset fee."""
+        bnb = entry_fee_fields(
+            _position((Fee(amount=D("0.0015"), asset="BNB"),)), Portfolio(free_quote=D("1"))
+        )
+        base = entry_fee_fields(
+            _position((Fee(amount=D("0.00003"), asset="BTC"),)), Portfolio(free_quote=D("1"))
+        )
+
+        assert bnb["net_pnl_unmeasured"] is True
+        assert bnb["unmeasured_fee_assets"] == "BNB"
+        assert bnb["entry_fee_quote"] == D("0")
+        assert "net_pnl_unmeasured" not in base
+
+    def test_the_booking_sites_consume_the_helper_and_never_write_its_keys(self) -> None:
+        """The census of M5o P168: every function that books or completes a realised figure.
+
+        Each is named because it emits a line carrying a realised figure the entry's fee moved:
+        the executor's sell, resolved close, part, dust and pending-part lines; the driver's exit
+        (via `_book_exits`, which hands `_log_booked` the fields), part, pending booking and
+        pending-part lines; and the boot's exit, part, pending-part and dust lines.
+        MUTATION: drop the call at one site, or write one of its keys literally at one.
+        """
+        assert _functions_calling(executor_module, "entry_fee_fields") == {
+            "_book_close",
+            "_book_resolved_close",
+            "_book_settled_part",
+            "_close_dust",
+            "_settle_entry_before_sale",
+        }
+        assert _functions_calling(driver_module, "entry_fee_fields") == {
+            "_book_exits",
+            "_book_part",
+            "_book_pending",
+            "_complete_parts",
+        }
+        assert _functions_calling(modes_module, "entry_fee_fields") == {
+            "_book_boot_exit",
+            "_book_boot_part",
+            "_resolve_restored",
+        }
+        keys = {"entry_fee_unrecorded", "entry_fees", "entry_fee_quote", "net_pnl_unmeasured"}
+        for module, functions in (
+            (
+                executor_module,
+                {"_book_close", "_book_resolved_close", "_book_settled_part", "_close_dust"},
+            ),
+            (driver_module, {"_book_exits", "_book_part", "_book_pending", "_complete_parts"}),
+            (modes_module, {"_book_boot_exit", "_book_boot_part", "_resolve_restored"}),
+        ):
+            for function in functions:
+                written = _literal_keys_in(module, function) & keys
+                assert written == set(), f"{module.__name__}.{function} writes {sorted(written)}"
 
 
 def test_the_disagreement_fields_pair_both_amounts_with_the_asset() -> None:

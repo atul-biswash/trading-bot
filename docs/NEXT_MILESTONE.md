@@ -2812,6 +2812,13 @@ indexed below.
 > from the two call sites; the carry-through tests of P167 C4 pin `dust_closes`, **not `pending_parts`, which no tool test seeds**).
 > **What survives:** the item entire. The condition stays armed.
 
+> **FIRED AGAIN AT M5o P168 (C7, H3) AND REAFFIRMED.** A position record gains `entry_fees` (every commission the entry paid, each
+> beside its asset, or `null` for never recorded) and the schema moves 8 to 9, the loader refusing any other version and a
+> version 1 to 8 record that already carries the key. `store.save` and the instance lock are untouched and neither tool is
+> changed: both save through `state.model_copy(update=...)`, which carries `entry_fees` as it carries every field they do not name
+> (REASONED from the two call sites; **no tool test seeds `entry_fees`**, as none seeds `pending_parts`). **What survives:** the
+> item entire.
+
 ### K2. What P-3k leaves standing
 
 P-3k is closed by the owner's ruling at P87, and three things it records stay true:
@@ -2874,6 +2881,11 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > (`_resolve_restored`), and a restored part whose entry cost is unknown is booked as a pending part where P167 refused it. The
 > `_unprotected` `Gone` answer for a part-sold record below the lot step is still unchanged here and is C4's. The condition stays
 > armed.
+>
+> **FIRED AGAIN AT M5o P168 (C7, H3) AND REAFFIRMED.** The commit changes what `PersistedState` persists: a position record gains
+> `entry_fees` and the schema moves 8 to 9. Neither snapshot function, R3's synthetic `CLOSE` nor the base read is edited. **What
+> the boot does that the bullets above do not describe:** a restored position carries the fees ITS RECORD holds (the boot's order
+> GET carries no fills, so the record is the only source), and a record with none books gross and its boot line says so.
 
 ### K3. Four pre-existing false sentences in `src/` and `tests/`, reported and not edited
 
@@ -3644,6 +3656,15 @@ The owner's text, as given: *"close_sold_unbooked after a venue Internal error o
 > never reaches `_go_naked` (`M5o-116`), pinned for H5 (R-OG-1 (c)). The boot's own listing of recent orders for sales no
 > record accounts for is C6's.
 
+> **FIRED AT M5o P168 (C7, H3) AND REAFFIRMED.** The commit edits both named sites. In `_open_position` the debit becomes the
+> entry's quote total PLUS the commission it paid in the quote asset (`Portfolio.entry_fee_in_quote`), and the position is built
+> with `entry_fees` from the SAME settlement the price and total come from; the `entry-fill-query` phase and the requested-limit
+> estimate (`debit_from_requested_limit`) are untouched, and an unread settlement still leaves the fees `None`. In
+> `_book_resolved_close` the booking line gains the entry-fee fields, read from the position BEFORE the booking. Nothing in the
+> item's mechanism (the record, the pending booking, its ceiling) changes. **One edge is OPEN and UNMEASURED:** the affordability
+> check in `risk/manager.py` sees the cost without the fee, so a free balance within one fee of the cost could make the debit
+> raise on `Portfolio.free_quote`'s `ge=0` after the order filled (recorded as `M5o-259`).
+
 ### U8. The harness: refuse, or report? — `M5i-096`
 
 `scripts/mutation_survey.py` prints `target is tracked and clean` or `target has
@@ -3824,6 +3845,15 @@ edit it, REAFFIRMED it; it now watches the entry-sizing sites.
 *Arming condition:* **whoever next edits `calculate_position_size` in `risk/position_sizing.py` or `build_placement` in `execution/placement.py`** —
 the entry-sizing and placement sites where an entry fee would first be netted.
 
+> **ANNOTATED AT M5o P168 (C7, H3): *"ENTRY commission reaches the ledger at no site"* AND *"the ledger is net of exit fees and
+> gross of entry fees"* ARE NO LONGER TRUE OF A RECORDED QUOTE-ASSET ENTRY FEE.** The entry's settlement fees are set on the
+> position at open (and at a late settlement), persisted at schema 9, and added to the entry cost under R-OE; every booking line
+> says which of three states it is (`entry_fee_unrecorded`, netted, `net_pnl_unmeasured`). The arming condition below names
+> `calculate_position_size` and `build_placement`, which H3 does NOT edit (netting a fee out of the BASE quantity is H4's), so it did
+> not fire and stays armed. **What survives:** the whole residue as to base-asset and third-asset fees, positions with no recorded
+> fee, and `to_order`'s discarded `fills` (the entry's fees arrive through `get_my_trades`, as the exit's do). `CLAUDE.md`'s R-a
+> bullet carries the matching annotation.
+
 The condition was re-pointed at M5k's rotation. It read *"whoever next edits
 `to_order` in `exchange/models.py` — the single site where the venue's
 commission is discarded, and the first site any fee must cross"*. Exit fees no
@@ -3908,6 +3938,10 @@ what an absent `ExitFill` means.
 > must agree on is untouched:** an ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED` with none still escalates
 > as `exit_unbookable`. The new branch concerns a PRESENT fill, and the live partial leg still refuses as it did.
 
+> **FIRED AGAIN AT M5o P168 (C7, H3) AND REAFFIRMED.** The commit edits `_book_exits` at one call (`_log_booked` receives the entry-fee
+> fields). `_refine` is not edited; an ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED` with none still
+> escalates as `exit_unbookable`.
+
 > **FIRED AGAIN AT M5o P168 (C3, R-OH-2 (1)) AND REAFFIRMED.** The commit edits a comment in `_book_exits`'s terminal-partial branch
 > and nothing else in the method; `_refine` is not edited. An ABSENT `ExitFill` still means no leg reported a fill, and `DIVERGED`
 > with none still escalates as `exit_unbookable`.
@@ -3942,6 +3976,12 @@ is a fill price**. **The remedy is wording, not control flow.**
 > site could no longer fire on an edit to the line it exists for. The item's
 > point is unchanged.
 
+> **FIRED AT M5o P168 (C7, H3) AND REAFFIRMED.** `execution/booking_line.py` gains `entry_fee_fields` and `_log_booked` gains a
+> parameter carrying its result, so both named sites are edited. `_report`'s warning text is untouched, and the item's point (that
+> none of the four bookability facts is a fill price) is unchanged: the new fields describe the ENTRY's commission, not an exit's
+> price. `_log_booked`'s existing fields and their order are as they were, so a reader or tool that parses the line is unaffected
+> by the additions (absent fields are absent, never null).
+
 ---
 
 ## CARRIED FROM M5i
@@ -3962,6 +4002,10 @@ then.
 > **FIRED AT M5o P166 (C6) AND REAFFIRMED: THE GUARD IS UNTOUCHED.** The commit adds a booked-order skip and a terminal-partial
 > branch to `_book_exits`'s loop, both AFTER the guard, so the guard's text and logic are as C50 left them. It still raises, and
 > still nothing reports it beyond the phase failure.
+
+> **FIRED AT M5o P168 (C7) AND REAFFIRMED: THE GUARD IS UNTOUCHED.** The commit edits `_book_exits` once, where it calls
+> `_log_booked`: it passes `entry_fee_line=entry_fee_fields(position, ...)` after the booking. The orphan guard's text and logic
+> are as P166 C6 left them.
 
 > **FIRED AT M5o P168 (C3) AND REAFFIRMED: THE GUARD IS UNTOUCHED.** The commit edits only a comment inside `_book_exits`'s
 > terminal-partial branch (a position with no cost basis now books its part as a PENDING part where P167 refused it) and a field

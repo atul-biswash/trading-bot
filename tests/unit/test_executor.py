@@ -6308,6 +6308,67 @@ def _bnb_entry_trade() -> Trade:
     )
 
 
+def _quote_fee_entry_trade() -> Trade:
+    """The entry's one fill with a commission in the QUOTE asset (R-OE), 0.04900000 USDT."""
+    return Trade(
+        trade_id="6",
+        order_id="1",
+        symbol=SYMBOL,
+        side=OrderSide.BUY,
+        quantity=D("0.5"),
+        price=D("98.00000000"),
+        quote_quantity=D("49.00000000"),
+        fee=Fee(amount=D("0.04900000"), asset="USDT"),
+        filled_at=BAR,
+    )
+
+
+class TestAnEntryFeeIsRecordedOnThePositionAndDebited:
+    """M5o P168 (H3, R-OE): `Position.entry_fees` is set from the entry's settlement at open."""
+
+    async def test_a_quote_asset_fee_is_recorded_and_added_to_the_debit(self) -> None:
+        """The debit is the fill's total PLUS the quote fee: 49.00 + 0.049 = 49.049.
+
+        MUTATION: debit the total alone (the balance drifts by the fee for the life of the
+        process); drop `entry_fees=fill.fees` at either `_open_position` caller.
+        """
+        client = FakeClient(trades_answers=[[_quote_fee_entry_trade()]])
+        executor, _, portfolio = build(client=client)
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        position = portfolio.positions[SYMBOL]
+        assert position.entry_fees == (Fee(amount=D("0.04900000"), asset="USDT"),)
+        assert portfolio.free_quote == D("10000") - D("49.04900000")
+
+    async def test_a_third_asset_fee_is_recorded_and_debits_nothing_extra(self) -> None:
+        """BNB is recorded beside its asset and the debit is the total alone (R-OC).
+
+        MUTATION: add the BNB amount to the quote debit (a number in the wrong denomination).
+        """
+        client = FakeClient(trades_answers=[[_bnb_entry_trade()]])
+        executor, _, portfolio = build(client=client)
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        position = portfolio.positions[SYMBOL]
+        assert position.entry_fees == (Fee(amount=D("0.00150000"), asset="BNB"),)
+        assert portfolio.unmeasured_entry_fee_assets(position) == ("BNB",)
+        assert portfolio.free_quote == D("10000") - D("49.00000000")
+
+    async def test_an_unread_settlement_leaves_the_fees_unrecorded(self) -> None:
+        """No fills read, so nothing is known of the fees: `None`, not an empty tuple.
+
+        MUTATION: default to `()` (the position would claim the entry paid no commission).
+        """
+        client = FakeClient(order_error=ExchangeConnectionError("reset"))
+        executor, _, portfolio = build(client=client, sleep=_Sleeps())
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        assert portfolio.positions[SYMBOL].entry_fees is None
+
+
 class TestTheEntrySettlement:
     """What `execution/settlement.py` changed in the executor: the retry, the state, the record.
 

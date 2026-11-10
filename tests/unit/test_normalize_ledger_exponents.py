@@ -62,6 +62,7 @@ def _position(symbol: str = "BTCUSDT") -> store.PositionRecord:
         booked_exit_order_ids=(),
         exited_cost=D("0"),
         pending_parts=(),
+        entry_fees=None,
     )
 
 

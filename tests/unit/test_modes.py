@@ -4674,6 +4674,7 @@ def _position_record(
         booked_exit_order_ids=(),
         exited_cost=D("0"),
         pending_parts=(),
+        entry_fees=None,
     )
 
 
@@ -5124,6 +5125,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         booked_exit_order_ids=(),
         exited_cost=D("0"),
         pending_parts=(),
+        entry_fees=None,
     )
 
 
@@ -8117,6 +8119,138 @@ class TestAPartAndAnExitBookInFillTimeOrder:
             assert system.portfolio.daily_history == {
                 date(2026, 9, 20): DaySummary(realised=D("-27.34146200"), trades_count=1)
             }
+
+
+class TestARestartWithAPersistedEntryFee:
+    """M5o P168 FIXTURE H3-7: the entry fee on the record reaches the booking the boot makes.
+
+    The boot restores a position from the venue's order GET, which carries no fills, so the fee
+    can come from the RECORD alone. A stop leg filled while the bot was down (`_stopped_legs`),
+    and the boot books the exit ledger-only: with the record's `1.50000000` USDT entry fee the
+    realised figure is `_EXIT_REALISED - 1.5`; with no recorded fee (a schema-8 record) it is
+    `_EXIT_REALISED` and the line says the fee was unrecorded.
+    """
+
+    @staticmethod
+    def _booked_lines(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "boot_exit_booked"
+        ]
+
+    async def test_a_quote_fee_on_the_record_is_netted_in_the_boot_booking(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: drop `entry_fees` from `_restored_position` (books gross); from
+        `_to_position_record` (a position's fee is lost at its next save); net it twice."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        fee = store.FeeRecord(amount=D("1.50000000"), asset="USDT")
+        store.save(
+            store.PersistedState(positions=(_record().model_copy(update={"entry_fees": (fee,)}),))
+        )
+        client = _ResolvingRootClient(
+            legs=_stopped_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            my_trades=[_exit_trade()],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                ledger = system.portfolio.ledger
+                assert ledger is not None
+                assert ledger.realised_pnl == _EXIT_REALISED - D("1.50000000")
+
+        lines = self._booked_lines(caplog)
+        assert len(lines) == 1
+        assert vars(lines[0]).get("entry_fees") == "USDT=1.50000000"
+        assert vars(lines[0]).get("entry_fee_quote") == D("1.50000000")
+        assert "entry_fee_unrecorded" not in vars(lines[0])
+        assert "net_pnl_unmeasured" not in vars(lines[0])
+
+    async def test_a_record_with_no_fee_books_gross_and_the_line_says_so(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A schema-8 record has no `entry_fees`: gross, `_EXIT_REALISED`, and the line says so.
+
+        MUTATION: read `None` as an empty tuple (the line would claim a recorded absence).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(_record(),)))
+        client = _ResolvingRootClient(
+            legs=_stopped_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            my_trades=[_exit_trade()],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                ledger = system.portfolio.ledger
+                assert ledger is not None
+                assert ledger.realised_pnl == _EXIT_REALISED
+
+        lines = self._booked_lines(caplog)
+        assert len(lines) == 1
+        assert vars(lines[0]).get("entry_fee_unrecorded") is True
+        assert "entry_fees" not in vars(lines[0])
+
+    async def test_a_third_asset_fee_marks_the_boot_booking_unmeasured(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """BNB on the record: nothing is subtracted (R-OC) and the line marks the trade.
+
+        MUTATION: subtract the BNB amount; omit the mark.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        bnb = store.FeeRecord(amount=D("0.00150000"), asset="BNB")
+        store.save(
+            store.PersistedState(positions=(_record().model_copy(update={"entry_fees": (bnb,)}),))
+        )
+        client = _ResolvingRootClient(
+            legs=_stopped_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            my_trades=[_exit_trade()],
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                ledger = system.portfolio.ledger
+                assert ledger is not None
+                assert ledger.realised_pnl == _EXIT_REALISED
+
+        lines = self._booked_lines(caplog)
+        assert len(lines) == 1
+        line = lines[0]
+        assert vars(line).get("net_pnl_unmeasured") is True
+        assert vars(line).get("unmeasured_fee_assets") == "BNB"
+        assert vars(line).get("entry_fee_quote") == D("0")
+
+    async def test_a_restored_position_that_stays_open_keeps_its_fee_through_the_next_save(
+        self, tmp_path: Path
+    ) -> None:
+        """The fee must survive a second whole-state write, or a restart forgets it.
+
+        A live list restores the position; the executor's pending writer then rewrites the file.
+        MUTATION: drop `entry_fees` from `_to_position_record`.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        fee = store.FeeRecord(amount=D("1.50000000"), asset="USDT")
+        store.save(
+            store.PersistedState(positions=(_record().model_copy(update={"entry_fees": (fee,)}),))
+        )
+        client = _ResolvingRootClient(legs=_LIVE_LEGS, order_lists=[_our_list()])
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.portfolio.positions[SYMBOL].entry_fees == (
+                Fee(amount=D("1.50000000"), asset="USDT"),
+            )
+            writer = system.executor._persist_pending
+            assert writer is not None
+            writer(())
+
+        after = store.load()
+        assert after is not None
+        assert after.positions[0].entry_fees == (fee,)
 
 
 class TestTwoPartsOnDifferentDaysBookInFillTimeOrder:

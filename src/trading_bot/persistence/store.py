@@ -174,6 +174,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "DayRecord",
     "DustCloseRecord",
+    "FeeRecord",
     "LedgerRecord",
     "OrphanSaleRecord",
     "PendingBookingRecord",
@@ -260,14 +261,22 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: load a file carrying it, ignore it, and erase it at its next whole-file save -- dropping a
 #: sold part from the books. :func:`load` reads 1 to 8, refuses everything else, supplies ``()``
 #: for a version 1 to 7 record, and refuses a version 1 to 7 record already carrying the key.
-SCHEMA_VERSION = 8
+#:
+#: **BUMPED TO 9 AT M5o P168 (H3, R-OE), by the same rule.** A position record gains
+#: ``entry_fees``: every commission the entry paid, each amount beside its asset, or ``null``
+#: when the fees were never recorded. A version-8 build would load a file carrying it, ignore it,
+#: and erase it at its next whole-file save, so a restart would book the position GROSS of a fee
+#: the ledger had already netted. :func:`load` reads 1 to 9, refuses everything else, supplies
+#: ``null`` (never recorded, so the position books gross and its line says so) for a version 1 to
+#: 8 record, and refuses a version 1 to 8 record already carrying the key.
+SCHEMA_VERSION = 9
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -406,6 +415,18 @@ class OrphanSaleRecord(_Frozen):
     recorded_at: datetime
 
 
+class FeeRecord(_Frozen):
+    """One commission, its amount beside its asset, as it survives a restart. M5o P168, H3.
+
+    Flat, like :class:`SaleSettlementRecord`'s fee, because ``persistence/`` holds its own shapes
+    and the root maps between them. An amount with no asset is not a thing this module stores:
+    the money rule's denomination invariant holds on disk as it does in the domain.
+    """
+
+    amount: Money = Field(ge=0)
+    asset: str = Field(min_length=1)
+
+
 class PendingPartRecord(_Frozen):
     """One executed part whose realised figure waits for the entry cost. M5o P168, R-OH-2 (1).
 
@@ -534,6 +555,15 @@ class PositionRecord(_Frozen):
     #: "none pending"): a truncated record raises. Files of version 1 to 7 carry none, and
     #: :func:`_load_positions` supplies ``()``.
     pending_parts: tuple[PendingPartRecord, ...]
+    #: **ANNOTATED AT M5o P168 (H3, R-OE): EVERY COMMISSION THE ENTRY PAID, EACH BESIDE ITS
+    #: ASSET, or ``None`` when the fees were never recorded.** Not re-derivable cheaply and not
+    #: to be forgotten: the boot restores the position from the venue's order GET, which carries
+    #: no fills, so without this a restart would book the position gross of a fee already
+    #: netted. A **required key whose value may be null**: ``null`` is "never recorded", which is
+    #: a different fact from an empty list ("recorded, and there was none"), and a truncated
+    #: record raises rather than reading as either. Files of version 1 to 8 carry none, and
+    #: :func:`_load_positions` supplies ``None``.
+    entry_fees: tuple[FeeRecord, ...] | None
 
     @model_validator(mode="after")
     def _check_exits(self) -> PositionRecord:
@@ -916,6 +946,13 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
             }
             for part in record.pending_parts
         ],
+        "entry_fees": (
+            None
+            if record.entry_fees is None
+            else [
+                {"amount": _dump_money(fee.amount), "asset": fee.asset} for fee in record.entry_fees
+            ]
+        ),
     }
 
 
@@ -984,6 +1021,8 @@ _SCHEMA_6_POSITION_KEYS = ("exited_quantity", "exited_net_quote", "booked_exit_o
 _SCHEMA_7_POSITION_KEYS = ("exited_cost",)
 #: The key schema 8 added to a position record.
 _SCHEMA_8_POSITION_KEYS = ("pending_parts",)
+#: The key schema 9 added to a position record.
+_SCHEMA_9_POSITION_KEYS = ("entry_fees",)
 #: The top-level key schema 7 added to the file.
 _SCHEMA_7_FILE_KEYS = ("dust_closes",)
 #: The top-level keys schema 5 added to the file.
@@ -1135,6 +1174,21 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             eighth_entries.append({**entry, "pending_parts": ()})
         entries = eighth_entries
+    if version in (1, 2, 3, 4, 5, 6, 7, 8):
+        # M5o H3 (the rule once more): the key arrived at schema 9. An older file that carries it
+        # is a shape no build writes. The older record is read as "never recorded" (null), which
+        # books gross and says so; it is NOT read as an empty list, which would assert that the
+        # entry paid no commission.
+        ninth_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_9_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 9, so no build writes that shape"
+                )
+            ninth_entries.append({**entry, "entry_fees": None})
+        entries = ninth_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 

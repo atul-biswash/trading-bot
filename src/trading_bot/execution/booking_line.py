@@ -47,6 +47,12 @@ was computed from ``entry_fill_price x quantity``, which is what the absence
 says. **The FOUR booking lines, not three**: the boot's ``exit_booked``
 line (``engine/modes.py``) books through the same ledger method and carries it
 too.
+
+**AND THE ENTRY'S COMMISSION** (M5o P168, H3, R-OE): the same lines, and the part,
+pending-part and dust lines beside them, carry :func:`entry_fee_fields`, so a reader
+can tell a realised figure NET of a quote-asset entry fee from one booked GROSS
+(``entry_fee_unrecorded``) and from one whose trade is not net of a third-asset fee
+(``net_pnl_unmeasured``). The ledger is net of the fee only where it was recorded.
 """
 
 from __future__ import annotations
@@ -57,7 +63,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from datetime import datetime
     from decimal import Decimal
 
-    from trading_bot.core.models import ExitSettlement, HeldExit, PendingBooking
+    from trading_bot.core.models import ExitSettlement, HeldExit, PendingBooking, Position
+    from trading_bot.core.portfolio import Portfolio
     from trading_bot.execution.bookability import TotalSource
 
 __all__ = [
@@ -66,6 +73,7 @@ __all__ = [
     "EVENT_SETTLEMENT_HELD",
     "HOLD_MESSAGE",
     "disagreement_fields",
+    "entry_fee_fields",
     "entry_total_fields",
     "hold_fields",
     "pending_booking_fields",
@@ -114,6 +122,34 @@ def entry_total_fields(entry_quote_total: Decimal | None) -> dict[str, Decimal]:
     if entry_quote_total is None:
         return {}
     return {"entry_quote_total": entry_quote_total}
+
+
+def entry_fee_fields(position: Position, portfolio: Portfolio) -> dict[str, object]:
+    """What a booking line says about the ENTRY's commission, from the position. M5o P168, H3.
+
+    **THREE STATES, AND THE LINE MUST NOT BLUR THEM.** Fees never recorded (``entry_fees is
+    None``): ``entry_fee_unrecorded=True`` and nothing else, because the realised figure is GROSS
+    of an entry fee this position never measured. Fees recorded: ``entry_fees`` (each amount
+    beside its asset, one string so both log sinks render it alike; omitted when the tuple is
+    empty) and ``entry_fee_quote``, the part the ledger NETTED, which is the quote-asset fee
+    alone. A third-asset fee adds ``net_pnl_unmeasured=True`` and ``unmeasured_fee_assets`` (R-OC):
+    the realised figure is not net of it, and a reader must not take it for the trade's net P&L.
+    A base-asset fee shows in ``entry_fees`` and nowhere else, since H4 nets it into the quantity.
+
+    Absent fields are absent, never null (the log schema's rule). Call it where the position is
+    still in hand: ``close_position`` deletes it from the portfolio, but the object a caller
+    already holds still carries its fees.
+    """
+    if position.entry_fees is None:
+        return {"entry_fee_unrecorded": True}
+    fields: dict[str, object] = {"entry_fee_quote": portfolio.entry_fee_in_quote(position)}
+    if position.entry_fees:
+        fields["entry_fees"] = ",".join(f"{fee.asset}={fee.amount}" for fee in position.entry_fees)
+    unmeasured = portfolio.unmeasured_entry_fee_assets(position)
+    if unmeasured:
+        fields["net_pnl_unmeasured"] = True
+        fields["unmeasured_fee_assets"] = ",".join(unmeasured)
+    return fields
 
 
 def disagreement_fields(

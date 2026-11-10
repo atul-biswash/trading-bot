@@ -690,8 +690,10 @@ class TestThePendingClose:
 
         s.save(s.PersistedState(pending=(_close_record(),)), path)
 
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 8
-        assert s.SCHEMA_VERSION == 8
+        # **OVERTURNED BY M5o H3 (R-OE), quoted.** Old: `["schema"] == 8` and
+        # `s.SCHEMA_VERSION == 8`, the version M5o H5c made current. `entry_fees` is the ninth.
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 9
+        assert s.SCHEMA_VERSION == 9
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1094,6 +1096,7 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "booked_exit_order_ids": (),
         "exited_cost": D("0"),
         "pending_parts": (),
+        "entry_fees": None,
     }
     fields.update(overrides)
     return s.PositionRecord(**fields)  # type: ignore[arg-type]
@@ -1116,6 +1119,8 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
     for entry in payload["positions"]:
         # Schema 8 (M5o P168) added a position's `pending_parts`; no older build wrote it.
         entry.pop("pending_parts", None)
+        # Schema 9 (M5o P168, H3) added a position's `entry_fees`; no older build wrote it.
+        entry.pop("entry_fees", None)
         entry.pop("exited_cost", None)
         entry.pop("sale_settlement_attempts", None)
         # Schema 6 (M5o P166) added the three keys of a part-exited position; every older
@@ -1168,6 +1173,7 @@ class TestThePositionRecord:
                 "booked_exit_order_ids": [],
                 "exited_cost": "0",
                 "pending_parts": [],
+                "entry_fees": None,
             }
         ]
         loaded = s.load(path)
@@ -1204,16 +1210,17 @@ class TestThePositionRecord:
     def test_a_version_this_build_cannot_read_is_refused(self, tmp_path: Path) -> None:
         """A later build's file is refused rather than loaded and erased (``M5l-107``).
 
-        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 8,
-        which makes 9 readable. (This test said 8 until M5o H5c made 8 the current version,
+        MUTATION: accept any version. MUTATION: bump ``SCHEMA_VERSION`` to 9,
+        which makes 10 readable. (This test said 9 until M5o H3 made 9 the current version,
+        8 until M5o H5c made 8 the current version,
         7 until M5o H5b made 7 the current one, 6 until M5o H5 made 6 the current one, 5 until
         M5o H2b made 5 the current one, 4 until M5o H2 made 4 the current one, and 3 until M5o
         H1 made 3 the current one; the boundary moves with each bump.)
         """
         path = tmp_path / "state.json"
-        path.write_text('{"schema": 9, "pending": [], "ledger": null}', encoding="utf-8")
+        path.write_text('{"schema": 10, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 9"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 10"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1285,6 +1292,9 @@ class TestThePositionRecord:
             "exited_cost",
             # M5o H5c, R-OH-2 (1): the parts sold while the entry cost was unknown.
             "pending_parts",
+            # M5o H3, R-OE: every commission the entry paid, venue-reported by the entry's fills
+            # and not re-fetched at boot (the boot's order GET carries no fills).
+            "entry_fees",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1369,17 +1379,18 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_eight(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_nine(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-9 refusal above this is the whole boundary:
+        Together with the version-10 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 9 to ``_READABLE_SCHEMAS``. (Renamed at M5o H5c: it said "one through
+        add 10 to ``_READABLE_SCHEMAS``. (Renamed at M5o H3: it said "one through
+        eight" until schema 9 made its name false; at M5o H5c: "one through
         seven" until schema 8 made its name false, "one through six" before that,
         "one through five" before that, "one through four" before that, and "one, two
         and three" before that.)
         """
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8)
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8, 9)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1587,6 +1598,7 @@ class TestSchemaSix:
         payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
         payload.pop("dust_closes")  # a schema-7 key
         for entry in payload["positions"]:
+            del entry["entry_fees"]  # a schema-9 key (M5o P168, H3)
             del entry["pending_parts"]  # a schema-8 key (M5o P168)
             del entry["exited_cost"]  # a schema-7 key (M5o P167)
             for key in ("exited_quantity", "exited_net_quote", "booked_exit_order_ids"):
@@ -1615,6 +1627,7 @@ class TestSchemaSix:
         payload.pop("dust_closes")
         del payload["positions"][0]["exited_cost"]
         del payload["positions"][0]["pending_parts"]
+        del payload["positions"][0]["entry_fees"]  # a schema-9 key (M5o P168, H3)
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         with pytest.raises(s.StoreCorruptError, match="arrived at schema 6"):
@@ -1745,6 +1758,7 @@ class TestSchemaSeven:
         for entry in payload["positions"]:
             entry.pop("exited_cost")
             entry.pop("pending_parts")  # a schema-8 key (M5o P168)
+            entry.pop("entry_fees")  # a schema-9 key (M5o P168, H3)
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
@@ -1848,6 +1862,7 @@ class TestSchemaEight:
         payload["schema"] = 7
         for entry in payload["positions"]:
             entry.pop("pending_parts")
+            entry.pop("entry_fees")  # a schema-9 key (M5o P168, H3)
         return path, payload
 
     def test_a_version_seven_file_loads_with_nothing_pending(self, tmp_path: Path) -> None:
@@ -1914,6 +1929,106 @@ class TestSchemaEight:
         """
         with pytest.raises(ValidationError):
             self._pending(**overrides)
+
+
+class TestSchemaNine:
+    """M5o P168 (H3, R-OE): the entry's commissions, each beside its asset, survive a restart.
+
+    `null` is "never recorded" (the position books gross and says so) and an empty list is
+    "recorded, and there was none"; the two are different facts and the record keeps them apart.
+    """
+
+    @staticmethod
+    def _fees() -> tuple[s.FeeRecord, ...]:
+        return (
+            s.FeeRecord(amount=D("2.40000000"), asset="USDT"),
+            s.FeeRecord(amount=D("0.00003000"), asset="BTC"),
+        )
+
+    def test_a_fee_round_trips_exactly_with_its_asset(self, tmp_path: Path) -> None:
+        """MUTATION: drop `entry_fees` from `_dump_position` (a restart books gross of a netted
+        fee); write the amount without its asset; round the amount through a float."""
+        path = tmp_path / "state.json"
+        s.save(
+            s.PersistedState(positions=(_position_record(entry_fees=self._fees()),)),
+            path,
+        )
+
+        entry = json.loads(path.read_text(encoding="utf-8"))["positions"][0]
+        loaded = s.load(path)
+
+        assert entry["entry_fees"] == [
+            {"amount": "2.40000000", "asset": "USDT"},
+            {"amount": "0.00003000", "asset": "BTC"},
+        ]
+        assert loaded is not None
+        assert loaded.positions[0].entry_fees == self._fees()
+
+    def test_never_recorded_and_recorded_none_are_different_on_disk(self, tmp_path: Path) -> None:
+        """`null` and `[]` survive a round trip as themselves. MUTATION: dump `None` as `[]`, or
+        load `[]` as `None`."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(entry_fees=None),)), path)
+        unrecorded = s.load(path)
+        s.save(s.PersistedState(positions=(_position_record(entry_fees=()),)), path)
+        none_paid = s.load(path)
+
+        assert unrecorded is not None
+        assert unrecorded.positions[0].entry_fees is None
+        assert none_paid is not None
+        assert none_paid.positions[0].entry_fees == ()
+
+    def _version_eight(self, tmp_path: Path) -> tuple[Path, dict[str, Any]]:
+        """A schema-8 file as the build before H3 wrote it: no `entry_fees`."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["schema"] = 8
+        for entry in payload["positions"]:
+            entry.pop("entry_fees")
+        return path, payload
+
+    def test_a_version_eight_file_loads_with_the_fees_never_recorded(self, tmp_path: Path) -> None:
+        """THE OLD VERSION LOADS (R-OD), as `None`, not as an empty list.
+
+        MUTATION: supply `()` (the position would claim the entry paid no commission); stop
+        supplying the key (refused as lacking a required key).
+        """
+        path, payload = self._version_eight(tmp_path)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        loaded = s.load(path)
+
+        assert loaded is not None
+        assert loaded.schema_version == s.SCHEMA_VERSION
+        assert loaded.positions[0].entry_fees is None
+
+    def test_a_version_eight_record_carrying_entry_fees_is_corrupt(self, tmp_path: Path) -> None:
+        """No build writes a schema-8 record with a schema-9 key. MUTATION: drop the carried-keys branch."""
+        path, payload = self._version_eight(tmp_path)
+        payload["positions"][0]["entry_fees"] = []
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError, match="arrived at schema 9"):
+            s.load(path)
+
+    def test_a_version_nine_record_that_lost_the_key_is_refused(self, tmp_path: Path) -> None:
+        """A truncated record raises rather than reading as "never recorded". MUTATION: default the key."""
+        path = tmp_path / "state.json"
+        s.save(s.PersistedState(positions=(_position_record(),)), path)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        del payload["positions"][0]["entry_fees"]
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(s.StoreCorruptError):
+            s.load(path)
+
+    def test_a_fee_with_no_asset_or_a_negative_amount_is_refused(self) -> None:
+        """An amount with no asset is not a thing this module stores. MUTATION: drop either bound."""
+        with pytest.raises(ValidationError):
+            s.FeeRecord(amount=D("1"), asset="")
+        with pytest.raises(ValidationError):
+            s.FeeRecord(amount=D("-0.1"), asset="USDT")
 
 
 class TestAToolsSaveCarriesTheWatermark:

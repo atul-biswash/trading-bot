@@ -75,6 +75,7 @@ from trading_bot.execution.booking_line import (
     EVENT_SETTLEMENT_HELD,
     HOLD_MESSAGE,
     disagreement_fields,
+    entry_fee_fields,
     entry_total_fields,
     hold_fields,
     pending_booking_fields,
@@ -993,6 +994,7 @@ class ReconciliationDriver:
                     "net_proceeds": booked.net,
                     "allocated_cost": booked.cost,
                     "realised": booked.realised,
+                    **entry_fee_fields(position, self._portfolio),
                 },
             )
 
@@ -1016,6 +1018,7 @@ class ReconciliationDriver:
             # the leg still owed is read on a bar of this symbol, and says so when it cannot.
             return
         entry_quote_total = position.entry_quote_total
+        entry_fee_line = entry_fee_fields(position, self._portfolio)
         try:
             quote_total, total_source = booking.figures()
             realised = self._portfolio.complete_pending_booking(position.symbol, now=now)
@@ -1040,6 +1043,7 @@ class ReconciliationDriver:
                 "symbol": position.symbol,
                 **quote_total_fields(quote_total, total_source),
                 **entry_total_fields(entry_quote_total),
+                **entry_fee_line,
                 "realised": realised,
                 **pending_booking_fields(booking),
                 "booked_after_pending": True,
@@ -1428,6 +1432,7 @@ class ReconciliationDriver:
                     source=source,
                     realised=realised,
                     entry_quote_total=position.entry_quote_total,
+                    entry_fee_line=entry_fee_fields(position, self._portfolio),
                 )
         finally:
             self._persist_booked(booked)
@@ -1625,8 +1630,13 @@ class ReconciliationDriver:
         source: TotalSource,
         realised: Decimal,
         entry_quote_total: Decimal | None,
+        entry_fee_line: Mapping[str, object],
     ) -> None:
         """One line per booked exit, carrying the settlement it was booked net of.
+
+        ``entry_fee_line`` is :func:`~trading_bot.execution.booking_line.entry_fee_fields` of the
+        position, taken by the caller BEFORE the booking (M5o P168, H3): this method is static and
+        holds no portfolio, and the line must say whether the entry's commission was netted.
 
         **``entry_quote_total`` is the position's** (P-3h, P92-8): the entry
         term the realised figure was computed from, omitted when the position
@@ -1657,6 +1667,7 @@ class ReconciliationDriver:
                 "symbol": symbol,
                 **quote_total_fields(total, source),
                 **entry_total_fields(entry_quote_total),
+                **entry_fee_line,
                 "realised": realised,
                 **settlement_fields(settlement, order_created_at=fill.order_created_at),
             },
@@ -1716,6 +1727,7 @@ class ReconciliationDriver:
                 "allocated_cost": booking.cost,
                 "realised": booking.realised,
                 "pending_part": booking.pending,
+                **entry_fee_fields(position, self._portfolio),
                 "exited_net_quote": position.exited_net_quote,
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=fill.order_created_at),

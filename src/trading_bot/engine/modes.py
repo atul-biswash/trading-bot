@@ -198,6 +198,7 @@ from trading_bot.execution.booking_line import (
     EVENT_SETTLEMENT_HELD,
     HOLD_MESSAGE,
     disagreement_fields,
+    entry_fee_fields,
     entry_total_fields,
     hold_fields,
     quote_total_fields,
@@ -766,6 +767,13 @@ def _to_position_record(position: Position) -> store.PositionRecord:
                 order_id=part.order_id, quantity=part.quantity, net_quote=part.net_quote
             )
             for part in position.pending_parts
+        ),
+        entry_fees=(
+            None
+            if position.entry_fees is None
+            else tuple(
+                store.FeeRecord(amount=fee.amount, asset=fee.asset) for fee in position.entry_fees
+            )
         ),
     )
 
@@ -2041,6 +2049,7 @@ def _restored_position(
             source.exited_cost if isinstance(source, store.PositionRecord) else Decimal(0)
         ),
         pending_parts=_pending_parts_of(source),
+        entry_fees=_entry_fees_of(source),
         entry_price=source.entry_limit,
         entry_fill_price=decision.entry_fill_price,
         # P-3h, from the SAME GET as the price (the owner's R2, "re-fetched at
@@ -2095,6 +2104,7 @@ def _owed_position(record: store.PositionRecord) -> Position:
         booked_exit_order_ids=record.booked_exit_order_ids,
         exited_cost=record.exited_cost,
         pending_parts=_pending_parts_of(record),
+        entry_fees=_entry_fees_of(record),
         entry_price=record.entry_limit,
         entry_bar_time=record.entry_bar_time,
         protection=ProtectionState.UNKNOWN,
@@ -2118,6 +2128,18 @@ def _pending_parts_of(source: store.PositionRecord | PendingPlacement) -> tuple[
         PendingPart(order_id=part.order_id, quantity=part.quantity, net_quote=part.net_quote)
         for part in source.pending_parts
     )
+
+
+def _entry_fees_of(source: store.PositionRecord | PendingPlacement) -> tuple[Fee, ...] | None:
+    """The entry fees a record carries (M5o P168, H3, R-OE); a placement recorded none.
+
+    ``None`` is "never recorded" and is kept as ``None``: it books gross and says so, which is a
+    different fact from an empty tuple ("recorded, and there was none"). A restored position's
+    fees come from the RECORD, never from the boot's order GET, which carries no fills.
+    """
+    if not isinstance(source, store.PositionRecord) or source.entry_fees is None:
+        return None
+    return tuple(Fee(amount=fee.amount, asset=fee.asset) for fee in source.entry_fees)
 
 
 def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.PositionRecord:
@@ -2150,6 +2172,8 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         booked_exit_order_ids=(),
         exited_cost=Decimal(0),
         pending_parts=(),
+        # A placement recorded no fees: it was never a position.
+        entry_fees=None,
     )
 
 
@@ -2886,6 +2910,7 @@ async def _resolve_restored(
                     "net_proceeds": done.net,
                     "allocated_cost": done.cost,
                     "realised": done.realised,
+                    **entry_fee_fields(restored_position, portfolio),
                 },
             )
     # M5o P168 (R-OH-2 (2)): the dust closes, AFTER the parts so the entry cost's remainder is
@@ -2917,6 +2942,7 @@ async def _resolve_restored(
                 "base_total": dust_decision.dust,
                 "realised": dust_realised,
                 "reason": dust_decision.reason,
+                **entry_fee_fields(dust_position, portfolio),
             },
         )
     held_records: list[store.PositionRecord] = [*symbol_held_records]
@@ -3022,6 +3048,7 @@ def _book_boot_exit(booking: _Booking, portfolio: Portfolio) -> None:
             **exit_field,
             **quote_total_fields(booking.total, booking.total_source),
             **entry_total_fields(basis.entry_quote_total),
+            **entry_fee_fields(basis, portfolio),
             **settlement_fields(settlement, order_created_at=booking.leg.created_at),
             "realised": realised,
             "booked_day": settlement.filled_at.astimezone(timezone.utc).date().isoformat(),
@@ -3066,6 +3093,7 @@ def _book_boot_part(
             "allocated_cost": booking.cost,
             "realised": booking.realised,
             "pending_part": booking.pending,
+            **entry_fee_fields(position, portfolio),
             "booked_day": part.settlement.filled_at.astimezone(timezone.utc).date().isoformat(),
             **quote_total_fields(part.total, part.total_source),
             **settlement_fields(part.settlement, order_created_at=part.leg.created_at),

@@ -2704,6 +2704,26 @@ async def test_a_pending_entry_is_settled_on_the_next_pass_and_the_debit_trued_u
     assert vars(line).get("failed_attempts") == 3
 
 
+async def test_a_late_settlement_records_a_quote_fee_and_trues_the_debit_up_against_it() -> None:
+    """M5o P168 (H3, R-OE): the late settlement's fee reaches the position and the balance.
+
+    The same fixture with a `0.01` USDT commission: 9953.00 + 47.00 - (46.99 + 0.01) = 9953.00,
+    where the fee-less run credits 9953.01. MUTATION: true up against the total alone; drop
+    `position.entry_fees = settlement.fees`.
+    """
+    position = _pending_entry()
+    portfolio = _ledgered(position)
+    fee = Fee(amount=Decimal("0.01000000"), asset="USDT")
+    trade = _entry_trade().model_copy(update={"fee": fee})
+    client = _entry_client(trades=[trade])
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    assert position.entry_settlement is EntrySettlementState.SETTLED
+    assert position.entry_fees == (fee,)
+    assert portfolio.free_quote == Decimal("9953.00")
+
+
 async def test_a_failed_retry_counts_the_attempt_and_stays_pending(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

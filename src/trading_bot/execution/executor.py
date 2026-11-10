@@ -49,6 +49,7 @@ from trading_bot.core.exceptions import (
 from trading_bot.core.models import (
     DustClose,
     ExitSettlement,
+    Fee,
     HeldExit,
     Money,
     Order,
@@ -80,6 +81,7 @@ from trading_bot.execution.booking_line import (
     EVENT_SETTLEMENT_HELD,
     HOLD_MESSAGE,
     disagreement_fields,
+    entry_fee_fields,
     entry_total_fields,
     hold_fields,
     pending_booking_fields,
@@ -844,6 +846,10 @@ class _EntryFill:
     #: Settlement attempts that began and did NOT read the fills. Zero unless the
     #: fill is unanswered; recorded on the position so an operator can see it.
     failed_attempts: int = 0
+    #: **EVERY COMMISSION THE ENTRY'S FILLS CHARGED, each beside its asset (H3, R-OE)**, from the
+    #: SAME settlement as ``price``. ``None`` whenever the fills were not read: not a zero, and
+    #: ``Position.entry_fees`` keeps the difference.
+    fees: tuple[Fee, ...] | None = None
 
     @property
     def expired(self) -> bool:
@@ -1195,6 +1201,7 @@ class OrderExecutor:
                     entry_limit=record.entry_limit,
                     entry_fill_price=fill.price,
                     entry_quote_total=fill.quote_total,
+                    entry_fees=fill.fees,
                     entry_settlement=fill.settlement_state,
                     settlement_attempts=fill.failed_attempts,
                     stop_loss=record.stop_loss,
@@ -1584,6 +1591,7 @@ class OrderExecutor:
             entry_limit=intent.entry_limit,
             entry_fill_price=fill.price,
             entry_quote_total=fill.quote_total,
+            entry_fees=fill.fees,
             entry_settlement=fill.settlement_state,
             settlement_attempts=fill.failed_attempts,
             stop_loss=intent.levels.stop_loss,
@@ -1724,7 +1732,10 @@ class OrderExecutor:
                 extra["unmeasured_fee_assets"] = ",".join(settlement.unmeasured_fee_assets)
             _log.info("Entry settled", extra=extra)
             return _EntryFill(
-                price=settlement.price, answered=True, quote_total=settlement.quote_quantity
+                price=settlement.price,
+                answered=True,
+                quote_total=settlement.quote_quantity,
+                fees=settlement.fees,
             )
         if outcome.status is SettlementStatus.EXPIRED:
             order = outcome.order
@@ -1772,6 +1783,7 @@ class OrderExecutor:
         entry_limit: Money,
         entry_fill_price: Money | None,
         entry_quote_total: Money | None,
+        entry_fees: tuple[Fee, ...] | None,
         entry_settlement: EntrySettlementState,
         settlement_attempts: int,
         stop_loss: Money | None,
@@ -1836,6 +1848,7 @@ class OrderExecutor:
             entry_price=entry_limit,
             entry_fill_price=entry_fill_price,
             entry_quote_total=entry_quote_total,
+            entry_fees=entry_fees,
             entry_settlement=entry_settlement,
             entry_settlement_attempts=settlement_attempts,
             entry_bar_time=entry_bar_time,
@@ -1887,7 +1900,12 @@ class OrderExecutor:
         # quotient (`M5l-215`). The price path stays as the fallback, and the
         # requested limit under it, exactly as above.
         if entry_quote_total is not None:
-            self._portfolio.open_position(position, cost=entry_quote_total)
+            # H3 (R-OE): what left the balance is the fill's total PLUS the commission the entry
+            # paid in the QUOTE asset. A base- or third-asset fee left the quote balance
+            # untouched, and `entry_fee_in_quote` counts neither. Unrecorded fees add nothing.
+            self._portfolio.open_position(
+                position, cost=entry_quote_total + self._portfolio.entry_fee_in_quote(position)
+            )
             return
         cost_basis = entry_fill_price
         if cost_basis is None:
@@ -2250,6 +2268,7 @@ class OrderExecutor:
                             "net_proceeds": booked.net,
                             "allocated_cost": booked.cost,
                             "realised": booked.realised,
+                            **entry_fee_fields(position, self._portfolio),
                         },
                     )
                 _log.info(
@@ -3059,6 +3078,7 @@ class OrderExecutor:
                 "symbol": symbol,
                 **quote_total_fields(total, source),
                 **entry_total_fields(position.entry_quote_total),
+                **entry_fee_fields(position, self._portfolio),
                 "realised": realised,
                 # `order_id` and `quantity` are the settlement's, EQUAL BY
                 # CONSTRUCTION to `order.order_id` and `order.filled_quantity`,
@@ -3277,6 +3297,7 @@ class OrderExecutor:
                 "realised": booking.realised,
                 "pending_part": booking.pending,
                 "exited_net_quote": position.exited_net_quote,
+                **entry_fee_fields(position, self._portfolio),
                 **quote_total_fields(total, source),
                 **settlement_fields(settlement, order_created_at=order.created_at),
                 "candle_time": candle.close_time.isoformat(),
@@ -3505,6 +3526,7 @@ class OrderExecutor:
                 "exited_quantity": position.exited_quantity,
                 "exited_net_quote": position.exited_net_quote,
                 **entry_total_fields(position.entry_quote_total),
+                **entry_fee_fields(position, self._portfolio),
                 "candle_time": candle.close_time.isoformat(),
             },
         )
@@ -4427,6 +4449,9 @@ class OrderExecutor:
         # booking line carries the entry term it was computed from (P-3h).
         held_position = self._portfolio.positions.get(symbol)
         entry_quote_total = None if held_position is None else held_position.entry_quote_total
+        entry_fee_line: dict[str, object] = (
+            {} if held_position is None else entry_fee_fields(held_position, self._portfolio)
+        )
         try:
             realised = self._portfolio.close_position(
                 symbol, exit_quote_total=total, now=utc_now(), fee=settlement.fee
@@ -4454,6 +4479,7 @@ class OrderExecutor:
                 "symbol": symbol,
                 **quote_total_fields(total, source),
                 **entry_total_fields(entry_quote_total),
+                **entry_fee_line,
                 "realised": realised,
                 **settlement_fields(settlement, order_created_at=order_created_at),
                 "candle_time": candle.close_time.isoformat(),

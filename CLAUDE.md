@@ -1591,6 +1591,32 @@ data.
   SIDE, uniformly, and it is written here so it is not rediscovered as a
   defect.
 
+  > **ANNOTATED AT M5o P168 (H3), under R-OD (*"Locked text falsified by an item
+  > is annotated in place when that item lands"*): *"no site nets an entry
+  > commission"*, *"GROSS OF ENTRY FEES"* AND *"`realised_pnl` is overstated by
+  > exactly the entry commissions"* ARE NO LONGER TRUE OF A RECORDED QUOTE-ASSET
+  > ENTRY FEE.** The project owner's H3 design, verbatim: *"The entry fee
+  > (amount and asset, from H1's settlement) is persisted on the position. Under
+  > R-OE: a quote-asset fee is added to the entry cost and allocated per part, so
+  > realised P&L and the daily-loss input include it; a base-asset fee is
+  > recorded only, and H4 nets it into quantities; a third-asset fee is
+  > recorded, and the trade's net P&L is marked UNMEASURED (R-OC)."* From H3
+  > `Position.entry_fees` is set from the entry's settlement, persisted at
+  > schema 9, and `Portfolio._entry_cost` adds the quote-asset part, so the whole
+  > close, the deferred booking, each part's share, the dust close and the
+  > restored exit all net it. **What survives, and it is most of the bullet's
+  > reasoning:** the ledger is still partial-net by fee KIND and not by booking
+  > site. A BASE-asset entry fee is recorded and subtracted nowhere until H4; a
+  > THIRD-asset fee is recorded and marks the trade UNMEASURED; a position whose
+  > fees were never recorded (`entry_fees is None`, every position opened before
+  > H3 and every restored from a schema-8 record) books GROSS and its booking
+  > line says `entry_fee_unrecorded`. So a reader comparing `realised_pnl` with
+  > an exchange statement still finds a gap, now bounded by those three cases.
+  > Every commission any capture holds is still zero (`docs/RUN_LEDGER.md`
+  > section 84), so no non-zero fee has been netted outside a test, and the live
+  > block below is unchanged: it waits on H4's quantity netting and the fee
+  > capture, not on this.
+
 - **ONE `Trade` PER FILL; AGGREGATION BELONGS TO THE LEDGER, BY SUMMING, NEVER
   BY DIVIDING.** Decided at M5k by measurement, in the words of the commit that
   widened the port, `feat(core): a fee that cannot lose its denomination`:
