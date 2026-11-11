@@ -10698,3 +10698,48 @@ One Testnet BTCUSDT OTOCO: working `BUY LIMIT FOK` at `floor_tick(0.8 x best bid
 - `M5o-289`: of the eleven SELL sites five change in code (1, 7's dust persistence, 8, 10, 11) and six change only in meaning, because the position's quantity becomes the sellable one. REASONED.
 - `M5o-290`: the added weight is about 60 per hour plus 20 per exit, with at most 9 s of bounded latency an hour charged to the candle pipeline and outside the coherence validator. REASONED, with the weights DOCUMENTED.
 - `M5o-291`: the probe is expected to be accepted and to expire with all three legs `EXPIRED`, with the SELL price band as the live risk to it (near even odds), which would leave the quantity acceptance unmeasured. REASONED.
+
+## 123. M5o P170 H4: the probe, refused at the signature and not retried (P170 C4)
+
+The one Testnet OTOCO probe the owner authorised, run once at `2026-11-11T09:49:33Z`. **It did not reach the question.** The venue rejected the request with `-1021` before evaluating the list, and the prompt says no retry if it is refused, so nothing was retried and `pendingQuantity` below `workingQuantity` is STILL UNMEASURED. The probe script is in the session scratchpad (SHA-256 `ef1c311efc53ef5b569bb54785d91456786b2684dfce885420f21c67cf471823`, not part of the repository) and its output has SHA-256 `5b2493f9122ad9d5e5473ccb8fd59c53cadda34fe20e6c202e47518a59806b5e`.
+
+### 1. What was done, in order
+
+1. A dry run with a made-up bid and NO network, to check the request builds: working price 20.0 percent below the made-up bid, `pendingQuantity 0.00099` against `workingQuantity 0.00100`.
+2. **GET `/api/v3/ticker/bookTicker?symbol=BTCUSDT`, keyless, `2026-11-11T09:49:33.807299Z`:** `bidPrice 73662.01000000`, `bidQty 23.61924000`, `askPrice 73662.02000000`, `askQty 0.56722000`.
+3. **POST `/api/v3/orderList/otoco`, the one write, `2026-11-11T09:49:34.403963Z`: ERROR, no retry.** `BinanceAPIException`, HTTP status 400, code `-1021`, message *"Timestamp for this request was 1000ms ahead of the server's time."*
+4. **The keyed read-back was NOT made.** The write was refused, so no order list exists to read, and a read of one that was never created would be a call the prompt does not authorise.
+
+### 2. The request, without keys
+
+Priced from that bid by the script: working price `58929.60` (floor on the tick of `0.8 x 73662.01`, which is 20.00001086 percent below the bid), stop `58929.59`, take-profit `59518.90`, `workingQuantity 0.00100`, `pendingQuantity 0.00099`.
+
+```
+symbol                    BTCUSDT
+listClientOrderId         tb1-BTCUSDT-1794390574000-0-L
+workingType               LIMIT          workingSide  BUY       workingTimeInForce  FOK
+workingPrice              58929.60       workingQuantity  0.00100
+workingClientOrderId      tb1-BTCUSDT-1794390574000-0-W
+pendingSide               SELL           pendingQuantity  0.00099
+pendingAboveType          TAKE_PROFIT    pendingAboveStopPrice  59518.90
+pendingAboveClientOrderId tb1-BTCUSDT-1794390574000-0-TP
+pendingBelowType          STOP_LOSS      pendingBelowStopPrice  58929.59
+pendingBelowClientOrderId tb1-BTCUSDT-1794390574000-0-SL
+```
+
+### 3. What the refusal means, and whose error it was
+
+- **It is a timestamp rejection, not a verdict on the list.** `-1021` is raised while the signed request is validated, before any order-list rule (the percent band, the quantity filters, the pending-quantity rule) is applied. So section 122's two risks, the SELL price band and the venue refusing `pendingQuantity` below `workingQuantity`, were NOT tested. MEASURED for the error, REASONED for the order of validation.
+- **The cause is mine.** The script constructs `AsyncClient` directly, with no timestamp offset, to avoid the `ping` and `get_server_time` that `AsyncClient.create` adds (`binance/async_client.py:106-111`). P169's three GETs passed the same way because the local clock then lay within the venue's window; this time it lay a second or more AHEAD. I chose the constructor to keep the call count at the prompt's three and gave no thought to clock skew on the write.
+- **`recvWindow` would not have saved it.** Binance accepts a request whose timestamp is no more than `recvWindow` BEHIND the server and less than one second AHEAD of it (DOCUMENTED, stated from memory of the public rule and not re-read in this session). A clock that is ahead by 1000 ms or more fails whatever the window. So the fix is an offset from the server's time, which is one more keyless GET (`/api/v3/time`) that this item's authorisation does not cover, or a corrected local clock.
+- **No side effect is known**, but it is not verified: the venue rejected the request at validation, and no read of the account was made afterwards to prove it.
+
+### 4. Consequence for the item
+
+R-OI (2), the protective quantity placed below the working quantity, and everything built on it (the request type's second quantity, the classifier and boot comparing a leg with it, the settlement correction's re-place) rest on an acceptance this probe did not measure. The pieces that do not rest on it are the three pins, R-OH-3, the rate reader and its refresh, the base reconciliation, the third-asset block and the affordability allowance. A retry needs the owner's word, because the prompt forbids one and a retry needs either `GET /api/v3/time` or a corrected clock. The decision is the owner's and is put in the report.
+
+### 5. Findings recorded by this section
+
+- `M5o-292`: the authorised OTOCO probe was refused at `2026-11-11T09:49:34Z` with `-1021`, *"Timestamp for this request was 1000ms ahead of the server's time"*, before the list was evaluated, and was not retried; `pendingQuantity` below `workingQuantity` is still UNMEASURED. MEASURED for the refusal, REASONED for what it did not test.
+- `M5o-293`: the probe built its client with the constructor and no offset, to avoid two extra calls; P169's GETs passed the same way by luck of the clock, and a signed write fails when the local clock is a second or more ahead whatever `recvWindow` says, so a retry needs `GET /api/v3/time` or a corrected clock, neither of which the prompt authorises. MEASURED for the failure, DOCUMENTED (from memory) for the rule.
+- `M5o-294`: the best bid read keyless was `73662.01` and the entry was priced 20.00001 percent below it at `58929.60`, inside the BUY band; whether the SELL legs at `58929.59` and `59518.90` lie inside the SELL band (`0.8x` to `2x` of the 5-minute average) is UNMEASURED, since the list was never evaluated. UNMEASURED.
