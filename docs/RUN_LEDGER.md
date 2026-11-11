@@ -10791,3 +10791,33 @@ Working price 8.0000 percent below the bid, stop 12.0000 percent below it, take-
 - `M5o-297`: the live BTCUSDT filters equal the recorded ones: tick `0.01`, step `0.00001`, `minNotional 5`, `PERCENT_PRICE_BY_SIDE` BUY `0.5` to `1.2` and SELL `0.8` to `2` over 5 minutes; `MIN_NOTIONAL` and `PERCENT_PRICE` are absent. MEASURED.
 - `M5o-298`: the documentation read could not reach the OTOCO section, so the request orders its legs as stop < working < bid <= ask < take-profit to hold under either reading of the venue's ordering rule, with the mid of the book standing in for the 5-minute average in five band checks. REASONED, with the proxy stated.
 - `M5o-299`: the timing rule is DOCUMENTED, not remembered: a signed request is accepted when `timestamp < serverTime + 1 second` and `serverTime - timestamp <= recvWindow`; this replaces `M5o-293`'s "from memory". DOCUMENTED.
+
+## 125. M5o P170 H4: the probe retry's result -- the venue ACCEPTED pendingQuantity below workingQuantity, and nothing filled (P170 C6)
+
+Section 124 recorded the request before it was sent. This section records what the one authorised send returned. The sender is the session scratchpad's `p170_probe2_send.py` (SHA-256 `2a2b4d9c60d5daf5f67e620b8c7b040198e5c93680448819d8fbc95e1df98020`), which reads the request file (SHA-256 `ecbe9546f8abdb1429c7934e0965670a7dc912710e5b5294664aeeb220ba97a5`, unchanged from section 124), builds `AsyncClient(key, secret, testnet=True)` directly, sets `timestamp_offset = -2413`, and sends `v3_post_order_list_otoco` once with no retry. Its output is `p170_probe2_send.out`, SHA-256 `96491e70ca335c4582e3ec2efe5fa568561dadf0001d426635112d461b985d9b`. Exit 0.
+
+### 1. What was sent and what came back
+
+- **`2026-11-11T11:42:19.225Z`, `POST /api/v3/orderList/otoco` (one call, the only write): ACCEPTED.** The request is the one section 124 holds, byte for byte (the sender prints it): working `BUY LIMIT FOK` `0.00100` at `68141.93000000`, pending `SELL` of **`0.00099000`**, stop `65179.24000000`, take-profit `81474.07000000`.
+- **The response:** `orderListId 434547`, `contingencyType "OTO"` (not `"OTOCO"`, as the tree already records), `listOrderStatus "ALL_DONE"`, `listStatusType "ALL_DONE"`, and `listClientOrderId null` in the placement response. Three order reports, all `status EXPIRED`, all `executedQty 0.00000000`:
+  - the working leg `...-0-W`, order `12636708`, `origQty 0.00100000`, `expiryReason "UNFILLED_FOK_ORDER_EXPIRED"`;
+  - the stop `...-0-SL`, order `12636709`, `STOP_LOSS`, **`origQty 0.00099000`**, `stopPrice 65179.24000000`, `expiryReason "OTO_PHASE_ONE_EXPIRED"`, `workingTime -1`;
+  - the take-profit `...-0-TP`, order `12636710`, `TAKE_PROFIT`, **`origQty 0.00099000`**, `stopPrice 81474.07000000`, `expiryReason "OTO_PHASE_ONE_EXPIRED"`, `workingTime -1`.
+- **`2026-11-11T11:42:19.495Z`, `GET /api/v3/orderList origClientOrderId=tb1-BTCUSDT-1794397167000-0-L` (keyed, the one read-back): OK.** `orderListId 434547`, `listOrderStatus "ALL_DONE"`, `listStatusType "ALL_DONE"`, three orders, `transactionTime 1794397336931`. The list is final; **nothing rests and nothing filled**, so there is nothing to clean up.
+
+### 2. What it establishes, and the limit of it
+
+- **The venue does not refuse a list whose pending quantity is below its working quantity at submission.** The halt condition (*"the venue refuses pendingQuantity below workingQuantity"*) did not occur. MEASURED.
+- **The accepted pendings carry the smaller quantity**: the response reports `origQty 0.00099000` on both, against `0.00100000` on the working leg. So the field is honoured as sent, not clamped to the working quantity. MEASURED.
+- **What it does NOT establish, and the exclusion is the point.** The working leg is `FOK` priced 8 percent below the bid, so it expired and the pendings were never activated: `OTO_PHASE_ONE_EXPIRED`. Whether the venue activates the pendings at `0.00099` when the working leg FILLS for `0.00100` (and whether a later fill of one pending leaves a remainder) is **UNMEASURED**, and a fill is the thing P170 forbids. H4's design rests on acceptance at submission, which is now measured, and on the activation behaviour, which is the OCO and OTO documentation's `pendingQuantity` meaning and is not read here. The earlier statement in section 122 that this relation "is unmeasured" is true of activation and no longer true of acceptance.
+- **The mapper's output was accepted**: 15 of the 16 parameters came from `otoco_request_to_params` and the sixteenth, `pendingQuantity`, was overridden after it. `OtocoOrderListRequest` carries one quantity at present; H4's request type gains the second (the code step).
+- **The clock offset worked**: with `timestamp_offset = -2413` the signed POST and the signed GET were both accepted, where section 123's send without it took `-1021`. That confirms the offset explanation for the refusal by outcome and not only by the documented rule. MEASURED.
+- **Items of the wire that this response adds for the classifier's reading:** `listClientOrderId` is `null` in the PLACEMENT response and present in the read-back; `expiryReason` is a per-leg field in both the working and pending reports; `workingTime` is `-1` for a pending leg that never activated.
+
+### 3. Findings recorded by this section
+
+- `M5o-300`: the venue accepted an OTOCO whose `pendingQuantity` (`0.00099000`) is below its `workingQuantity` (`0.00100`) at submission: list `434547`, one signed POST at `11:42:19Z`, `ALL_DONE`, no refusal; the halt condition did not occur. MEASURED.
+- `M5o-301`: the accepted pending legs report `origQty 0.00099000`, so `pendingQuantity` is honoured as sent. MEASURED.
+- `M5o-302`: the working leg expired unfilled (`UNFILLED_FOK_ORDER_EXPIRED`) and both pendings with it (`OTO_PHASE_ONE_EXPIRED`), so activation of a smaller pending quantity after a working FILL is not measured and cannot be at Testnet without a fill; the design rests on acceptance and on the documentation for activation. UNMEASURED.
+- `M5o-303`: with `timestamp_offset = -2413` both the signed POST and the signed GET were accepted, confirming by outcome that the clock being ahead caused `M5o-293`'s `-1021`. MEASURED.
+- `M5o-304`: `listClientOrderId` is `null` in the placement response and present in the order-list read-back, and a never-activated pending leg reports `workingTime -1`. MEASURED.
