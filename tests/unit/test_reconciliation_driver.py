@@ -3009,6 +3009,34 @@ async def test_a_pending_booking_books_on_the_pass_its_entry_settles_and_not_bef
     assert len(writer.calls) == 2  # the counted failure, then the booking
 
 
+async def test_the_pending_booking_line_names_the_entry_fee_it_was_booked_net_of(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """PIN (P169, H4's first code commit): `_book_pending`'s `close_booked` line carries the fee fields.
+
+    The sale owed was 47.50; the entry settles at 46.99 with a 0.01 USDT commission, so the booking
+    is 47.50 - (46.99 + 0.01) = **0.50** and the line says so: `entry_fees` names the asset beside
+    the amount and `entry_fee_quote` is the part the ledger netted. MUTATION: drop the fee fields
+    from the line (survey `s18`: no test read them), or drop the fee from the cost.
+    """
+    position = _owed_position()
+    portfolio = _ledgered(position)
+    fee = Fee(amount=Decimal("0.01000000"), asset="USDT")
+    client = _entry_client(trades=[_entry_trade().model_copy(update={"fee": fee})])
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    lines = _entry_events(caplog, "close_booked")
+    assert len(lines) == 1, "the sale was not booked exactly once"
+    fields = vars(lines[0])
+    assert fields.get("realised") == Decimal("0.50000000")
+    assert fields.get("booked_after_pending") is True
+    assert fields.get("entry_fees") == "USDT=0.01000000"
+    assert fields.get("entry_fee_quote") == Decimal("0.01000000")
+    assert "entry_fee_unrecorded" not in fields
+
+
 async def test_the_attempt_ceiling_holds_a_pending_booking_with_one_critical_and_deletes_nothing(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

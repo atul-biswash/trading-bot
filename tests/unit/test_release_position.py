@@ -495,11 +495,33 @@ def test_the_preview_describes_a_held_symbol_as_a_hold_and_not_a_refusal() -> No
     MUTATION: describe it as `RefuseBoot` (an operator would believe the boot cannot start), or
     fall through to `assert_never` (the preview crashes on the new decision).
     """
-    from trading_bot.execution.restoration import HoldSymbol
+    from trading_bot.execution.restoration import HOLD_PART_SOLD_BESIDE_CLOSE, HoldSymbol
 
-    line = release_position._describe(HoldSymbol(record=record(SYMBOL), reason="x"))
+    line = release_position._describe(
+        HoldSymbol(record=record(SYMBOL), reason="x", kind=HOLD_PART_SOLD_BESIDE_CLOSE)
+    )
 
     assert line.startswith("HoldSymbol:")
+    assert "NOT refuse" in line
+    assert "Release" in line
+    assert "pending close" in line
+
+
+def test_the_preview_describes_a_part_sold_record_whose_base_is_gone_as_that_hold() -> None:
+    """M5o P170 (R-OH-3): the second hold is described as itself, not as the pending-close one.
+
+    MUTATION: describe both kinds with the pending-close text (an operator would be told a close
+    sits beside a record when none does).
+    """
+    from trading_bot.execution.restoration import HOLD_PART_SOLD_BASE_GONE, HoldSymbol
+
+    line = release_position._describe(
+        HoldSymbol(record=record(SYMBOL), reason="x", kind=HOLD_PART_SOLD_BASE_GONE)
+    )
+
+    assert line.startswith("HoldSymbol:")
+    assert "none of its base" in line
+    assert "pending close" not in line
     assert "NOT refuse" in line
     assert "Release" in line
 

@@ -64,6 +64,14 @@ closes. The owner's ruling, verbatim: *"A part-sold record whose remainder is be
 found at boot with its legs cancelled, books its executed parts, persists the remainder as dust
 and closes; it is never classified Gone (M5o-208)."*
 
+**ANNOTATED AT M5o P170 (R-OH-3): "OR WHOSE BASE IS WHOLLY GONE", ABOVE, IS NO LONGER TRUE.** A record
+that has sold a part and holds NO base at all is a :class:`HoldSymbol` of kind
+``part_sold_base_gone``: held for the operator with one ``CRITICAL``, the boot not refusing. The
+ruling, verbatim: *"A part-sold record whose remainder base is zero at boot is held for the
+operator with one CRITICAL, not classified Gone: the base left by a route outside the bot, and
+the operator removes the record with release_position.py if it was a designed sale (widens
+M5o-240)."* A record that sold NOTHING and holds no base is still ``Gone``.
+
 **ANNOTATED AT M5o P166 (H5, R-OA and R-OH): THE PARTIAL ROW IS NO LONGER ABSOLUTE.**
 For a position record whose list is ``ALL_DONE`` with the working leg FILLED, exactly ONE
 protective leg TERMINAL and partly executed (``EXPIRED`` or ``CANCELED`` with ``0 < executed
@@ -137,7 +145,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, ClassVar, Protocol
+from typing import TYPE_CHECKING, ClassVar, Final, Protocol
 
 from trading_bot.core.enums import OrderStatus
 from trading_bot.exchange.ids import (
@@ -155,6 +163,8 @@ if TYPE_CHECKING:
 
 __all__ = [
     "DECISION_TYPES",
+    "HOLD_PART_SOLD_BASE_GONE",
+    "HOLD_PART_SOLD_BESIDE_CLOSE",
     "BookExit",
     "BookPart",
     "CloseDust",
@@ -182,6 +192,11 @@ _DONE_STATUS = "ALL_DONE"
 _PROTECTIVE = (OrderListLeg.STOP_LOSS, OrderListLeg.TAKE_PROFIT)
 #: A protective leg of a live list that has not triggered.
 _RESTING = frozenset({OrderStatus.NEW, OrderStatus.PENDING_NEW})
+
+#: The two kinds of :class:`HoldSymbol`; each is the ``hold`` field of the one ``boot_symbol_blocked``
+#: line the boot writes for it (R-OH-1 (7) and R-OH-3).
+HOLD_PART_SOLD_BESIDE_CLOSE: Final = "part_sold_beside_pending_close"
+HOLD_PART_SOLD_BASE_GONE: Final = "part_sold_base_gone"
 
 
 class Requested(Protocol):
@@ -333,6 +348,11 @@ class CloseDust:
     economics are carried as :class:`Restore` carries them, because the close needs the cost
     basis, and a cost the boot cannot read holds the symbol instead of closing against a guess.
     **No venue write is implied.**
+
+    **ANNOTATED AT M5o P170 (R-OH-3): *"a record whose base is wholly gone stays*
+    :class:`Gone` *"* IS NO LONGER TRUE.** A part-sold record with no base at all is a
+    :class:`HoldSymbol` of kind ``part_sold_base_gone``. **What survives:** the base HELD is
+    positive for a ``CloseDust``, and a record that sold nothing with no base is still ``Gone``.
     """
 
     writes_to_venue: ClassVar[bool] = False
@@ -356,11 +376,21 @@ class HoldSymbol:
     ``Position``, the symbol is blocked, and one ``CRITICAL`` names it; the close record stays too,
     for Site B. **No ``order_list`` field**, because the decision is made before the list is
     matched: that is what keeps it independent of the venue. No venue write is implied.
+
+    **M5o P170 (R-OH-3): A SECOND HOLD, ``kind="part_sold_base_gone"``.** The owner's ruling,
+    verbatim: *"A part-sold record whose remainder base is zero at boot is held for the operator
+    with one CRITICAL, not classified Gone: the base left by a route outside the bot, and the
+    operator removes the record with release_position.py if it was a designed sale (widens
+    M5o-240)."* It is decided in :func:`_unprotected`, after the list is matched, so it carries
+    that list's client order id; the pending-close hold is decided before any list is matched and
+    carries none. ``kind`` is the ``hold`` field of the one ``boot_symbol_blocked`` line.
     """
 
     writes_to_venue: ClassVar[bool] = False
     record: Requested
     reason: str
+    kind: str
+    list_client_order_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -638,6 +668,7 @@ def _decide(
         # spend a venue read and could refuse over a list that is not the question.
         return HoldSymbol(
             record=record,
+            kind=HOLD_PART_SOLD_BESIDE_CLOSE,
             reason=(
                 f"{record.symbol}, order list {_list_id(record)}: the record has already sold "
                 f"{_exited(record)} of {record.quantity} in parts, and a pending close for "
@@ -819,6 +850,12 @@ def _unprotected(
     **ANNOTATED AT M5o P168 (R-OH-2 (2)): A BASE TOTAL BELOW THE STEP IS ``Gone`` ONLY FOR A
     RECORD THAT SOLD NOTHING OR WHOSE BASE IS WHOLLY GONE.** A record that sold a part and holds a
     positive base under the step is a :class:`CloseDust`.
+
+    **ANNOTATED AT M5o P170 (R-OH-3): *"OR WHOSE BASE IS WHOLLY GONE"* IS NO LONGER TRUE.** A
+    record that sold a part and holds NO base at all is a :class:`HoldSymbol` of kind
+    ``part_sold_base_gone``, held for the operator with one ``CRITICAL``. **What survives:** a
+    record that sold NOTHING and holds no base is still ``Gone``, and a positive base under the
+    step is still a ``CloseDust``.
     """
     info = filters.get(record.symbol)
     if info is None:
@@ -832,8 +869,9 @@ def _unprotected(
         if exited > 0 and total > 0:
             # M5o P168 (R-OH-2 (2)): a record that sold a part and holds only a sub-step
             # remainder is DUST to close, never `Gone` (M5o-208). Parts already sold are
-            # booked; what is held is persisted. A record whose base is wholly gone is still
-            # `Gone`, and so is one that sold nothing.
+            # booked; what is held is persisted. (P168 said a record whose base is wholly gone
+            # is still `Gone`; from M5o P170, R-OH-3, it is held, below. One that sold nothing
+            # is still `Gone`.)
             return CloseDust(
                 record=record,
                 order_list=order_list,
@@ -843,6 +881,23 @@ def _unprotected(
                 reason=(
                     f"{info.base_asset} total {total} is below the lot step {info.step_size}, "
                     f"so the remainder of {needed} cannot be sold; {shape}"
+                ),
+            )
+        if exited > 0:
+            # M5o P170 (R-OH-3): a part-sold record with NO base is held for the operator, not
+            # dropped. The base left by a route outside the bot (who is not searched for, R6),
+            # or by a designed sale the record does not know of; `release_position.py` removes
+            # the record once the operator has resolved it.
+            return HoldSymbol(
+                record=record,
+                kind=HOLD_PART_SOLD_BASE_GONE,
+                list_client_order_id=order_list.list_client_order_id,
+                reason=(
+                    f"{record.symbol}, order list {_list_id(record)}: the record has already "
+                    f"sold {exited} of {record.quantity} in parts and the account now holds no "
+                    f"{info.base_asset} at all, so the remainder of {needed} left by a route "
+                    "outside this bot, or by a designed sale this record does not know of; "
+                    f"{shape}"
                 ),
             )
         return Gone(record=record, order_list=order_list)

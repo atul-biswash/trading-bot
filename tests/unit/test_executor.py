@@ -53,6 +53,7 @@ from trading_bot.core.models import (
     OrphanSale,
     OtocoOrderListRequest,
     OtoOrderListRequest,
+    PendingPart,
     Position,
     ProtectiveLevels,
     Signal,
@@ -6008,6 +6009,40 @@ def _pending_entry_held(**kwargs: Any) -> Portfolio:
 
 
 class TestARecordedSale:
+    async def test_the_pre_sale_settlement_completes_the_pending_parts_first(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """PIN (P169, H4's first code commit): `_settle_entry_before_sale` completes pending parts.
+
+        A part sold while the entry's cost was unknown (R-OH-2 (1)) waits for the entry's fills.
+        The pre-sale read that settles the entry must complete it in the same step: bought 0.5 for
+        49.00, part 0.1 sold for a net 6.00, share `49 x 0.1 / 0.5 = 9.80`, realised **-3.80**,
+        one `exit_pending_part_completed` line. MUTATION: drop the completion (survey `s17`: no
+        test read it), or complete after the sale.
+        """
+        portfolio = _pending_entry_held()
+        position = _kept(portfolio)
+        position.quantity = D("0.4")
+        position.exited_quantity = D("0.1")
+        position.exited_net_quote = D("6.00")
+        position.booked_exit_order_ids = ("P1",)
+        position.pending_parts = (
+            PendingPart(order_id="P1", quantity=D("0.1"), net_quote=D("6.00")),
+        )
+        client = _selling_client(leg_answers={"W": _entry_leg_order()})
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor._settle_entry_before_sale(position)
+
+        assert position.pending_parts == ()
+        assert position.exited_cost == D("9.80000000")
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("-3.80000000")
+        completed = _records(caplog, "exit_pending_part_completed")
+        assert len(completed) == 1
+        assert vars(completed[0]).get("realised") == D("-3.80000000")
+
     async def test_f1_a_pending_entry_is_settled_before_the_sale_and_the_sale_books_normally(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -6355,6 +6390,34 @@ class TestAnEntryFeeIsRecordedOnThePositionAndDebited:
         assert position.entry_fees == (Fee(amount=D("0.00150000"), asset="BNB"),)
         assert portfolio.unmeasured_entry_fee_assets(position) == ("BNB",)
         assert portfolio.free_quote == D("10000") - D("49.00000000")
+
+    async def test_a_live_resolution_records_the_entry_fees_and_debits_the_quote_fee(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """PIN (P169, H4's first code commit): the `PLACED_LIVE` recovery caller carries the fees.
+
+        A placement whose response was lost is recovered by the resolution, which reads the entry's
+        fills itself. Its fees must reach the position and its quote fee must reach the debit,
+        exactly as on the dispatch path (49.00 + 0.049). MUTATION: pass `entry_fees=None` at the
+        recovery caller (survey `s06b`: no test read it).
+        """
+        client = FakeClient(
+            place_error=TimeoutError("reset"), trades_answers=[[_quote_fee_entry_trade()]]
+        )
+        executor, _, portfolio = build(client=client)
+        await executor.dispatch(buy(), entry_assessment(), candle())
+        assert SYMBOL not in portfolio.positions
+
+        async def _live(*_a: Any, **_k: Any) -> PlacementVerdict:
+            return live_verdict()
+
+        monkeypatch.setattr("trading_bot.execution.executor.resolve_placement", _live)
+        await executor(candle(close_time=BAR + timedelta(minutes=1)))
+
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None, "the live resolution recorded no position"
+        assert position.entry_fees == (Fee(amount=D("0.04900000"), asset="USDT"),)
+        assert portfolio.free_quote == D("10000") - D("49.04900000")
 
     async def test_an_unread_settlement_leaves_the_fees_unrecorded(self) -> None:
         """No fills read, so nothing is known of the fees: `None`, not an empty tuple.

@@ -25,6 +25,8 @@ from trading_bot.execution import resolution, restoration
 from trading_bot.execution.executor import PendingClose, PendingPlacement
 from trading_bot.execution.restoration import (
     DECISION_TYPES,
+    HOLD_PART_SOLD_BASE_GONE,
+    HOLD_PART_SOLD_BESIDE_CLOSE,
     BookExit,
     BookPart,
     CloseDust,
@@ -884,12 +886,47 @@ class TestAPartSoldRecordWhoseRemainderIsDust:
 
         assert type(decision) is Gone
 
-    def test_a_part_sold_record_whose_base_is_wholly_gone_stays_gone(self) -> None:
+    def test_a_part_sold_record_whose_base_is_wholly_gone_is_held_not_gone(self) -> None:
         """Nothing is held to be dust, and who sold the rest is not searched for (R6).
 
-        MUTATION: drop the `total > 0` condition (a `CloseDust` of nothing).
+        **OVERTURNED BY R-OH-3 (M5o P170), quoted.** The ruling: *"A part-sold record whose
+        remainder base is zero at boot is held for the operator with one CRITICAL, not
+        classified Gone."* Old assertion: `assert type(decision) is Gone` (the test was named
+        `..._stays_gone`). New: a `HoldSymbol` of kind `part_sold_base_gone`, carrying the
+        record, the list and a reason that names the symbol and the quantity sold in parts. The
+        subject is unchanged: a part-sold record, no base.
+
+        MUTATION: drop the `total > 0` condition (a `CloseDust` of nothing); answer `Gone`
+        again; hold with the pending-close kind.
         """
-        decision = decide([_FILLED_W, *_CANCELLED], balances=[], subject=self._sold())
+        subject = self._sold()
+        decision = decide([_FILLED_W, *_CANCELLED], balances=[], subject=subject)
+
+        assert type(decision) is HoldSymbol
+        assert decision.kind == HOLD_PART_SOLD_BASE_GONE
+        assert decision.kind != HOLD_PART_SOLD_BESIDE_CLOSE
+        assert decision.record == subject
+        assert decision.list_client_order_id == list_client_order_id(SYMBOL, BAR)
+        assert decision.writes_to_venue is False
+        assert SYMBOL in decision.reason
+        assert str(QTY - self.DUST_LEFT) in decision.reason
+
+    def test_a_zero_balance_row_is_held_exactly_as_an_absent_one_is(self) -> None:
+        """The venue lists an asset it holds none of with a zero row: the same answer.
+
+        MUTATION: read only an ABSENT balance as no base (a zero row would fall to `Gone`).
+        """
+        decision = decide([_FILLED_W, *_CANCELLED], balances=base(ZERO), subject=self._sold())
+
+        assert type(decision) is HoldSymbol
+        assert decision.kind == HOLD_PART_SOLD_BASE_GONE
+
+    def test_a_record_that_sold_nothing_with_no_base_is_still_gone(self) -> None:
+        """The hold is for a record that SOLD A PART: with nothing sold there is nothing to hold.
+
+        MUTATION: drop the `exited > 0` condition (hold every record whose base is gone).
+        """
+        decision = decide([_FILLED_W, *_CANCELLED], balances=[])
 
         assert type(decision) is Gone
 

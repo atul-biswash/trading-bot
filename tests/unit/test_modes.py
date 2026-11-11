@@ -7869,6 +7869,50 @@ class TestAPartSoldRemainderBelowTheLotStepClosesAsDustAtBoot:
         assert after.dust_closes == ()
 
 
+class TestAPartSoldRecordWhoseBaseIsWhollyGoneIsHeldAtBoot:
+    """M5o P170 (R-OH-3): *"A part-sold record whose remainder base is zero at boot is held for
+    the operator with one CRITICAL, not classified Gone."*
+
+    The legs are cancelled unexecuted and the account holds NO BTC. The record has sold
+    `0.0226` of `0.0231` in parts, so the remainder left by a route outside the bot (or a
+    designed sale the record does not know of). FIXTURE H4-1.
+    """
+
+    async def test_the_symbol_is_held_the_record_kept_and_nothing_booked_or_dropped(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: answer `Gone` (the record is dropped and a loss is never mentioned); refuse
+        the boot; apply the pending-close kind; drop the list id; do not keep the record."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        original = _dust_record()
+        store.save(store.PersistedState(positions=(original,)))
+        client = _ResolvingRootClient(
+            legs=_cancelled_legs(),
+            order_lists=[_our_list(status="ALL_DONE")],
+            balances=_balances_with_base(D("0")),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_MODES_LOGGER):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert set(system.portfolio.blocked_symbols) == {SYMBOL}
+                assert "ETHUSDT" in system.pairs
+                assert SYMBOL not in system.portfolio.positions
+                assert system.portfolio.ledger is None
+                assert system.portfolio.free_quote == D("5000")
+
+        lines = _held_lines(caplog)
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.CRITICAL
+        assert vars(lines[0]).get("symbol") == SYMBOL
+        assert vars(lines[0]).get("hold") == "part_sold_base_gone"
+        assert vars(lines[0]).get("list_client_order_id") == list_client_order_id(SYMBOL, _LIST_BAR)
+        assert not [r for r in caplog.records if vars(r).get("event") == "boot_position_gone"]
+        after = store.load()
+        assert after is not None
+        assert after.positions == (original,)
+        assert after.dust_closes == ()
+
+
 class TestACloseRecordBesideAHeldSymbolIsKept:
     """M5o P168 (R-OH-2 (3)): *"A close record beside a held symbol is kept while the symbol is
     held (M5o-211)."* FIXTURE H5c-6 is P167's fixture E (b)."""

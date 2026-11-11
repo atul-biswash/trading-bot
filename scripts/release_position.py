@@ -50,6 +50,7 @@ from trading_bot.engine.modes import _restore_pending
 from trading_bot.exchange.ids import list_client_order_id
 from trading_bot.execution.executor import PendingClose, PendingPlacement
 from trading_bot.execution.restoration import (
+    HOLD_PART_SOLD_BASE_GONE,
     BookExit,
     BookPart,
     CloseDust,
@@ -162,6 +163,13 @@ def _describe(decision: Decision) -> str:
                 f"CloseDust: the record has sold a part and holds only {decision.dust} of base, "
                 "below the lot step, so the boot would book the remainder of its entry cost as a "
                 "loss, record the base as dust and close it. Nothing is sold."
+            )
+        case HoldSymbol() if decision.kind == HOLD_PART_SOLD_BASE_GONE:
+            return (
+                "HoldSymbol: the record has sold a part and the account holds none of its base, "
+                "so the boot would keep the record, block the symbol and NOT refuse. The base "
+                "left by a route outside the bot; Release the record with this tool once you have "
+                "resolved the symbol at the venue, or if it was a designed sale."
             )
         case HoldSymbol():
             return (

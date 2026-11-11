@@ -2835,13 +2835,17 @@ async def _resolve_restored(
                 # R-OH-1 (7): a part-sold record beside a pending close. Kept unchanged with the
                 # close record beside it (not settled, so Site B still meets it), the symbol
                 # blocked, one CRITICAL. No venue read was spent on it.
+                #
+                # M5o P170 (R-OH-3): the same case holds a part-sold record whose base is wholly
+                # gone, so the kind and the list id are the decision's own.
                 symbol_held_records.append(_as_held_record(source))
                 settled.add(id(source))
                 _block_symbol_at_boot(
                     source.symbol,
                     portfolio,
-                    kind="part_sold_beside_pending_close",
+                    kind=decision.kind,
                     detail=decision.reason,
+                    list_client_order_id=decision.list_client_order_id,
                 )
             case RefuseBoot() | BookExit():
                 # Refusals raised above; bookings and holds are applied below,
