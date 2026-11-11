@@ -10821,3 +10821,64 @@ Section 124 recorded the request before it was sent. This section records what t
 - `M5o-302`: the working leg expired unfilled (`UNFILLED_FOK_ORDER_EXPIRED`) and both pendings with it (`OTO_PHASE_ONE_EXPIRED`), so activation of a smaller pending quantity after a working FILL is not measured and cannot be at Testnet without a fill; the design rests on acceptance and on the documentation for activation. UNMEASURED.
 - `M5o-303`: with `timestamp_offset = -2413` both the signed POST and the signed GET were accepted, confirming by outcome that the clock being ahead caused `M5o-293`'s `-1021`. MEASURED.
 - `M5o-304`: `listClientOrderId` is `null` in the placement response and present in the order-list read-back, and a never-activated pending leg reports `workingTime -1`. MEASURED.
+
+## 126. M5o P170 H4: predictions for the first code commit -- the three pins and R-OH-3, written before any code (P170 C7)
+
+This section is written BEFORE `src/` is touched, and it says which tests are new and which mutation kills which. **One disclosure first, as R-DQ requires.** The three pin tests were drafted in the working tree BEFORE this section exists (they are P169's fence on this commit, written at the start of P170 and rewritten with the Edit tool after the heredoc slip of section 124). They pass at HEAD, because they pin code that is already there. Their predictions below are therefore predictions over tests that exist, and the survey of them is run before the commit. Everything for R-OH-3 (tests and code) is not yet drafted.
+
+### 1. The three pins (tests only, no `src/` change)
+
+| Pin | Test | File |
+|---|---|---|
+| executor's pending-part completion | `TestARecordedSale::test_the_pre_sale_settlement_completes_the_pending_parts_first` | `tests/unit/test_executor.py` |
+| `PLACED_LIVE` fees | `TestAnEntryFeeIsRecordedOnThePositionAndDebited::test_a_live_resolution_records_the_entry_fees_and_debits_the_quote_fee` | `tests/unit/test_executor.py` |
+| the driver's pending-booking line | `test_the_pending_booking_line_names_the_entry_fee_it_was_booked_net_of` | `tests/unit/test_reconciliation_driver.py` |
+
+**Mutations (the section 117 survey's `s17`, `s06b` and `s18`, on HEAD's `src/`), each predicted at exactly ONE kill:**
+
+- **`s17`, the pre-sale settlement completes nothing.** In `OrderExecutor._settle_entry_before_sale`, `for booked in self._portfolio.complete_pending_parts(symbol, now=utc_now()):` becomes `for booked in ():`. NOTE what this mutates: it stops the *line* and does not stop the completion, because `complete_pending_parts` is the call that completes and it is no longer called at all. So the mutation drops the completion AND the line, which is the experiment s17 names. Predicted kill: the first pin, which asserts `pending_parts == ()`, `exited_cost`, the ledger and the line. **1.** Abstains: every other `TestARecordedSale` test, which has no pending part.
+- **`s06b`, the recovery caller passes no fees.** In the `PLACED_LIVE` branch of `resolve`'s caller, `entry_fees=fill.fees,` with `stop_loss=record.stop_loss` after it becomes `entry_fees=None,`. Predicted kill: the second pin (`entry_fees == (Fee(0.04900000, USDT),)`). **1.** Abstains: `test_an_unread_settlement_leaves_the_fees_unrecorded` (None either way) and every dispatch-path fee test, which does not reach this caller.
+- **`s18`, the pending-booking line drops the fee fields.** In `ReconciliationDriver._book_pending`, `**entry_fee_line,` in the `close_booked` extras is removed. Predicted kill: the third pin. **1.** Abstains: every other test of that line, none of which reads the fee fields.
+
+**Fixture expressiveness, checked before predicting.** The first pin's position carries a pending part and the fixture's entry order is unsettled until the pre-sale read, so a dropped completion leaves `pending_parts` non-empty: it can fail. The second pin's trade carries a USDT fee, so `entry_fees=None` leaves `entry_fees` as `None` against a one-element tuple. The third pin's trade carries a USDT fee, so a dropped field is absent from the line and the assertions on `entry_fees` and `entry_fee_quote` read it.
+
+### 2. R-OH-3 (the code, in this commit)
+
+**Ruling, verbatim:** *"A part-sold record whose remainder base is zero at boot is held for the operator with one CRITICAL, not classified Gone: the base left by a route outside the bot, and the operator removes the record with release_position.py if it was a designed sale (widens M5o-240)."*
+
+**Design, as the section 119 survey located it.**
+
+- `HoldSymbol` (`execution/restoration.py`) gains `kind: str` and `list_client_order_id: str | None` (default `None`: the pending-close case is decided before any list is matched). It cannot carry R-OH-3 unchanged, because the applied `kind` at `engine/modes.py` is fixed to `"part_sold_beside_pending_close"`.
+- `_unprotected`'s `Gone` return for `total < info.step_size` splits: `exited > 0 and total > 0` stays `CloseDust`; **`exited > 0 and total == 0` becomes `HoldSymbol(kind="part_sold_base_gone", ...)`**; everything else stays `Gone` (a record that sold nothing, with no base). The reason names the symbol, the list, the quantity sold in parts and the base held (zero), and says the base left by a route outside the bot.
+- `engine/modes.py`'s `case HoldSymbol()` applies `decision.kind` and `decision.list_client_order_id` instead of the fixed literal. The existing pending-close hold is unchanged in every output.
+- `scripts/release_position.py::_describe` says which of the two holds it is. Both texts keep "NOT refuse" and "Release".
+
+**New and changed tests (all drafted after this section):**
+
+- `T_a` `test_restoration.py`: the P168 test `test_a_part_sold_record_whose_base_is_wholly_gone_stays_gone` is **overturned** under the ruled-overturn authority and keeps its subject. Old assertion, quoted: `assert type(decision) is Gone`. New: `type(decision) is HoldSymbol`, `kind == "part_sold_base_gone"`, the record is the subject, `writes_to_venue is False`, and the reason names the symbol. The ruling is R-OH-3.
+- `T_b` `test_restoration.py`: the same with a zero balance row (`base(ZERO)`) rather than an absent one.
+- `T_c` `test_restoration.py`: a record that sold NOTHING with no base is still `Gone` (the `exited > 0` condition). Not an overturn: a new test. The existing `test_cancelled_protection_with_no_base_is_gone` already says so for the default record; `T_c` is the one written to name the condition.
+- `T_e` `test_modes.py`: the boot. A part-sold record, legs cancelled, no base: no `Position`, `blocked_symbols == {SYMBOL}`, the other pair trades, exactly one `boot_symbol_blocked` CRITICAL with `hold == "part_sold_base_gone"` and the list id, the record kept unchanged on disk, no `boot_position_gone`.
+- `T_g` `test_release_position.py`: the existing `_describe` test constructs `HoldSymbol(record=..., reason="x")`; the new required `kind` is added to that construction (not an assertion change), and a second test pins the R-OH-3 text.
+
+**Mutations, predicted before any of it exists** (names are the survey's labels; "kills" are test names):
+
+| Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|
+| `r1-no-hold` | the new branch becomes `if False:` (falls through to `Gone`) | `T_a`, `T_b`, `T_e` = **3** | `T_c`; `test_cancelled_protection_with_no_base_is_gone` and the modes `[gone]` case (Gone either way) |
+| `r2-hold-sold-nothing` | the new branch drops `exited > 0` | `T_c`, `test_cancelled_protection_with_no_base_is_gone`, `test_a_dropped_record_leaves_the_store_with_its_line[gone]` = **3** | `T_a`, `T_b` (they hold either way) |
+| `r3-wrong-kind` | the new hold is built with the pending-close `kind` | `T_a`, `T_e` = **2** | `T_b` if it does not assert the kind (it does not; stated) |
+| `r4-modes-ignores-kind` | `modes.py` applies the literal `"part_sold_beside_pending_close"` again | `T_e` = **1** | every restoration test |
+| `r5-modes-drops-the-record` | the `HoldSymbol` case does not append the held record | `T_e`, `test_a_part_sold_record_beside_a_pending_close_holds_the_symbol_without_reading` = **2** | `T_a`, `T_b` |
+| `r6-describe-ignores-kind` | `_describe` returns the pending-close text for both kinds | the new `T_g` text test = **1** | the old `T_g` test (its kind is the pending-close one) |
+| `r7-no-list-id` | the boot hold is applied without `list_client_order_id` | `T_e` = **1** | every other test |
+
+**These are PREDICTIONS made at report time over tests not yet written, and by `M5e-051` they are invalidated by writing the tests.** They are re-derived at the green baseline and the re-derivation binds. The numbers are stated now so that the gap, if any, is evidence. A miss that kills MORE is recorded; a miss that kills FEWER halts the survey.
+
+**Arming audit, run before writing (R-OD):** `scripts/check_arming_conditions.py` over `docs/NEXT_MILESTONE.md`, `CLAUDE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md` and `docs/M5O_CHARTER_DRAFT.md`, filtered for `_unprotected`, `HoldSymbol`, `Gone`, `_describe`, `release_position`, `_settle_entry_before_sale`, `_book_pending`, `restoration`, `_block_symbol_at_boot` and `classify`. One hit: the `NEXT_MILESTONE.md` condition at the line beginning *Arming condition: whoever next edits `store.save` or `PersistedState`*, whose symbols include `scripts/release_position.py`. **REAFFIRMED, not fired**: its trigger is an edit to `store.save`, `PersistedState` or the instance lock's path handling, and this commit edits none of them; it edits `_describe`, which only reuses the tool's output. It WILL fire at the schema-10 commit. The other documents name none of these sites in an arming condition. MEASURED.
+
+### 3. Findings recorded by this section
+
+- `M5o-305`: the three pins pass at HEAD because they pin code already present, and their `s17`, `s06b` and `s18` mutations are predicted at one kill each; the pins were drafted before this predictions section, which is disclosed here as a departure from R-DQ's order and not as compliance with it. MEASURED for the pass; the kill counts are predictions.
+- `M5o-306`: R-OH-3 is built as a new `HoldSymbol` kind (`part_sold_base_gone`) carrying the list id, and not as a change to the existing pending-close hold, whose outputs stay identical; the boot's fixed `kind` literal is the thing that cannot carry both. REASONED.
+- `M5o-307`: the arming condition on `store.save` and `PersistedState` that names `scripts/release_position.py` is not fired by this commit and is reaffirmed; it fires at the schema-10 commit. MEASURED.
