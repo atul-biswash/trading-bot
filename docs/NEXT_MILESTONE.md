@@ -3627,6 +3627,20 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > `Gone`** (`M5o-240`), a narrow reading of R-OH-2 (2) that is the owner's to widen. (4) **H4 is untouched:** netting a
 > base-asset entry fee out of the quantity, in `calculate_position_size` and `build_placement`, which the live-trading block
 > still waits on together with the fee capture (every commission in every capture is zero).
+>
+> **ANNOTATED AT M5o P170 (C2, R-OH-3, R-OI): ITEMS (2), (3) AND (4) JUST ABOVE ARE SUPERSEDED BY RULINGS, AND STAY STANDING AS
+> THE RECORD OF THE TREE AT P168.** The owner's R-OH-3 (`docs/M5O_CHARTER_DRAFT.md` section 19), verbatim: *"A part-sold record
+> whose remainder base is zero at boot is held for the operator with one CRITICAL, not classified Gone: the base left by a route
+> outside the bot, and the operator removes the record with release_position.py if it was a designed sale (widens M5o-240)."*
+> **(3) is therefore superseded**: *"A part-sold record with NO base stays `Gone`"* is the tree's behaviour until the build, and
+> the owner has ruled that it becomes a hold; `M5o-240` is widened, not kept. The record that sold NOTHING and has no base stays
+> `Gone`, and a positive sub-step base stays a `CloseDust`. **(2) is deferred to H4 by the owner's P169 ruling** (section 19):
+> the allowance for the entry fee in the affordability check is R-OI (7) (section 20), where a rate is read, so (2) stays open
+> until that commit lands and is no longer "the owner's to rule". **(4) is superseded by R-OI** (section 20): H4 is no longer
+> untouched, it is the item P170 builds, and *"in `calculate_position_size` and `build_placement`"* names two sites of a design
+> whose rate, protective quantity, settlement correction and held-quantity sales are listed there. **What survives:** (1), the
+> three unpinned sites, which the owner's P169 ruling assigns to H4's first code commit; and the whole of the live-trading block,
+> which R-OI's OR-3 note leaves armed.
 
 *Arming condition:* **whoever next edits `build_placement` in `execution/placement.py`, which fixes the protective leg types, or rules on N6's preconditions.**
 
