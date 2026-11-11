@@ -10531,3 +10531,103 @@ taxCommission:      {buyer: "0.00000000", maker: "0.00000000", seller: "0.000000
 - `M5o-275`: the commission response's `discount` object reads `enabledForAccount: true`, `enabledForSymbol: true`, `discountAsset: null`, `discount: "0.00000000"`, so `enabledForAccount` alone is not a signal that commission is paid in BNB. MEASURED.
 - `M5o-276`: `GET /api/v3/account` returned sixteen top-level keys and none carries the discount setting, so the account endpoint cannot detect a BNB-fee mode. MEASURED.
 - `M5o-277`: the probe made exactly three requests by constructing the client directly instead of `AsyncClient.create`, whose `ping` and `get_server_time` would have been two more; the report is a read of the script and its output, not of the venue's request log. MEASURED for the script, UNMEASURED for the request count at the venue.
+
+## 121. M5o P169 H4 survey, part 3: the six design questions, with candidates (P169 C4)
+
+**Nothing is decided here**, as the prompt orders. Each answer sets the candidate designs against the facts of sections 119 and 120 and says which the code and the venue facts SUPPORT and which they do not, with the mark each claim carries. A candidate is "supported" when something measured or documented makes it buildable, and "unsupported" when the evidence is absent or points the other way; neither word is a recommendation.
+
+**The premise every answer shares.** A BUY's commission is charged in the base asset on this venue's fills (128 of 128, `BTC`, in the capture whose SHA-256 is `111d1c15a3c5fff56148f172bfbcbec85baf5aabe2128f34fb622cafe5463970`, every amount zero; `docs/QC_PROTECTIVE_ORDERS.md` section 3's M5k annotation). **That the venue DEDUCTS it from the base received is REASONED, not measured**: only the asset's name has ever been observed, because every amount is zero, and Testnet cannot show more (section 120). Everything below about a mismatch is therefore a consequence of that reading.
+
+### Q1. Where does the commission rate come from?
+
+| Candidate | What it is | What the evidence says |
+|---|---|---|
+| A. A configured constant | a `fee_percent`-style config field | the tree has exactly one: the backtester's assumed `0.1` (`config/models.py:583`, `fill_model.py:93-99`), which reaches no live path (section 119 (c)). It is a standard-tier rate and says nothing of a BNB discount or a special rate |
+| B. `GET /api/v3/account/commission`, per enabled symbol | the venue's own rate source, with `standardCommission`, `specialCommission`, `taxCommission` and the `discount` object | DOCUMENTED (production page, weight 20). **MEASURED to exist and answer on Testnet** (section 120), though the Testnet page does not describe it. The library wraps it (`binance/async_client.py:5876`). The port, the adapter and the domain have no type for it (`core/interfaces.py:45` declares `get_balances` only). Costs one weight-20 call per symbol |
+| C. `GET /api/v3/account`'s `commissionRates` | account-wide standard rates, one call | MEASURED present (section 120) and zero; **no discount object on it** (`M5o-276`), so it cannot carry a BNB setting. Already read once at boot, for `balances` only |
+| D. Learned from fills | the realised fee over quantity of past settled entries (`EntrySettlement.fees`, `Position.entry_fees`) | exact and already recorded (H1, H3); **empty before the first trade and, on Testnet, zero for every trade** |
+| E. `POST /api/v3/order/test` with `computeCommissionRates` | a per-order rate and `discount` | DOCUMENTED on the Testnet page (weight 20); NOT called (not authorised); an order-shaped call on the write endpoint family |
+
+**Supported by the code and the venue facts:** B is the only candidate with a venue-documented source, a measured Testnet answer, a library wrapper and a place to carry the BNB setting; C is buildable and loses the discount; D is buildable and cannot supply a first value; A is the only one the tree already has an instance of, and it is an assumption. **Whatever is chosen cannot be validated against a charging venue**: every Testnet rate is zero (`M5o-274`), so the arithmetic is exercised by invented rates only. Rates are strings on the wire and cross to `Decimal` exactly (the money rule has no float boundary to add). The rate also fixes `M5o-259`: the affordability check prices a quote-asset BUY fee only if a rate exists at `risk/manager.py:540`.
+
+### Q2. How are the protective legs sized before the fill?
+
+The legs are fixed at placement, before any commission is known, from the ordered quantity (section 119 (a)), and the working leg is `FOK`.
+
+| Candidate | What it needs | What the evidence says |
+|---|---|---|
+| A. Pre-net the pending quantity | `pendingQuantity` below `workingQuantity`: `round_down(ordered x (1 - base_buy_rate))` | the wire HAS two fields (`exchange/models.py:860`, `:867`), so it is expressible there. **Whether the venue accepts `pendingQuantity` below `workingQuantity` on OTO and OTOCO is UNMEASURED**: Q-C measured equal quantities only. It also needs a request type with two quantities (the type holds one, `core/models.py:358-372`), a second quantity through the list enforcement and the classifier (`reconciliation.py:376` compares a leg with `position.quantity`) and the boot (`restoration.py:664`) |
+| B. Over-order | raise `workingQuantity` so the held base after the fee equals the target, legs still equal | does not close the gap: equal quantities still ask to sell the fee's worth more than is held. The legs would need to be below the working quantity anyway, which is A |
+| C. Place protection after the fill | a second call once the received base is known | **ruled out by Q-C section 1** (entry and protection in ONE list call, no client-side or exchange split), a locked decision; also reopens the unprotected window the list exists to close |
+| D. Cancel and re-place the legs after the fill | the exact received base is then known | cancelling one leg collapses the list (MEASURED at M5c), so this is C by another route |
+| E. Pay the fee in BNB so base is not deducted | an account setting | not an order parameter; the bot cannot select it per order (`M5o-276`: the account response carries no handle on it). Q6 |
+| F. No change, live stays blocked | none | the current state |
+
+**Supported:** only A fits the locked one-call placement, and it rests on one UNMEASURED venue acceptance. **The direction of its error decides a safety question the owner will want in front of them:** a rate estimated too HIGH makes the legs sell less than is held and leaves a residue (the cheap, reversible error, Q3 direction B); a rate estimated too LOW makes the legs ask for more than is held (the dangerous one, Q3 direction A). Nothing in the tree measures what the venue does with a protective leg larger than the base held (`CLAUDE.md`'s live block says so).
+
+### Q3. The post-fill mismatch, in both directions
+
+Define received base = executed quantity less the base commission. **Direction A: held base BELOW the recorded `position.quantity`.** Today that is the fee-charging case, since the position records the ordered quantity (`executor.py:1590`). What the code does in it, read:
+
+- the protective legs are the ordered quantity and so ask for more than is held (site 1 of section 119);
+- the classifier compares each leg with `position.quantity`, both ordered, so it reports `ACTIVE` and sees nothing (`reconciliation.py:376`);
+- the close sale asks for `position.quantity` (`executor.py:2447`), more than is held; how the close path handles the venue's rejection was NOT traced in this survey, so it is stated as untraced;
+- the boot's `RestoreAndClose` needs `free >= needed` (`restoration.py:849`) and otherwise refuses with *"held, but below the quantity"* (`:866`), **so a restart with the base short by a fee REFUSES the boot for that record**. MEASURED by reading the branch.
+
+**Direction B: held base ABOVE the recorded quantity.** It arises if the position is recorded netted and the fee was not charged (BNB mode, or a rate over-estimated). The excess is a residue after the sale. It is invisible while `free * price < min_notional` (`engine/modes.py:1263`), and once it is not, the next boot records it as an unmanaged holding and blocks entries on the symbol (`:1263-1275`). **The boot classifier reads the whole account's base per asset** (`restoration.py:826`, `balances.get(info.base_asset)`), so an old residue of the same asset adds to the `total` it compares against the lot step: it can make a part-sold record look as though its remainder is still held. REASONED.
+
+| Candidate | What it is | Evidence |
+|---|---|---|
+| A. Exact post-fill netting from the settlement | set the position's quantity from `EntrySettlement.quantity` less the base entries of `EntrySettlement.fees` | the fees are known to the venue's exponent after the fill (H1, `settlement.py:119-190`; H3, `portfolio.py:671`) and nothing sizes from them (section 119 (b)); needs no balance read and no rate. Cannot fix the legs placed earlier (Q2) |
+| B. Rate-estimated netting at open, trued up at settlement | net by the Q1 rate, correct to the actual fee when it settles | uses both; the correction path is the late-settlement path H1 built (`complete_entry_settlement`) |
+| C. Balance-based | read the base after the fill and take the lesser of ordered and free | one more call per entry; `get_balances` takes no bounds (`binance_client.py:761`); and the base is the ACCOUNT's, so it counts base the bot did not buy (the one-writer assumption `CLAUDE.md` names as unsafe) |
+
+**Supported:** A has the strongest footing (exact, already recorded, no rate needed); C is the weakest (shared account); B depends on Q1. **None closes direction A for the legs already resting**, which is Q2's.
+
+### Q4. Exit quantities
+
+| Candidate | What it needs | Evidence |
+|---|---|---|
+| A. Sell the netted `position.quantity` | one figure changed, reaching sites 2 to 7 and 9 of section 119 | **two couplings to resolve.** First, site 8: the classifier compares each RESTING leg, still the ordered quantity unless Q2 changed it, with the position's netted quantity, and reports `DIVERGED` on every healthy position (`reconciliation.py:376`), so A cannot land before Q2 or without the classifier learning the protective quantity. Second: a netted quantity is not on the lot step, `_enforce` rounds a sale DOWN (`binance_client.py:903`), and exit completeness is `filled_quantity != position.quantity` (`bookability.py:319`), so the rounded-down sale reads `PARTIAL_FILL`. The ordered quantity never met this because the sizer put it on the step (`position_sizing.py:253`). The sale quantity and the completeness figure must be one aligned number. REASONED |
+| B. Sell `min(position.quantity, free base)` at exit time | a balance read per exit | the shared-account objection of Q3 C, plus a call inside the close sequence whose budget is derived from its call count (`CLAUDE.md`, dispatch deadline) |
+| C. Keep the ordered quantity and treat a rejection as the signal | none | leaves direction A as the normal case on a charging account |
+
+**Supported:** A, with both couplings resolved; sites 1 and 10 to 11 are not reached by it and are Q2's and the boot's.
+
+### Q5. Base reconciliation
+
+Today there is none after the boot (section 119 (d)).
+
+| Candidate | What it is | Evidence |
+|---|---|---|
+| A. Boot-only comparison | per base asset: account `total` against the sum of the positions' quantities, the unmanaged holdings, the held records and the persisted dust (`DustCloseRecord`, `core/models.py:778`) | uses the boot's one balance read (`modes.py:3280`), adds no call; R-OH-3 is already a boot-time instance of it. Blind between boots |
+| B. Per reconciliation pass | one balance read per pass | needs `get_balances` widened to take bounds (`binance_client.py:761`), and the pass's call cap `max(max_open_positions, L + 1)` and staleness arithmetic absorb a call (locked, `CLAUDE.md`); catches drift within a bar |
+| C. At each exit's settlement | compare the residue with the dust the exit left | one call per exit; the earliest attribution point |
+
+**Supported:** A needs nothing new from the venue or the port. Whichever is chosen can FLAG a mismatch and cannot ATTRIBUTE it: the account is shared (`M5j`'s cancelled list and sale by orders the bot did not place), so an unexplained surplus or deficit is a fact about the account and not about the bot.
+
+### Q6. Detecting a BNB-fee mode
+
+| Candidate | What it is | Evidence |
+|---|---|---|
+| A. The commission endpoint's `discount` object | `enabledForAccount`, `enabledForSymbol`, `discountAsset`, `discount` | DOCUMENTED. **MEASURED shape on Testnet: `enabledForAccount: true` beside `discountAsset: null` and `discount: "0.00000000"`** (`M5o-275`), so the flag alone misreads this account; the pair is needed. Whether a charging account's response differs is UNMEASURED |
+| B. The asset of past fills' commissions | `EntrySettlement.fees`, `Position.entry_fees` | exact, after the fact, already recorded and already marks a third-asset fee unmeasured (R-OC). No first value |
+| C. `order/test` with `computeCommissionRates` | per-order `discount` | DOCUMENTED on the Testnet page; not called |
+| D. The account endpoint | | **cannot**: sixteen keys, no discount (`M5o-276`) |
+| E. A BNB balance | | **not a signal**: this account holds exactly 1 BNB and has no discount asset (section 120) |
+
+**Supported:** A and B. **But mode can change between a boot-time read and a fill** (the operator's setting; REASONED, no page read says otherwise), so any pre-fill answer is a prediction and the settled fee's asset is the only authority. That is what H3 already records, and it means a design has to tolerate both outcomes of Q3 whichever way it predicts.
+
+### How the six answers depend on each other
+
+Q1 feeds Q2 (the pending quantity is a function of the rate) and `M5o-259` (the affordability allowance). Q2 stands on one UNMEASURED venue acceptance and cannot be probed with a zero-rate account without an order. Q3 A and Q4 A together make the position's quantity the netted, step-aligned figure and need no rate, **but they cannot land before Q2**: with the legs still at the ordered quantity, the classifier would report every position `DIVERGED` (Q4 A, `M5o-284`). Q5 is independent of the others and subsumes R-OH-3. Q6 reduces to tolerance: detection can be wrong, settlement cannot.
+
+### Findings recorded by this section
+
+- `M5o-278`: the six H4 design questions are answered with candidates and the evidence for each; none is decided, as P169 orders. REASONED.
+- `M5o-279`: whether the venue accepts `pendingQuantity` below `workingQuantity` on OTO and OTOCO is UNMEASURED, and a split quantity touches the request type (`core/models.py:358-372`), the classifier (`reconciliation.py:376`) and the boot (`restoration.py:664`), none of which can express one today. UNMEASURED for the venue, MEASURED for the three sites.
+- `M5o-280`: a netted position quantity off the lot step would make a correctly executed sale read `PARTIAL_FILL`, because `_enforce` rounds the sale down (`binance_client.py:903`) and completeness compares with the unrounded `position.quantity` (`bookability.py:319`). REASONED.
+- `M5o-281`: the boot classifier reads the whole account's base per asset (`restoration.py:826`), so residue left by earlier trades inflates the `total` a part-sold record is judged against. REASONED.
+- `M5o-282`: a restart with free base below a record's ordered quantity by a fee refuses the boot for that record (`restoration.py:849`, `:866`), so direction A already breaks a boot path in the code as it stands. MEASURED by reading the branch, on the REASONED premise that a fee is deducted from the base received.
+- `M5o-284`: recording the position at a netted quantity while the protective legs rest at the ordered one makes `classify_protection` report `DIVERGED` for every healthy position (`reconciliation.py:376`, fed by `:704`), so Q3 A and Q4 A cannot ship before Q2's protective quantity or without the classifier comparing a leg with the protective quantity. REASONED from the comparison at `reconciliation.py:376`.
+- `M5o-283`: the base received by an entry is derivable after the fill from the settlement's base commission, with no rate and no balance read, because H1 and H3 record it to the venue's exponent; that the venue DEDUCTS it from the base received is REASONED, never measured (every amount is zero). REASONED.
