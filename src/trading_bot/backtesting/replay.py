@@ -51,6 +51,7 @@ from trading_bot.core.interfaces import CandleHandler, ExchangeClient, MarketDat
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     Order,
     OrderList,
     OtocoOrderListRequest,
@@ -179,6 +180,14 @@ class ReplayClient(ExchangeClient):
 
     async def get_all_order_lists(self, *args: Any, **kwargs: Any) -> list[OrderList]:
         raise _unsupported("get_all_order_lists")
+
+    async def get_commission_rate(self, *args: Any, **kwargs: Any) -> CommissionRate:
+        # M5o P170 (H4): the port method is abstract, and an adapter with no account refuses by
+        # name. A backtest reads no commission rate; its fill model owns its own fee.
+        raise _unsupported("get_commission_rate")
+
+    async def get_account_commission_rate(self, *args: Any, **kwargs: Any) -> CommissionRate:
+        raise _unsupported("get_account_commission_rate")
 
     async def get_all_orders(self, *args: Any, **kwargs: Any) -> list[Order]:
         # R-OG-2 (e): the port method is abstract, and an adapter that cannot serve it

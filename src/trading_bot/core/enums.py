@@ -241,6 +241,19 @@ class RefusalStage(str, Enum):
     UNAFFORDABLE = "unaffordable"
 
 
+class CommissionSource(str, Enum):
+    """Which venue endpoint a :class:`~trading_bot.core.models.CommissionRate` was read from.
+
+    **M5o P170 (H4, R-OI (1)).** Two members, both written: the per-symbol endpoint
+    (``GET /api/v3/account/commission``) is the first source, and the account endpoint
+    (``GET /api/v3/account``, its ``commissionRates``) is the fallback for a venue on which the
+    first is missing or failing. The value is what a log line carries.
+    """
+
+    SYMBOL_ENDPOINT = "symbol_endpoint"
+    ACCOUNT_ENDPOINT = "account_endpoint"
+
+
 class ProtectionState(str, Enum):
     """What is known about a position's protective orders at the exchange.
 

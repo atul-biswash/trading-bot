@@ -50,6 +50,7 @@ from tests.unit.test_risk_manager import (
 from trading_bot.config.models import StopLossConfig, TakeProfitConfig
 from trading_bot.core.assessment import EntryIntent, ExitIntent
 from trading_bot.core.enums import (
+    CommissionSource,
     EntrySettlementState,
     OrderSide,
     OrderStatus,
@@ -63,6 +64,7 @@ from trading_bot.core.enums import (
     StopType,
 )
 from trading_bot.core.exceptions import (
+    CommissionRateUnavailableError,
     ConfigError,
     ExchangeAPIError,
     ExchangeConnectionError,
@@ -78,6 +80,7 @@ from trading_bot.core.interfaces import (
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     DustClose,
     Fee,
     Order,
@@ -252,7 +255,24 @@ class FakeRootClient(ExchangeClient):
         all_orders_error: Exception | None = None,
         all_orders_error_on_call: int | None = None,
         all_orders_pages: list[list[Order]] | None = None,
+        commission_takers: Mapping[str, Decimal] | None = None,
+        commission_symbol_errors: Mapping[str, Exception] | None = None,
+        commission_account_error: Exception | None = None,
+        commission_account_taker: Decimal | None = None,
     ) -> None:
+        #: M5o P170 (H4, R-OI (1)): the commission rates the boot reads. Every symbol answers
+        #: ZERO unless told otherwise, which is Testnet and which leaves every existing test as
+        #: it was. The calls are recorded in ``commission_calls`` and NOT in the journal, so a
+        #: test that compares the whole journal is unmoved by the boot's new reads.
+        self._commission_takers = dict(commission_takers) if commission_takers is not None else {}
+        self._commission_symbol_errors = (
+            dict(commission_symbol_errors) if commission_symbol_errors is not None else {}
+        )
+        self._commission_account_error = commission_account_error
+        self._commission_account_taker = (
+            commission_account_taker if commission_account_taker is not None else D("0")
+        )
+        self.commission_calls: list[tuple[str, str | None, float | None, int | None]] = []
         #: R-OG-1 (b): what the boot's listing of recent orders returns, by symbol.
         self._all_orders = dict(all_orders) if all_orders is not None else {}
         self._all_orders_error = all_orders_error
@@ -408,6 +428,38 @@ class FakeRootClient(ExchangeClient):
         if self._order_lists_error is not None:
             raise self._order_lists_error
         return list(self._order_lists)
+
+    async def get_commission_rate(
+        self,
+        symbol: str,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        self.commission_calls.append(("symbol", symbol, timeout_s, attempts))
+        error = self._commission_symbol_errors.get(symbol)
+        if error is not None:
+            raise error
+        return CommissionRate(
+            symbol=symbol,
+            taker=self._commission_takers.get(symbol, D("0")),
+            source=CommissionSource.SYMBOL_ENDPOINT,
+        )
+
+    async def get_account_commission_rate(
+        self,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        self.commission_calls.append(("account", None, timeout_s, attempts))
+        if self._commission_account_error is not None:
+            raise self._commission_account_error
+        return CommissionRate(
+            symbol=None,
+            taker=self._commission_account_taker,
+            source=CommissionSource.ACCOUNT_ENDPOINT,
+        )
 
     async def get_all_orders(
         self,
@@ -7911,6 +7963,77 @@ class TestAPartSoldRecordWhoseBaseIsWhollyGoneIsHeldAtBoot:
         assert after is not None
         assert after.positions == (original,)
         assert after.dust_closes == ()
+
+
+class TestTheBootReadsTheCommissionRates:
+    """M5o P170 (H4, R-OI (1)): the EIGHTH boot refusal, and the read that precedes it.
+
+    Fixtures F3 and F4 at the root. The read holds a rate and nothing multiplies by it yet.
+    """
+
+    async def test_every_enabled_symbol_is_read_once_under_the_settlement_bound(
+        self, tmp_path: Path
+    ) -> None:
+        """MUTATION: build the book and never call `read_all`; wire no refresh into the driver."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        client = FakeRootClient(commission_takers={SYMBOL: D("0.00090000")})
+        deadline = settings.config.risk.reconcile_deadline_s
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            book = system.commission_rates
+            assert book is not None
+            assert book.rate_for(SYMBOL) == D("0.00090000")
+            assert book.rate_for(_OTHER) == D("0")
+            assert book.weight_spent == 40
+            assert system.reconciler._commission_rates is book  # type: ignore[attr-defined]
+
+        assert client.commission_calls == [
+            ("symbol", SYMBOL, deadline, 1),
+            ("symbol", _OTHER, deadline, 1),
+        ]
+
+    async def test_a_failing_symbol_endpoint_boots_on_the_account_rate(
+        self, tmp_path: Path
+    ) -> None:
+        """F3: the boot refuses only when NO source exists, and here the account's answers."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        client = FakeRootClient(
+            commission_symbol_errors={SYMBOL: ExchangeConnectionError("down")},
+            commission_account_taker=D("0.00100000"),
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            book = system.commission_rates
+            assert book is not None
+            assert book.rate_for(SYMBOL) == D("0.00100000")
+            assert book.source_for(SYMBOL) is CommissionSource.ACCOUNT_ENDPOINT
+            assert book.source_for(_OTHER) is CommissionSource.SYMBOL_ENDPOINT
+
+    async def test_no_source_for_a_symbol_refuses_before_any_socket_and_changes_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """F4: the eighth refusal. The client is closed, the stream never started, the file as it was.
+
+        MUTATION: return from `read_all` instead of raising; read the rates after the restored
+        state is written.
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        original = _record()
+        store.save(store.PersistedState(positions=(original,)))
+        saved_before = store.load()
+        client = FakeRootClient(
+            commission_symbol_errors={_OTHER: ExchangeConnectionError("down")},
+            commission_account_error=ExchangeConnectionError("account down"),
+        )
+        stream = FakeStream()
+
+        with pytest.raises(CommissionRateUnavailableError, match=_OTHER):
+            async with live_system(settings, client=client, stream=stream):
+                pass
+
+        assert stream.start_calls == 0
+        assert client.close_calls == 1
+        assert store.load() == saved_before
 
 
 class TestACloseRecordBesideAHeldSymbolIsKept:

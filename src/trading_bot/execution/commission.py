@@ -1,0 +1,330 @@
+"""The commission-rate reader: the venue's predicted taker fee, per symbol, read hourly.
+
+**M5o P170 (H4, R-OI (1)).** The owner's ruling, verbatim: *"Rate: GET
+/api/v3/account/commission per symbol, read at boot and hourly; the predicted rate is the taker
+total (standard + tax + special)."* This module READS and HOLDS a rate. **Nothing here multiplies
+by it**: the protective quantity (R-OI (2)) and the affordability allowance (R-OI (7)) are later
+steps, so at this commit no order, no quantity and no balance check changes.
+
+**TWO SOURCES, AND THE BOOT REFUSES ONLY WHEN NEITHER ANSWERS** (reading 3 of
+``docs/M5O_CHARTER_DRAFT.md`` section 20). The per-symbol endpoint is the first source. When it
+fails, for any reason, the account endpoint's ``commissionRates.taker`` is the second, **read at
+most once per pass and shared by every symbol that needs it**. A symbol for which both fail makes
+:meth:`CommissionRateBook.read_all` raise :class:`CommissionRateUnavailableError`, naming it.
+
+**NO RATE IS EVER ASSUMED.** :meth:`CommissionRateBook.rate_for` raises for a symbol it holds none
+for. Zero is a REAL answer on Testnet (``docs/RUN_LEDGER.md`` section 120), so an unknown rate
+read as zero would size every protective leg at the whole entry and look like Testnet doing it.
+
+**"HOURLY" IS A CANDLE, NOT A TIMER** (reading 4). The bot has no timer for this
+(``_watermark_loop`` is the only one, and M5l deferred timer-driven reconciliation), so
+:meth:`CommissionRateBook.refresh_if_due` is called from every candle and acts on the first one at
+least an hour after the last read. **The ATTEMPT restarts the hour, not the success** (``M5o-319``):
+a failing endpoint costs one burst of calls an hour, not one a minute. A symbol whose refresh fails
+keeps its last good rate with a WARNING, and the method never raises.
+
+**THE WEIGHT IS RECORDED.** Both endpoints are DOCUMENTED at IP weight 20 per call
+(``docs/RUN_LEDGER.md`` section 120; nothing measured it), as :data:`COMMISSION_SYMBOL_WEIGHT` and
+:data:`COMMISSION_ACCOUNT_WEIGHT`. A failed call is counted, because the venue charges the request
+and not the answer. Every ``commission_rate_read`` line carries the ``weight`` its call spent, the
+summary line carries the pass's total, and :attr:`CommissionRateBook.weight_spent` accumulates.
+
+**EVERY CALL IS BOUNDED** by the :class:`CallBounds` it is given, which the root builds from
+``reconcile_deadline_s`` at one attempt, as for the settlement fetch. The refresh is NOT a term in
+the coherence validator: at most ``2 x 3.0 s`` on one candle an hour for the shipped two pairs,
+charged to the candle pipeline (the owner's ``M5o-073`` question, asked again in section 128).
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import TYPE_CHECKING, Final
+
+from trading_bot.core.enums import CommissionSource
+from trading_bot.core.exceptions import CommissionRateUnavailableError
+from trading_bot.core.models import CommissionRate
+from trading_bot.utils.helpers import utc_now
+from trading_bot.utils.logger import get_logger
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+    from datetime import datetime
+    from decimal import Decimal
+
+    from trading_bot.core.interfaces import ExchangeClient
+    from trading_bot.execution.dispatch_budget import CallBounds
+
+__all__ = [
+    "COMMISSION_ACCOUNT_WEIGHT",
+    "COMMISSION_REFRESH_INTERVAL",
+    "COMMISSION_SYMBOL_WEIGHT",
+    "CommissionRateBook",
+]
+
+_log = get_logger(__name__)
+
+#: ``GET /api/v3/account/commission``, IP weight per call. DOCUMENTED, not measured (section 120).
+COMMISSION_SYMBOL_WEIGHT: Final = 20
+#: ``GET /api/v3/account``, IP weight per call. DOCUMENTED, not measured (section 120).
+COMMISSION_ACCOUNT_WEIGHT: Final = 20
+#: How long a read stands before the next candle re-reads it (R-OI (1): "hourly").
+COMMISSION_REFRESH_INTERVAL: Final = timedelta(hours=1)
+
+_EVENT_READ: Final = "commission_rate_read"
+_EVENT_READ_SUMMARY: Final = "commission_rates_read"
+_EVENT_SOURCE_FAILED: Final = "commission_rate_source_failed"
+_EVENT_CHANGED: Final = "commission_rate_changed"
+_EVENT_REFRESH_FAILED: Final = "commission_rate_refresh_failed"
+_PHASE_BOOT: Final = "boot"
+_PHASE_REFRESH: Final = "refresh"
+
+
+class CommissionRateBook:
+    """The taker commission rate of each enabled symbol, read at boot and re-read hourly.
+
+    Single-threaded like the rest of the bot: it is called from the candle pipeline and from the
+    root's boot, never concurrently.
+    """
+
+    def __init__(
+        self,
+        *,
+        client: ExchangeClient,
+        symbols: Sequence[str],
+        bounds: CallBounds,
+        clock: Callable[[], datetime] = utc_now,
+        interval: timedelta = COMMISSION_REFRESH_INTERVAL,
+    ) -> None:
+        self._client = client
+        #: De-duplicated, order kept: a symbol on two timeframes is one symbol.
+        self._symbols = tuple(dict.fromkeys(symbols))
+        self._bounds = bounds
+        self._clock = clock
+        self._interval = interval
+        self._rates: dict[str, CommissionRate] = {}
+        self._last_read_at: datetime | None = None
+        self._weight_spent = 0
+
+    # -- what it holds -------------------------------------------------------
+    @property
+    def symbols(self) -> tuple[str, ...]:
+        """The symbols it reads, de-duplicated, in the order it was given them."""
+        return self._symbols
+
+    @property
+    def last_read_at(self) -> datetime | None:
+        """When the last read was ATTEMPTED (success or not), or ``None`` before the first."""
+        return self._last_read_at
+
+    @property
+    def weight_spent(self) -> int:
+        """IP weight spent by every call this book has made, failed calls included. DOCUMENTED figures."""
+        return self._weight_spent
+
+    def rate_for(self, symbol: str) -> Decimal:
+        """The held taker rate for ``symbol``.
+
+        :raises CommissionRateUnavailableError: it holds none. **Never zero for an unknown
+            symbol**: zero is a real Testnet answer and must not stand for "not read".
+        """
+        rate = self._rates.get(symbol)
+        if rate is None:
+            raise CommissionRateUnavailableError(
+                f"no commission rate is held for {symbol!r}: it was not read, or neither the "
+                "symbol endpoint nor the account endpoint answered for it"
+            )
+        return rate.taker
+
+    def source_for(self, symbol: str) -> CommissionSource:
+        """Which endpoint the held rate for ``symbol`` came from.
+
+        :raises CommissionRateUnavailableError: it holds none.
+        """
+        rate = self._rates.get(symbol)
+        if rate is None:
+            raise CommissionRateUnavailableError(f"no commission rate is held for {symbol!r}")
+        return rate.source
+
+    # -- the boot read -------------------------------------------------------
+    async def read_all(self) -> None:
+        """Read every symbol's rate once. The boot's read: it REFUSES only when no source answers.
+
+        :raises CommissionRateUnavailableError: for one or more symbols NEITHER source answered,
+            naming them. Every rate read before the refusal is held.
+        """
+        self._last_read_at = self._clock()
+        weight_before = self._weight_spent
+        found, missing = await self._read_symbols()
+        self._rates.update(found)
+        self._log_summary(_PHASE_BOOT, found=found, missing=missing, weight_before=weight_before)
+        if missing:
+            raise CommissionRateUnavailableError(
+                "no commission rate source answered for "
+                + ", ".join(missing)
+                + ": neither GET /api/v3/account/commission nor the account's commissionRates. "
+                "The bot will not size a protective quantity on a rate it does not know"
+            )
+
+    # -- the hourly refresh --------------------------------------------------
+    async def refresh_if_due(self) -> None:
+        """Re-read every rate when an hour has passed since the last attempt. **Never raises.**
+
+        The ATTEMPT restarts the hour. A symbol whose refresh fails keeps its last good rate with
+        a WARNING; a rate that changed logs one WARNING carrying the old and the new.
+        """
+        try:
+            now = self._clock()
+            if self._last_read_at is not None and now - self._last_read_at < self._interval:
+                return
+            self._last_read_at = now
+            weight_before = self._weight_spent
+            found, missing = await self._read_symbols()
+            for symbol, rate in found.items():
+                previous = self._rates.get(symbol)
+                self._rates[symbol] = rate
+                if previous is not None and previous.taker != rate.taker:
+                    _log.warning(
+                        "%s: the commission rate changed from %s to %s",
+                        symbol,
+                        previous.taker,
+                        rate.taker,
+                        extra={
+                            "event": _EVENT_CHANGED,
+                            "symbol": symbol,
+                            "previous": previous.taker,
+                            "rate": rate.taker,
+                            "source": rate.source.value,
+                        },
+                    )
+            for symbol in missing:
+                held = self._rates.get(symbol)
+                _log.warning(
+                    "%s: the commission rate could not be refreshed; %s",
+                    symbol,
+                    "the last good rate is kept" if held is not None else "no rate is held",
+                    extra={
+                        "event": _EVENT_REFRESH_FAILED,
+                        "symbol": symbol,
+                        "kept_rate": None if held is None else held.taker,
+                    },
+                )
+            self._log_summary(
+                _PHASE_REFRESH, found=found, missing=missing, weight_before=weight_before
+            )
+        except Exception as exc:  # a refresh must never stop the candle pipeline
+            _log.error(
+                "The commission-rate refresh failed unexpectedly; the held rates are kept",
+                extra={
+                    "event": _EVENT_REFRESH_FAILED,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+
+    # -- one read of every symbol -------------------------------------------
+    async def _read_symbols(self) -> tuple[dict[str, CommissionRate], tuple[str, ...]]:
+        """Each symbol from its own endpoint, else from the account's, which is read at most once."""
+        found: dict[str, CommissionRate] = {}
+        missing: list[str] = []
+        account: CommissionRate | None = None
+        account_tried = False
+        for symbol in self._symbols:
+            rate = await self._try_symbol(symbol)
+            if rate is None:
+                account_weight = 0
+                if not account_tried:
+                    account_tried = True
+                    account = await self._try_account()
+                    account_weight = COMMISSION_ACCOUNT_WEIGHT
+                if account is None:
+                    missing.append(symbol)
+                    continue
+                rate = CommissionRate(
+                    symbol=symbol, taker=account.taker, source=CommissionSource.ACCOUNT_ENDPOINT
+                )
+                # The weight is spent by the call that supplied it; a symbol that reuses an
+                # answer already read spent none of its own.
+                self._log_read(rate, weight=account_weight)
+            else:
+                self._log_read(rate, weight=COMMISSION_SYMBOL_WEIGHT)
+            found[symbol] = rate
+        return found, tuple(missing)
+
+    async def _try_symbol(self, symbol: str) -> CommissionRate | None:
+        self._weight_spent += COMMISSION_SYMBOL_WEIGHT
+        try:
+            return await self._client.get_commission_rate(
+                symbol, timeout_s=self._bounds.timeout_s, attempts=self._bounds.attempts
+            )
+        except Exception as exc:
+            self._log_source_failed(
+                symbol, CommissionSource.SYMBOL_ENDPOINT, COMMISSION_SYMBOL_WEIGHT, exc
+            )
+            return None
+
+    async def _try_account(self) -> CommissionRate | None:
+        self._weight_spent += COMMISSION_ACCOUNT_WEIGHT
+        try:
+            return await self._client.get_account_commission_rate(
+                timeout_s=self._bounds.timeout_s, attempts=self._bounds.attempts
+            )
+        except Exception as exc:
+            self._log_source_failed(
+                None, CommissionSource.ACCOUNT_ENDPOINT, COMMISSION_ACCOUNT_WEIGHT, exc
+            )
+            return None
+
+    # -- the lines -----------------------------------------------------------
+    @staticmethod
+    def _log_read(rate: CommissionRate, *, weight: int) -> None:
+        _log.info(
+            "%s: commission rate %s from the %s",
+            rate.symbol,
+            rate.taker,
+            rate.source.value,
+            extra={
+                "event": _EVENT_READ,
+                "symbol": rate.symbol,
+                "rate": rate.taker,
+                "source": rate.source.value,
+                "weight": weight,
+            },
+        )
+
+    @staticmethod
+    def _log_source_failed(
+        symbol: str | None, source: CommissionSource, weight: int, exc: Exception
+    ) -> None:
+        _log.warning(
+            "A commission-rate source failed",
+            extra={
+                "event": _EVENT_SOURCE_FAILED,
+                "symbol": symbol,
+                "source": source.value,
+                "weight": weight,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+
+    def _log_summary(
+        self,
+        phase: str,
+        *,
+        found: dict[str, CommissionRate],
+        missing: tuple[str, ...],
+        weight_before: int,
+    ) -> None:
+        _log.info(
+            "Commission rates read: %d held, %d missing",
+            len(found),
+            len(missing),
+            extra={
+                "event": _EVENT_READ_SUMMARY,
+                "phase": phase,
+                "read": len(found),
+                "missing": len(missing),
+                "weight": self._weight_spent - weight_before,
+                "weight_total": self._weight_spent,
+            },
+        )

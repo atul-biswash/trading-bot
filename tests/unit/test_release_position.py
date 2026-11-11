@@ -43,7 +43,15 @@ from tests.unit.test_restoration import (
 from trading_bot.core.enums import OrderStatus
 from trading_bot.core.exceptions import ExchangeConnectionError, OrderNotFoundError
 from trading_bot.core.interfaces import ExchangeClient
-from trading_bot.core.models import Balance, Fee, HeldExit, Order, OrderList, SymbolInfo
+from trading_bot.core.models import (
+    Balance,
+    CommissionRate,
+    Fee,
+    HeldExit,
+    Order,
+    OrderList,
+    SymbolInfo,
+)
 from trading_bot.exchange.ids import list_client_order_id
 from trading_bot.execution.booking_line import hold_fields
 from trading_bot.persistence import store
@@ -146,6 +154,13 @@ class ReadOnlyClient(ExchangeClient):
     async def get_all_orders(self, symbol: str, **_kwargs: Any) -> list[Order]:
         # R-OG-2 (e): abstract on the port, and the release tool's preview never lists orders.
         raise NotImplementedError("the release tool's preview does not list recent orders")
+
+    async def get_commission_rate(self, symbol: str, **_kwargs: Any) -> CommissionRate:
+        # M5o P170 (H4): abstract on the port, and the release tool never reads a rate.
+        return self._unused("get_commission_rate")  # type: ignore[no-any-return]
+
+    async def get_account_commission_rate(self, **_kwargs: Any) -> CommissionRate:
+        return self._unused("get_account_commission_rate")  # type: ignore[no-any-return]
 
     async def get_order(
         self,

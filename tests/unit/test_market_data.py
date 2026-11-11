@@ -28,6 +28,7 @@ from trading_bot.core.interfaces import CandleHandler, ExchangeClient, MarketDat
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     Order,
     OrderList,
     OrderRequest,
@@ -192,6 +193,17 @@ class FakeExchangeClient(ExchangeClient):
         timeout_s: float | None = None,
         attempts: int | None = None,
     ) -> list[OrderList]:
+        raise NotImplementedError
+
+    async def get_commission_rate(  # pragma: no cover
+        self, symbol: str, **_kwargs: object
+    ) -> CommissionRate:
+        # M5o P170 (H4): the port method is abstract, so a double that is not asked for it refuses.
+        raise NotImplementedError
+
+    async def get_account_commission_rate(  # pragma: no cover
+        self, **_kwargs: object
+    ) -> CommissionRate:
         raise NotImplementedError
 
     async def get_all_orders(  # pragma: no cover

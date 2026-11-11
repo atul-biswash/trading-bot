@@ -49,6 +49,8 @@ Boot order: all I/O before any socket exists
 2. Pair contexts -- the *pure* duplicate-symbol check first, so a config
    mistake costs no network round trip, then one ``get_symbol_info`` per
    distinct symbol.
+2a. (M5o P170, H4.) The commission rate of every enabled symbol, read once, and the eighth
+   boot refusal if neither source answers for one. Before any restored state is read or written.
 3. One ``get_balances``, shared by steps 3a and 4 -- two reads could disagree
    if a balance moved between them.
 3a. Portfolio, seeded from that snapshot **and from step 0a's ledger** -- the
@@ -94,6 +96,15 @@ the two it misses are of DIFFERENT kinds: one is a refusal this file does not
 write, the other is not a ``ConfigError`` at all -- nothing is wrong with the
 configuration, and telling an operator to check ``config.yaml`` would send them
 to the wrong file. Both are refusals; neither is greppable from here.
+
+**ANNOTATED AT M5o P170 (H4, R-OI (1)): "SEVEN" IS NO LONGER THE COUNT.** An EIGHTH refusal
+exists: :class:`~trading_bot.core.exceptions.CommissionRateUnavailableError`, raised by
+``CommissionRateBook.read_all`` right after the quote-asset check when neither the per-symbol
+commission endpoint nor the account's ``commissionRates`` answers for an enabled symbol. It
+propagates out of that call, like the unknown symbol and the corrupt store, and it is not a
+``ConfigError`` for the same reason. It precedes every restored-state read and write, so it changes
+nothing on disk. (Later refusals this docstring does not count -- the held and unresolvable
+records -- were added by M5l and M5o and are listed where they are raised.)
 
 Ownership: this root closes the client unconditionally
 ------------------------------------------------------
@@ -204,6 +215,7 @@ from trading_bot.execution.booking_line import (
     quote_total_fields,
     settlement_fields,
 )
+from trading_bot.execution.commission import CommissionRateBook
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.executor import (
     OrderExecutor,
@@ -393,6 +405,9 @@ class LiveSystem:
     #: Defaults, so a caller that builds the dataclass by hand is unchanged.
     watermark: asyncio.Task[None] | None = None
     save_state: Callable[[], None] | None = None
+    #: M5o P170 (H4, R-OI (1)): each enabled symbol's predicted taker commission rate, read at
+    #: boot and re-read hourly by the reconciliation driver. Nothing multiplies by it yet.
+    commission_rates: CommissionRateBook | None = None
 
 
 # --------------------------------------------------------------------------
@@ -3274,6 +3289,16 @@ async def live_system(
         # says what each is quoted in, and ahead of the account read, the store's
         # resolution and both snapshots -- the first places a quote asset is used.
         _require_one_quote_asset(pairs, settings.config.trading.base_currency)
+        # M5o P170 (H4, R-OI (1)): THE COMMISSION RATE OF EVERY ENABLED SYMBOL, read here and
+        # nowhere later at boot, so the EIGHTH boot refusal -- neither rate source answered for a
+        # symbol -- changes nothing on disk (no restored state has been touched) and opens no
+        # socket. Nothing multiplies by the rate yet; the refresh rides the reconciliation driver.
+        commission_rates = CommissionRateBook(
+            client=resolved_client,
+            symbols=tuple(pairs),
+            bounds=CallBounds(timeout_s=settings.config.risk.reconcile_deadline_s, attempts=1),
+        )
+        await commission_rates.read_all()
         # ONE account read, shared by both consumers below. The saved round trip
         # is the smaller half: two reads could disagree if a balance moved
         # between them, and the seeded portfolio and the unmanaged-holdings
@@ -3775,6 +3800,8 @@ async def live_system(
                     # without a ledger". It books one now, and `_persist_pending` reads the
                     # ledger live, so the same write carries the part's figure.)
                     persist_positions=lambda: _persist_pending(executor.pending_records()),
+                    # M5o P170 (H4, R-OI (1)): the hourly rate refresh rides this handler.
+                    commission_rates=commission_rates,
                 )
                 provider.on_candle(reconciler)
                 # Subscriber ONE: Option 4 resolution, after the reconciler and
@@ -3832,6 +3859,7 @@ async def live_system(
                     executor=executor,
                     watermark=watermark,
                     save_state=_save_state,
+                    commission_rates=commission_rates,
                 )
             finally:
                 if watermark is not None:

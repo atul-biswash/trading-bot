@@ -21,6 +21,7 @@ from trading_bot.core.assessment import RiskAssessment
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     Order,
     OrderList,
     OrderRequest,
@@ -357,6 +358,49 @@ class ExchangeClient(ABC):
             ``'Unknown order sent.'`` of a leg, and it surfaced as a bare
             ``OrderError``. C35 maps it here too. What survives: everything
             above.)
+        """
+        ...
+
+    @abstractmethod
+    async def get_commission_rate(
+        self,
+        symbol: str,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        """The taker commission rate the venue reports for ``symbol``. M5o P170 (H4, R-OI (1)).
+
+        ``GET /api/v3/account/commission``, **DOCUMENTED** at IP weight 20 and MEASURED on Testnet
+        to answer with every rate at ``0.00000000`` (``docs/RUN_LEDGER.md`` section 120). The
+        returned :attr:`~trading_bot.core.models.CommissionRate.taker` is the SUM of the standard,
+        tax and special taker rates, with ``source`` ``SYMBOL_ENDPOINT``. The BNB-discount object
+        is not applied: the settled fill's own fee asset is the authority on fee mode (R-OI (6)).
+
+        ``timeout_s`` and ``attempts`` bound one call, as on :meth:`get_own_open_orders`. A
+        read, idempotent.
+
+        :raises ExchangeAPIError: the venue's answer lacks a section the total needs, carries an
+            unparseable figure, or a total outside ``[0, 1)``; refused, never defaulted.
+        """
+        ...
+
+    @abstractmethod
+    async def get_account_commission_rate(
+        self,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        """The account's taker commission rate: the FALLBACK source. M5o P170 (H4, R-OI (1)).
+
+        ``GET /api/v3/account``, **DOCUMENTED** at IP weight 20, its ``commissionRates.taker``,
+        with ``source`` ``ACCOUNT_ENDPOINT`` and ``symbol`` ``None`` (the account answers for the
+        account and not for a pair). The reader falls back to it when the per-symbol endpoint is
+        missing or failing. Nothing here applies a BNB discount, and nothing says the account
+        rate equals a symbol's: it is the best figure available when the first source is not.
+
+        :raises ExchangeAPIError: as :meth:`get_commission_rate`.
         """
         ...
 

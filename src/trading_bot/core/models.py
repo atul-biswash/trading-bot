@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from trading_bot.core.enums import (
+    CommissionSource,
     EntrySettlementState,
     OrderSide,
     OrderStatus,
@@ -593,6 +594,33 @@ class Fee(_Frozen):
 
     amount: Money
     asset: str = Field(min_length=1)
+
+
+class CommissionRate(_Frozen):
+    """The venue's taker commission rate for a symbol, as a fraction, and where it was read from.
+
+    **M5o P170 (H4, R-OI (1)).** ``taker`` is the TOTAL taker rate: for the per-symbol endpoint the
+    sum of the standard, tax and special taker rates, and for the account endpoint its
+    ``commissionRates.taker``. It is a PREDICTION of the fee a taker fill will be charged, and the
+    settled fill's own fee is the authority (R-OI (3), (6)): the BNB-discount object is therefore
+    not applied here. It is a ``Money`` field because it is multiplied by money and the float guard
+    must refuse it, and it is refused unless ``0 <= taker < 1``: a rate of one or more makes
+    ``1 - rate`` non-positive, so netting a quantity by it would size a leg at nothing or below.
+
+    ``symbol`` is ``None`` for the account endpoint, which answers for the account and not for a
+    pair; the reader attaches the symbol it was asked about. Zero is a real answer: every rate on
+    Testnet is ``0.00000000`` (``docs/RUN_LEDGER.md`` section 120).
+    """
+
+    symbol: str | None
+    taker: Money
+    source: CommissionSource
+
+    @model_validator(mode="after")
+    def _check_rate(self) -> CommissionRate:
+        if not (Decimal(0) <= self.taker < Decimal(1)):
+            raise ValueError(f"a commission rate must satisfy 0 <= rate < 1, got {self.taker}")
+        return self
 
 
 class Trade(_Frozen):

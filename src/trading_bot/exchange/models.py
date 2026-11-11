@@ -42,9 +42,9 @@ from binance.exceptions import (
     BinanceOrderException,
     BinanceRequestException,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from trading_bot.core.enums import OrderSide, OrderStatus, OrderType, TimeInForce
+from trading_bot.core.enums import CommissionSource, OrderSide, OrderStatus, OrderType, TimeInForce
 from trading_bot.core.exceptions import (
     ClientFilterRejectedError,
     ClientOrderError,
@@ -64,6 +64,7 @@ from trading_bot.core.exceptions import (
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     Fee,
     MarketLotSize,
     Money,
@@ -370,6 +371,94 @@ def to_trades(raw: Sequence[dict[str, Any]]) -> list[Trade]:
     indistinguishable from a translation failure.
     """
     return [to_trade(fill) for fill in to_venue_fills(raw)]
+
+
+# --------------------------------------------------------------------------
+# Commission rates (M5o P170, H4, R-OI (1))
+# --------------------------------------------------------------------------
+class _TakerRates(BaseModel):
+    """The three taker rates of one ``account/commission`` answer, each a ``Money`` field.
+
+    A private carrier whose only job is to put each raw venue STRING through the float guard
+    before anything adds them: ``_dec`` of a float would reach a ``Money`` field as a ``Decimal``
+    and the guard would never see the float (the same reason :class:`VenueFill` takes the raw
+    string). The sum is taken after validation, so it is exact.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    standard: Money
+    tax: Money
+    special: Money
+
+
+def _taker_of(raw: dict[str, Any], section: str, where: str) -> Any:
+    """``raw[section]["taker"]`` by subscript: a missing section or key REFUSES, it never defaults.
+
+    A default of zero here would size every protective leg as though no commission were charged,
+    and would look like a Testnet answer, where zero is real.
+    """
+    try:
+        return raw[section]["taker"]
+    except (KeyError, TypeError) as exc:
+        raise ExchangeAPIError(
+            f"Malformed commission record {where}: missing {section}.taker"
+        ) from exc
+
+
+def to_commission_rate(raw: dict[str, Any]) -> CommissionRate:
+    """Map a ``GET /api/v3/account/commission`` answer to the domain's :class:`CommissionRate`.
+
+    **THE TAKER TOTAL IS STANDARD + TAX + SPECIAL**, each read by subscript from its own section
+    (R-OI (1): *"the predicted rate is the taker total (standard + tax + special)"*). The maker,
+    buyer and seller rates are not read: a fill at the limit price of a marketable entry takes,
+    and nothing here predicts a maker fill. The ``discount`` object is not applied (R-OI (6)).
+
+    :raises ExchangeAPIError: the answer omits ``symbol`` or a taker rate, carries a figure that
+        is not a decimal string, or a total outside ``[0, 1)``.
+    """
+    try:
+        symbol = str(raw["symbol"])
+    except KeyError as exc:
+        raise ExchangeAPIError("Malformed commission record: missing symbol") from exc
+    where = f"for {symbol!r}"
+    try:
+        rates = _TakerRates(
+            standard=_taker_of(raw, "standardCommission", where),
+            tax=_taker_of(raw, "taxCommission", where),
+            special=_taker_of(raw, "specialCommission", where),
+        )
+        return CommissionRate(
+            symbol=symbol,
+            taker=rates.standard + rates.tax + rates.special,
+            source=CommissionSource.SYMBOL_ENDPOINT,
+        )
+    except ValidationError as exc:
+        raise ExchangeAPIError(
+            f"Malformed commission record {where}: {exc.errors()[0]['msg']}"
+        ) from exc
+
+
+def to_account_commission_rate(raw: dict[str, Any]) -> CommissionRate:
+    """Map a ``GET /api/v3/account`` answer to the fallback :class:`CommissionRate`.
+
+    Its ``commissionRates.taker`` and nothing else; ``symbol`` is ``None`` because the account
+    answers for the account. The four legacy integer fields (``takerCommission`` and its kin) are
+    not read: they are basis points as integers and the dictionary form is the exact one.
+
+    :raises ExchangeAPIError: as :func:`to_commission_rate`.
+    """
+    where = "from the account"
+    try:
+        return CommissionRate(
+            symbol=None,
+            taker=_taker_of(raw, "commissionRates", where),
+            source=CommissionSource.ACCOUNT_ENDPOINT,
+        )
+    except ValidationError as exc:
+        raise ExchangeAPIError(
+            f"Malformed commission record {where}: {exc.errors()[0]['msg']}"
+        ) from exc
 
 
 # --------------------------------------------------------------------------

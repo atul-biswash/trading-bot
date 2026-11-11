@@ -126,6 +126,19 @@ class ExchangeConnectionError(ExchangeError):
     """Network/transport failure talking to the exchange."""
 
 
+class CommissionRateUnavailableError(ExchangeError):
+    """No commission rate is known for a symbol: neither venue source answered, or none was read.
+
+    **M5o P170 (H4, R-OI (1)).** Raised by ``CommissionRateBook.read_all`` at boot, naming the
+    symbols for which NEITHER the per-symbol endpoint nor the account endpoint answered, and by
+    ``CommissionRateBook.rate_for`` for a symbol the book holds no rate for. **Deliberately not a
+    :class:`ConfigError`**: nothing is wrong with ``config.yaml``, and pointing an operator at it
+    would send them to the wrong file. It refuses rather than assumes, because a rate of zero is a
+    real answer on Testnet and an unknown rate read as zero would size every protective leg at the
+    whole entry.
+    """
+
+
 class ClientRefusalError(TradingBotError):
     """Marker: this refusal was computed HERE; no request left the process.
 

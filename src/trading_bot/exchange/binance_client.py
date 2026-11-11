@@ -30,6 +30,7 @@ from trading_bot.core.exceptions import (
 from trading_bot.core.models import (
     Balance,
     Candle,
+    CommissionRate,
     Order,
     OrderList,
     OrderRequest,
@@ -47,8 +48,10 @@ from trading_bot.exchange.models import (
     order_request_to_params,
     oto_request_to_params,
     otoco_request_to_params,
+    to_account_commission_rate,
     to_balances,
     to_candles,
+    to_commission_rate,
     to_order,
     to_order_list,
     to_symbol_info,
@@ -101,6 +104,9 @@ class _AsyncBinanceAPI(Protocol):
     #: python-binance 1.0.37.
     async def v3_delete_order_list(self, **params: Any) -> dict[str, Any]: ...
     async def v3_get_order(self, **params: Any) -> dict[str, Any]: ...
+
+    #: ``GET /api/v3/account/commission``, signed (M5o P170, H4). MEASURED from python-binance.
+    async def v3_get_account_commission(self, **params: Any) -> dict[str, Any]: ...
     async def v3_get_all_order_list(self, **params: Any) -> list[dict[str, Any]]: ...
     async def get_open_orders(self, **params: Any) -> list[dict[str, Any]]: ...
     async def get_my_trades(self, **params: Any) -> list[dict[str, Any]]: ...
@@ -798,6 +804,49 @@ class BinanceClient(BaseExchangeClient):
             **self._with_call_timeout(params, timeout_s),
         )
         return to_trades(raw)
+
+    # -- commission rates (M5o P170, H4, R-OI (1)) --------------------------
+    async def get_commission_rate(
+        self,
+        symbol: str,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        """The taker rate ``GET /api/v3/account/commission`` reports for ``symbol``. See the port.
+
+        Signed, ``symbol`` and ``recvWindow`` only. A read, so ``_call``'s default policy applies;
+        ``timeout_s`` and ``attempts`` bound one call as on :meth:`get_my_trades`. **UNMEASURED
+        here: that a signed GET on this route accepts the per-call timeout channel**, which
+        :meth:`_with_call_timeout` documents for the library's request path in general and which
+        every signed GET in this adapter already uses.
+        """
+        params: dict[str, Any] = {"symbol": symbol, "recvWindow": self._recv_window}
+        raw = await self._call(
+            self._client.v3_get_account_commission,
+            attempts=attempts,
+            **self._with_call_timeout(params, timeout_s),
+        )
+        return to_commission_rate(raw)
+
+    async def get_account_commission_rate(
+        self,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> CommissionRate:
+        """The account's taker rate, from ``GET /api/v3/account``: the fallback. See the port.
+
+        :meth:`get_balances` reads the same endpoint with no bounds; this takes them, because the
+        caller (the hourly refresh) has a deadline to keep.
+        """
+        params: dict[str, Any] = {"recvWindow": self._recv_window}
+        raw = await self._call(
+            self._client.get_account,
+            attempts=attempts,
+            **self._with_call_timeout(params, timeout_s),
+        )
+        return to_account_commission_rate(raw)
 
     # -- lifecycle ----------------------------------------------------------
     async def ping(self) -> None:
