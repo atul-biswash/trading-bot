@@ -10927,3 +10927,87 @@ Steps 1 and 2 of the resume prompt are done (the slip recorded in section 124; t
 - `M5o-313`: the survey's worktree baseline was 627 passed with no failure, and its import proof resolved `trading_bot` and `tests` inside the worktree; the kill counts in section 2 are therefore failures present under the mutation and absent at baseline. MEASURED.
 - `M5o-314`: `r2`'s extra kill is a reach error of the shape *"reason from what a thing reaches, never from what it is for"*: the prediction took the branch to be the zero-base branch, and once its `exited > 0` guard is replaced it is reached by any sub-step total. MEASURED for the kill; REASONED for the diagnosis.
 - `M5o-315`: P170 stands at step 3(a) complete and 3(b) to 3(e) unbegun at `c03375f`, with the tree consistent and the live block unchanged. MEASURED.
+
+## 128. M5o P170 H4, step 3(b): the commission-rate reader -- design and predictions, before any code (P170 resume 2, C10)
+
+Written at HEAD `cfd8e28`, before any `src/`, `tests/` or `scripts/` file is edited for this step. The design is R-OI (1) with the readings of `docs/M5O_CHARTER_DRAFT.md` section 20 (readings 2, 3 and 4), which are the executing session's and the owner's to overrule. **3(b) reads a rate and holds it; nothing yet multiplies by it.** The protective quantity (R-OI 2) is 3(c) and the affordability allowance (R-OI 7) is 3(e), so at the end of 3(b) no order, no quantity and no balance check changes.
+
+### 1. The design
+
+- **Domain (`core/`).** `CommissionRate` (frozen; `symbol: str | None`, `taker: Money`, `source: CommissionSource`), refused unless `0 <= taker < 1` (a rate of one or more makes `1 - rate` non-positive, and netting by it would size a leg at nothing or below). `CommissionSource` is a `str, Enum` with the two members something writes: `SYMBOL_ENDPOINT` and `ACCOUNT_ENDPOINT`. `CommissionRateUnavailableError(ExchangeError)`: not a `ConfigError`, because nothing is wrong with the configuration.
+- **Port (`core/interfaces.py`), two abstract methods**, signatures matched to `get_own_open_orders`: `get_commission_rate(symbol, *, timeout_s, attempts)` and `get_account_commission_rate(*, timeout_s, attempts)`. Both idempotent reads. The adapter implements them; the replay client refuses them by name (a backtest has no account), as it refuses `get_my_trades`; the four test fakes implement them.
+- **Adapter (`exchange/`).** `GET /api/v3/account/commission` through `v3_get_account_commission(symbol=, recvWindow=)`, and `GET /api/v3/account` through the existing `get_account`, each through `_call` with the per-call bound. **The mapper reads each of `standardCommission`, `taxCommission` and `specialCommission` by subscript and sums their `taker` strings as `Money`** (the raw string reaches the guard, as `VenueFill` does); a missing section or key, an unparseable string or a total outside `[0, 1)` is an `ExchangeAPIError`, never a default. The account source is `commissionRates.taker`. Neither applies the BNB `discount` object (R-OI 6: the settled fee's asset is the authority on fee mode).
+- **The reader (`execution/commission.py`), `CommissionRateBook`.**
+  - `read_all()` at boot: per enabled symbol, the symbol endpoint first; on ANY failure of it, a WARNING and the account endpoint, **read at most once per `read_all` and shared by every symbol that needs it**; **it raises `CommissionRateUnavailableError` naming the symbols for which neither source answered, and only then** (R-OI: *"the boot refuses only if no rate source exists"*).
+  - `rate_for(symbol)`: the rate held, or `CommissionRateUnavailableError` for a symbol it holds none for. **It never returns zero for an unknown symbol**: a rate of zero is a real answer on Testnet, and an unknown one that read as zero would size every protective leg at the whole entry.
+  - `refresh_if_due()`: re-reads every symbol when `clock() - last_read_at >= 3600 s` (reading 4: *the first candle at least one hour after the last read*, there being no timer); **the ATTEMPT restarts the hour, not the success**, so a failing endpoint costs one burst an hour and not one a minute; a symbol whose refresh fails keeps its last good rate with a WARNING; a rate that changed logs one WARNING with the old and the new; **it never raises**.
+  - **Every call is bounded** by `CallBounds(timeout_s=reconcile_deadline_s, attempts=1)`, the settlement fetch's bound, and is not a term in the coherence validator (the owner's `M5o-073` question, asked again below).
+  - **The weight is recorded**: DOCUMENTED at 20 per call for both endpoints (section 120), as the constants `COMMISSION_SYMBOL_WEIGHT` and `COMMISSION_ACCOUNT_WEIGHT`, carried as `weight` on every `commission_rate_read` line and summed in `weight_spent`.
+- **Wiring (`engine/modes.py`, `execution/reconciliation_driver.py`).** The root builds the book over `tuple(pairs)` and runs `read_all()` **ahead of every restored-state read and write** (a refusal then changes nothing on disk) and ahead of any socket, so it is an eighth boot refusal. `LiveSystem` gains `commission_rates` (defaulted, last). **The refresh is called from the top of `ReconciliationDriver.__call__`, behind an optional `commission_rates=None` constructor argument**, and not as a fourth candle subscriber: `test_candle_subscribers_run_reconcile_then_resolve_then_decide` pins the engine's hook at index 2, and moving it needs an owner's overturn that no ruling names. The driver is subscriber zero, so the refresh precedes the executor's decision on the same bar.
+
+### 2. The fixtures
+
+| # | Fixture | Where | Predicted |
+|---|---|---|---|
+| F1 | zero rates (Testnet) | book, mapper | taker `0`, `source` symbol, weight 20 per call; the mapper reads three zero sections to `Decimal("0")` |
+| F2 | non-zero rates | mapper, adapter | standard `0.00075000` + tax `0.00010000` + special `0.00005000` = **`0.00090000`** exactly, maker deliberately different so reading the wrong key is visible |
+| F3 | the symbol endpoint fails at boot | book | the account endpoint's `commissionRates.taker` is used for the symbol, source `ACCOUNT_ENDPOINT`; **one** account call serves two failing symbols; weight is two symbol calls (40, counted although they failed, since a refused request still costs the venue's weight) plus one account call (20) = **60** |
+| F4 | neither source answers for one symbol | book, boot | `CommissionRateUnavailableError` naming that symbol only; at the root, the boot refuses before any socket and writes nothing |
+| F5 | the hourly refresh changes the rate between entries | book | before the hour: no call, the old rate; at exactly the hour: the new rate and one `commission_rate_changed` WARNING carrying both |
+| F6 | a refresh that fails | book | the last good rate kept, one WARNING, **and no second attempt on the next minute** |
+| F7 | the weight | book | boot of two symbols **40**; with one fallback **60**; one refresh of two symbols adds **40** |
+| F8 | the bound | book | every call carries `timeout_s=3.0` and `attempts=1` (the shipped `reconcile_deadline_s`) |
+| F9 | an unknown symbol | book | `rate_for` raises; it does not return zero |
+| F10 | the driver | driver | with a book: refreshed once per call, before the pass; without: unchanged; a book that raises cannot stop the pass |
+
+### 3. Mutations, predicted before any of it is written
+
+Names are the survey's labels. "Kills" are counts of failing tests by the fixture above; the tests are not yet written, so **by `M5e-051` they are re-derived at the green baseline and the re-derivation binds.**
+
+| Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|
+| `c1-drop-tax` | the mapper sums standard and special only | F2 at the mapper and at the adapter = **2** | every zero-rate test (the tax section is zero there) |
+| `c2-maker-for-taker` | the symbol mapper reads `maker` | F2 at the mapper and at the adapter = **2** | the account mapper test (a separate function) |
+| `c3-no-fallback` | the book re-raises when the symbol endpoint fails | F3, F7's fallback case = **2** | F4 (it raises either way) |
+| `c4-no-refusal` | `read_all` returns instead of raising when neither source answers | F4 at the book, F4 at the root = **2** | F9 (separate method) |
+| `c5-strict-hour` | the refresh test is `>` and not `>=` | F5's exact-hour case = **1** | F6 |
+| `c6-success-restarts-the-hour` | `last_read_at` moves only on success | F6 = **1** | F5 |
+| `c7-drop-last-good` | a failed refresh deletes the held rate | F6 = **1** | F5 |
+| `c8-no-weight` | `weight_spent` is never summed | F7 = **1** | the line's own `weight` field is asserted in F1, so it kills F1 as well if the field is dropped (`c8b`, not run) |
+| `c9-unbounded` | the calls omit `timeout_s` and `attempts` | F8 = **1** | every other book test |
+| `c10-no-driver-refresh` | the driver never calls the book | F10's with-a-book case = **1** | F10's without-a-book case |
+| `c11-no-boot-read` | the root builds the book and never calls `read_all` | F4 at the root, the root's holds-a-rate test = **2** | every book test |
+| `c12-accept-one` | the `CommissionRate` bound is `0 <= taker <= 1` | the boundary test (taker `1`) = **1** | every other model test |
+| `c13-unknown-is-zero` | `rate_for` returns `0` for an unknown symbol | F9 = **1** | the book tests that read a known symbol |
+| `c14-silent-change` | the changed-rate WARNING is dropped | F5's line assertion = **1** | F6 |
+
+**Fixture expressiveness, checked before predicting.** `c1` and `c2` need a fixture whose tax section and maker differ from the standard taker: F2 is built that way, and the zero-rate fixture F1 cannot see either. `c5` needs the exact-hour case: F5 steps the clock to exactly 3600 s and to 3599 s. `c7` needs the assertion to read the rate after the failed refresh, not only the warning: F6 reads both. `c13` needs a symbol the book was not built over.
+
+### 4. The questions this section puts to the owner
+
+1. **`M5o-073` again.** The boot read costs at most 6 s of latency before a socket, which is free. The hourly refresh costs at most `2 x 3.0 = 6.0 s` on one candle an hour (two symbols, the account fallback adding 3.0 s per failing symbol's worth at most once), charged to the candle pipeline, and is **not** a term in the coherence validator. Is that accepted, or is a term wanted?
+2. **The attempt restarts the hour.** A failing endpoint is tried once an hour. The alternative, retrying each candle, is up to 60 times the weight on an outage. Reading 4 did not say; this section chooses the hourly attempt.
+
+### 5. Arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over `docs/NEXT_MILESTONE.md`, `CLAUDE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md`, `docs/M5O_CHARTER_DRAFT.md` and `docs/M5_NUMBERS.md`, filtered for the sites 3(b) edits (`live_system`, `ReconciliationDriver`, `ExchangeClient`, `interfaces`, `get_balances`, `binance_client`, `replay`, `LiveSystem`, `coherence`, `reconcile_deadline_s`, `exchange/models`, `core/models`, `core/enums`, `core/exceptions`). **The five documents other than `NEXT_MILESTONE.md` hold no arming condition naming any of them.** In `NEXT_MILESTONE.md` the filter lists nine conditions, each read by content:
+
+| Condition (by its trigger) | Fired by 3(b)? |
+|---|---|
+| a rename of `_EVENT_CLOSE_BOOKED`, `_EVENT_PLACED`, `_EVENT_BOOKED` or `_EVENT_EXIT_BOOKED` | No: 3(b) renames none of them. REAFFIRMED |
+| an edit to `main` in `scripts/download_data.py` or a start time added to `ExchangeClient.get_klines` | No: 3(b) adds two methods to `ExchangeClient` and leaves `get_klines` alone. REAFFIRMED |
+| a change to what `PersistedState` persists, or to `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` | **No at 3(b), YES at 3(c)** (schema 10 changes what `PersistedState` persists). REAFFIRMED here; to be annotated in 3(c) |
+| an edit to `_snapshot_live_order_lists`, `settlement_fields` or `DispatchBudget` (the test named in it) | No. REAFFIRMED |
+| an edit to `ReconciliationBudget` | No: 3(b) edits `ReconciliationDriver.__init__` and `__call__` and not the budget. REAFFIRMED |
+| an edit to `reconcile_open_positions` or `_report` | No. REAFFIRMED |
+| a change to `PendingCloseRecord`, or to `_persist_pending` in `engine/modes.py` | No. REAFFIRMED |
+| an edit to `_dec` or `_opt_dec` in `exchange/models.py` | No: 3(b) adds mappers to that file and leaves both helpers alone. REAFFIRMED |
+| (the first listed again under `execution/reconciliation_driver.py`) | No |
+
+### 6. Findings recorded by this section
+
+- `M5o-316`: 3(b) is designed as a port pair, a summing mapper, a `CommissionRateBook` with a boot read that refuses only when neither source answers, an hourly refresh called from the reconciliation driver, and a recorded weight of 20 per call; nothing yet multiplies by the rate. REASONED.
+- `M5o-317`: the refresh is wired into `ReconciliationDriver.__call__` and not as a fourth candle subscriber, because `test_candle_subscribers_run_reconcile_then_resolve_then_decide` pins the engine's hook at index 2 and no ruling names its overturn. REASONED, with the test MEASURED.
+- `M5o-318`: `rate_for` raises for a symbol it holds no rate for and never returns zero, because zero is a real Testnet answer and an unknown rate read as zero would size every protective leg at the whole entry. REASONED.
+- `M5o-319`: the attempt, not the success, restarts the hour, so an outage costs one burst an hour; reading 4 is silent on it. REASONED.
+- `M5o-320`: fourteen mutations are predicted at one to three kills each before any test exists. The predictions are made at report time and are invalidated by writing the tests (`M5e-051`).
