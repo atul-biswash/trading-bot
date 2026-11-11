@@ -10631,3 +10631,70 @@ Q1 feeds Q2 (the pending quantity is a function of the rate) and `M5o-259` (the 
 - `M5o-282`: a restart with free base below a record's ordered quantity by a fee refuses the boot for that record (`restoration.py:849`, `:866`), so direction A already breaks a boot path in the code as it stands. MEASURED by reading the branch, on the REASONED premise that a fee is deducted from the base received.
 - `M5o-284`: recording the position at a netted quantity while the protective legs rest at the ordered one makes `classify_protection` report `DIVERGED` for every healthy position (`reconciliation.py:376`, fed by `:704`), so Q3 A and Q4 A cannot ship before Q2's protective quantity or without the classifier comparing a leg with the protective quantity. REASONED from the comparison at `reconciliation.py:376`.
 - `M5o-283`: the base received by an entry is derivable after the fill from the settlement's base commission, with no rate and no balance read, because H1 and H3 record it to the venue's exponent; that the venue DEDUCTS it from the base received is REASONED, never measured (every amount is zero). REASONED.
+
+## 122. M5o P170 H4: the predictions, before any code (P170 C3)
+
+Written at HEAD `69a7475`, before the probe and before any `src/`, `tests/` or `scripts/` file is edited. Every figure is worked by hand on INVENTED non-zero rates and fees (every commission any capture holds is zero, section 120) and is a prediction until a test reproduces it. The design is R-OI (`docs/M5O_CHARTER_DRAFT.md` section 20) and the readings recorded after it.
+
+### 1. The model the figures assume
+
+Three quantities, kept apart. **Bought** is what the entry executed (the `FOK` working leg fills whole or not at all, so bought equals ordered). **Held** is bought less the BASE-asset entry fee. **Sellable** is `floor_to_step(held)`: a sale cannot be finer than the lot step, and the adapter already rounds a sale down (`binance_client.py:903`). The sub-step remainder (`held - sellable`) is `entry_dust`, base the bot owns and cannot sell. So **bought = sellable + base fee + entry_dust + sold**.
+
+`Position.quantity` becomes the sellable quantity, so every sale that already reads `position.quantity` sells the held quantity with no change to its own code (R-OI (4)). `Position.protective_quantity` is what the resting legs were placed for. The protective quantity is `P = floor_to_step(bought x (1 - rate))`. Symbol: BTCUSDT, step `0.00001000`, tick `0.01`, `minQty 0.00001`, `minNotional 5`, quote asset USDT (the recorded Testnet filters, `data/historical/_exchange_info/testnet/BTCUSDT.json`). Entry: bought `0.01230000` for `984.00000000` USDT (price 80000), no quote-asset fee. Exit fee: 0.1 percent of the sale's USDT.
+
+### 2. The fixtures, worked by hand
+
+| # | Fixture | Rate / fee | P | Held, sellable, dust | Predicted outcome |
+|---|---|---|---|---|---|
+| T1 | rate 0.001, an exact base fee | rate 0.001; fee `0.00001230` BTC | `floor(0.0122877) = 0.01228` | held `0.01228770`, sellable `0.01228`, dust `0.00000770` | **S equals P: no correction, no extra call.** Legs rest at `0.01228`, `ACTIVE`. A close at 82000 sells `0.01228`: gross `1006.96`, fee `1.00696`, net `1005.95304`, realised **`21.95304`**. The close persists the entry dust `0.00000770` |
+| T2 | a fee larger than predicted | rate 0.001; fee `0.00002500` | `0.01228` | held `0.01227500`, sellable `0.01227`, dust `0.00000500` | **S below P by `0.00001`: legs oversized.** One cancel of the list, then one OCO re-placed at `0.01227` (the original generation-0 ids, released by the cancel, M5c). Success: `protective_quantity = 0.01227`, 2 calls |
+| T2b | the re-place fails | as T2 | `0.01228` | as T2 | cancel, then the re-place fails on both bounded attempts, then **the exit completes**: a `MARKET` sell of `0.01227` at 79000, gross `969.33`, fee `0.96933`, net `968.36067`, realised **`-15.63933`**. No leg is left resting oversized |
+| T3 | a fee smaller than predicted | rate 0.001; fee `0.00000500` | `0.01228` | held `0.01229500`, sellable `0.01229`, dust `0.00000500` | **S above P by `0.00001`: a residue.** Legs rest at `0.01228`; `quantity 0.01229`. A `CLOSE` at 81000 cancels the list and sells `0.01229`, gross `995.49`, fee `0.99549`, net `994.49451`, realised **`10.49451`** |
+| T4 | the same residue at a protective fill (H5) | as T3 | `0.01228` | as T3 | the stop leg fills `0.01228` at 78000 (gross `957.84`, fee `0.95784`, net `956.88216`) against a position of `0.01229`: **`PARTIAL_FILL` and terminal, so the part books** at share `984 x 0.01228 / 0.0123 = 982.4`, realised **`-25.51784`**. The remainder `0.00001` has notional `0.78` under `5`, so it is dust: closed at `-(984 - 982.4) = -1.6`. Total **`-27.11784`**. Two dust records (the remainder, the entry dust `0.00000500`) |
+| T5 | a BNB fee | fee `0.00015000` BNB | `0.01228` | held `0.0123` (no base fee), sellable `0.0123`, dust 0 | residue `0.00002`; the fee is a third asset, so **entries on BTCUSDT are blocked with one `CRITICAL`**, the trade is marked UNMEASURED, ETHUSDT is not blocked, the open position is untouched |
+| T6 | a base mismatch | venue BTC total `0.5` against expected `0` | | | **transient:** check 1 `WARNING`, check 2 balanced, no `CRITICAL`. **persistent:** `WARNING` on each of three consecutive checks and **one `CRITICAL` on the third**; no order, no hold, no ledger change |
+| T7 | zero Testnet rates | rate `0`, fee `0` | `P = bought` | held `=` bought | **identical to today:** `pendingQuantity` equals `workingQuantity`, `quantity` equals bought, no correction, no dust. Every existing test passes unchanged except the ones that pin the number of calls at boot |
+| T8 | a restart with a residue persisted | record: bought `0.0123`, fee `0.00000500`, dust `0.00000500`, protective `0.01228` | | | restored `quantity = 0.0123 - 0.000005 - 0.000005 = 0.01229`, protective `0.01228`; the classifier compares the legs with `0.01228`: `ACTIVE`, not `DIVERGED` |
+| T9 | every SELL site on the held quantity | the T3 position | | | sites 2 to 7 and 9 read `0.01229`; site 8 reads `0.01228`; sites 10 and 11 read the record's held and protective quantities (section 4) |
+
+**Also predicted.** *R-OH-3:* a part-sold record whose base total is zero at boot is HELD (the record kept unchanged, no `Position`, the symbol blocked, one `CRITICAL` under `boot_symbol_blocked` with a NEW hold kind, `part_sold_base_gone`), and the boot does not refuse; a record that sold nothing with no base stays `Gone`; a positive sub-step base stays a `CloseDust`. *The three pins:* the fees of a position the `PLACED_LIVE` resolution opens, the executor's pending-part completion inside `_settle_entry_before_sale`, and the fee fields on the driver's pending-booking line are each read by a test that fails under `s06b`, `s17` and `s18`. *The rate reader:* zero rates read `0`, non-zero rates read standard + tax + special taker exactly as `Decimal`, a missing commission endpoint falls back to the account's `commissionRates`, and **the boot refuses only when neither source answers for an enabled symbol**; a refresh that fails keeps the last good rate and warns. *Affordability (R-OI 7):* a cost of `qty x entry_limit x (1 + rate)` against the free balance; at rate 0 identical to today, and a free balance within one fee of the cost is refused instead of raising after the fill (`M5o-259`).
+
+### 3. The schema change
+
+**Schema 9 to 10.** `PositionRecord` gains two required keys: `protective_quantity` (a `Money`, nullable, `null` meaning the legs were placed for the whole quantity, as every older record) and `entry_dust` (a `Money`, at least 0). `load` reads 1 to 10, supplies `null` and `0` for a version 1 to 9 record, refuses a version 1 to 9 record already carrying either key, and refuses everything else. The record's own `quantity` keeps its meaning (bought), so a v9 record restores exactly as before: `entry_dust 0` and no base fee in `entry_fees` give held = bought - exited. Tests: a version-9 file loads, a version-9 record carrying a key is corrupt, a version-10 record that lost a key is refused, version 11 is refused.
+
+### 4. The eleven SELL sites and how each changes
+
+Numbered as section 119 numbers them.
+
+| # | Site | Change |
+|---|---|---|
+| 1 | protective legs at placement, `exchange/models.py:867`, `:915` | `pendingQuantity` becomes `request.protective_quantity` (new field, default the working quantity); the list enforcement rounds it and refuses one above the working quantity |
+| 2 | `CLOSE` intent, `risk/manager.py:601` | none in code; `position.quantity` is now the sellable quantity |
+| 3 | close record, `executor.py:2135` | none in code; same |
+| 4 | close `MARKET` sell, `executor.py:2447` | none in code; the sellable quantity is on the step, so `_enforce`'s rounding is a no-op |
+| 5 | remainder sale, `executor.py:3350`, `:3382` | none in code; same |
+| 6 | dust decision, `remainder.py:97` | none in code; same |
+| 7 | dust close, `executor.py:3495` | none in code; the entry dust is persisted beside it at the position's removal |
+| 8 | classifier, `reconciliation.py:376`, fed by `:704` | the argument becomes `position.protective_quantity` when set, else `position.quantity` |
+| 9 | completeness, `bookability.py:319` | none in code; consistent now because the sale and the comparison share one step-aligned number (`M5o-280`) |
+| 10 | boot, entry and legs, `restoration.py:608`, `:664` | `:608` unchanged (bought equals executed); `:664` compares legs with the record's `protective_quantity` when set |
+| 11 | boot, base needed, `restoration.py:830`, `:849` | `needed` becomes held: `quantity - exited - base fee - entry_dust` |
+
+Five of the eleven change in code (1, 8, 10, 11 and the dust persistence at 7); the rest change meaning, by the position's quantity becoming the sellable one.
+
+### 5. The hourly calls' added weight
+
+DOCUMENTED weights (section 120): `GET /api/v3/account/commission` 20 per symbol, `GET /api/v3/account` 20. The shipped pair list has two symbols. **Boot:** 40 once (60 if one symbol falls back to the account endpoint). **Hourly:** the rate refresh 40, and the base comparison 20, so about **60 weight per hour**, plus **20 after each exit**. Every call is bounded like the settlement fetch, `reconcile_deadline_s` (3.0 s) at one attempt, so the hourly candle pays at most 6.0 s for the rates and 3.0 s for the balance, once an hour, charged to the candle pipeline and **not a term in the coherence validator** (the backfill's 3.5 s, `M5o-073`, is the precedent, and the owner's question is asked again). The base comparison needs `get_balances` to take bounds, which the port does not offer today (`binance_client.py:761`).
+
+### 6. The probe's expected response
+
+One Testnet BTCUSDT OTOCO: working `BUY LIMIT FOK` at `floor_tick(0.8 x best bid)`, which is at least 20 percent below the bid and inside the BUY band (`0.5x` to `1.2x` of the 5-minute average), quantity `0.00100`; pending legs an OCO sell of `pendingQuantity = floor_to_step(0.00100 x 0.999) = 0.00099`, a stop one tick below the working price and a take-profit about 1 percent above it. **Expected: ACCEPTED, then ALL_DONE with all three legs `EXPIRED`, `executedQty 0` on each, nothing filled and no balance moved.** Two ways it can differ, stated so a miss is read against them. **(i)** `PERCENT_PRICE_BY_SIDE`: the SELL band is `0.8x` to `2x` of the 5-minute average (section 119's source, `QC_PROTECTIVE_ORDERS.md` section 2), so a stop at `0.8 x bid` less a tick lies below the band unless the 5-minute average is a hair under the bid; **this is the live risk to the probe and I put it near even odds**. A refusal for that reason says nothing about `pendingQuantity`, and the prompt forbids a retry, so the quantity question would then stay UNMEASURED. **(ii)** the venue refusing `pendingQuantity` below `workingQuantity`, which the prompt makes a HALT.
+
+### 7. Findings recorded by this section
+
+- `M5o-287`: the nine fixtures' outcomes are worked by hand and committed before any code (T1 `21.95304`, T2b `-15.63933`, T3 `10.49451`, T4 `-27.11784`), on invented rates, and the model they assume is bought = sellable + base fee + entry dust + sold. REASONED.
+- `M5o-288`: the schema moves 9 to 10 with two required keys, `protective_quantity` (nullable) and `entry_dust`, and the record's `quantity` keeps its meaning so a version-9 record restores as before. REASONED.
+- `M5o-289`: of the eleven SELL sites five change in code (1, 7's dust persistence, 8, 10, 11) and six change only in meaning, because the position's quantity becomes the sellable one. REASONED.
+- `M5o-290`: the added weight is about 60 per hour plus 20 per exit, with at most 9 s of bounded latency an hour charged to the candle pipeline and outside the coherence validator. REASONED, with the weights DOCUMENTED.
+- `M5o-291`: the probe is expected to be accepted and to expire with all three legs `EXPIRED`, with the SELL price band as the live risk to it (near even odds), which would leave the quantity acceptance unmeasured. REASONED.
