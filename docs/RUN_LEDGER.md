@@ -10882,3 +10882,48 @@ This section is written BEFORE `src/` is touched, and it says which tests are ne
 - `M5o-305`: the three pins pass at HEAD because they pin code already present, and their `s17`, `s06b` and `s18` mutations are predicted at one kill each; the pins were drafted before this predictions section, which is disclosed here as a departure from R-DQ's order and not as compliance with it. MEASURED for the pass; the kill counts are predictions.
 - `M5o-306`: R-OH-3 is built as a new `HoldSymbol` kind (`part_sold_base_gone`) carrying the list id, and not as a change to the existing pending-close hold, whose outputs stay identical; the boot's fixed `kind` literal is the thing that cannot carry both. REASONED.
 - `M5o-307`: the arming condition on `store.save` and `PersistedState` that names `scripts/release_position.py` is not fired by this commit and is reaffirmed; it fires at the schema-10 commit. MEASURED.
+
+## 127. M5o P170 H4: R-OH-3 and the three pins landed (`c03375f`) -- the survey and the gate, recorded (P170 C9)
+
+Section 126 predicted this commit before any of it was drafted. `c03375f` landed it; its message carries the survey and findings `M5o-308` to `M5o-311`. This section is the observation log's copy of the evidence, with the digests the commit message cannot hold.
+
+### 1. The gate, bare, twice
+
+Run twice because the second follows three docstring and comment annotations in `restoration.py` made after the first. Testnet slots blanked (`BINANCE_TESTNET_API_KEY=""`, `BINANCE_TESTNET_API_SECRET=""`), so no venue call, and the three credential-gated integration tests skip. Both runs: `ruff check` all passed; `ruff format --check` **280** files already formatted; `mypy` no issues in **137** source files; `pytest` **5994 passed, 4 skipped, 3 warnings**, 325.48 s and 341.24 s; exit 0. The second run's log has SHA-256 `a5c6b8d0b56fa273e1c4105c70492fbb05169e60e6f3b9ff873200eca6c44c10`. HEAD before the commit was `d6e0c90`. The diff is 279 changed lines over 8 files (`git diff --numstat`), under the 1,500 ceiling.
+
+**Not updated by this section:** the documented gate counts in `CLAUDE.md` and `README.md` (272 files formatted, 135 mypy files, 5516 and 5519 pytest) are stale against this tree, as they were before this commit, and are a rotation's to move (the count-coupling rule); a docs-only commit does not touch them.
+
+### 2. The survey
+
+`scripts/worktree_survey.py`, a detached worktree at `d6e0c90` outside the repository (`survey-p170c8` in the session's temp directory), `--python` an absolute path, the eight changed files copied in and printed with their SHA-256. The spec was built by `make_p170c8_spec.py` (SHA-256 `f66e8b2bc42805654fd9d34e2ea513827a8b0c00f41ea990bcc4b6fad633edcb`), which asserted each of the ten anchors occurs exactly once in the working tree; the spec file is `2a2b0bcce4da43dc81c9312cee3f03f09d3a88ea9b6e746830a8782bd8cc8ff5`. The output is `89ff862a8b2f0c6ec1c29bf2405aa9e67dcf090927dbbbbc7451aea667398dfd`.
+
+- **Import proof printed**: `trading_bot` and `tests` both resolved inside the worktree. **Baseline in the worktree, unmutated: 627 passed, failing: [].** Every restore was SHA-equal to before; "all copied files are intact"; `git worktree list` shows the main worktree only afterwards.
+- **Ten mutations. Eight matched, two killed MORE, none FEWER.**
+
+| Label | Predicted | Observed | |
+|---|---|---|---|
+| `s17` the pre-sale settlement completes nothing | 1 | 1 | MATCH |
+| `s06b` the recovery caller passes no fees | 1 | 1 | MATCH |
+| `s18` the pending-booking line drops the fee fields | 1 | 1 | MATCH |
+| `r1` no hold | 3 | 3 | MATCH |
+| `r2` hold a record that sold nothing | 3 | **4** | MORE |
+| `r3` wrong kind | 3 (section 126: 2) | 3 | MATCH |
+| `r4` the boot ignores the kind | 1 | 1 | MATCH |
+| `r5` the boot drops the held record | 2 | **3** | MORE |
+| `r6` the release tool ignores the kind | 1 | 1 | MATCH |
+| `r7` the boot drops the list id | 1 | 1 | MATCH |
+
+- **`r2`'s extra kill, diagnosed rather than corrected**: `test_a_record_that_sold_nothing_with_the_same_base_stays_gone` (the P168 test, a sold-nothing record holding a POSITIVE sub-step base). Section 126 reasoned that "the branch only sees a zero total". That is true after `if exited > 0`; the mutation REPLACES that condition, and the code before it (`if exited > 0 and total > 0:`) returns a `CloseDust` only for a record that sold a part, so a sold-nothing record with a positive base falls into the mutated branch too. **A reach error: the prediction reasoned from what the branch is for (zero base) and not from what reaches it (any sub-step base).** The extra kill is real coverage.
+- **`r5`'s extra kill**: `TestACloseRecordBesideAHeldSymbolIsKept::test_the_close_survives_the_symbols_first_candle_in_memory_and_on_disk`, which meets the same `case HoldSymbol()` branch through the pending-close hold. Also a reach error, and also real coverage.
+- **`r3`'s prediction changed between section 126 and the survey spec**: section 126 said 2 because it assumed `T_b` would not assert the kind; `T_b` as written does, so the baseline re-derivation was 3, which `M5e-051` makes binding. The gap is the evidence.
+
+### 3. State of P170 at this point
+
+Steps 1 and 2 of the resume prompt are done (the slip recorded in section 124; the probe sent once and recorded in section 125, with the quantity relation ACCEPTED). Step 3(a) is done at `c03375f`. **Steps 3(b) to 3(e) are not begun**: the commission-rate reader and its hourly refresh, the netted protective quantity at placement (the request type, the classifier, the boot carry), the settlement correction and the held-quantity SELLs at all eleven sites, and the base reconciliation, third-asset detection and affordability allowance, with schema 10 and fixtures `T1` to `T9`. Nothing in the tree depends on any of them yet, so the tree is consistent: the ledger is still partial-net by fee KIND, a base-asset entry fee is still recorded and subtracted nowhere, and the live block stays armed.
+
+### 4. Findings recorded by this section
+
+- `M5o-312`: the gate was run twice on the committed bytes' predecessor and the second run is the one that gates `c03375f` (280 files, mypy 137, 5994 passed, 4 skipped, credential slots blanked); both runs exit 0. MEASURED.
+- `M5o-313`: the survey's worktree baseline was 627 passed with no failure, and its import proof resolved `trading_bot` and `tests` inside the worktree; the kill counts in section 2 are therefore failures present under the mutation and absent at baseline. MEASURED.
+- `M5o-314`: `r2`'s extra kill is a reach error of the shape *"reason from what a thing reaches, never from what it is for"*: the prediction took the branch to be the zero-base branch, and once its `exited > 0` guard is replaced it is reached by any sub-step total. MEASURED for the kill; REASONED for the diagnosis.
+- `M5o-315`: P170 stands at step 3(a) complete and 3(b) to 3(e) unbegun at `c03375f`, with the tree consistent and the live block unchanged. MEASURED.
