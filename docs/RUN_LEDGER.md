@@ -10481,3 +10481,53 @@ Three facts bear on the build, none a decision. **(i)** The existing hold decisi
 - `M5o-270`: the bot reads no commission rate and no fee setting; `get_account` is read for `balances` alone, the library offers `v3_get_account_commission` and the port does not, and the only rate in the tree is the backtester's assumed `0.1`. MEASURED.
 - `M5o-271`: nothing compares the venue's base with any position's quantity after the boot, and the boot's unmanaged check skips every symbol a position holds, so base beyond a position is invisible, and base left after a close blocks the symbol only once it reaches `min_notional`. MEASURED.
 - `M5o-272`: R-OH-3 lands at the `Gone` return of `_unprotected` (`restoration.py:848`), and `HoldSymbol` cannot carry it unchanged, because its applied `kind` is fixed to the pending-close case. REASONED.
+
+## 120. M5o P169 H4 survey, part 2: the venue, three keyed Testnet GETs (P169 C3)
+
+The only venue contact of P169, authorised for this item and no other: `GET /api/v3/account/commission` for BTCUSDT and for ETHUSDT, and `GET /api/v3/account`. **No write was made and no other call was made.** MEASURED figures below are the three responses as they arrived; DOCUMENTED figures are the Binance documentation's, read through a summarising fetch agent (below).
+
+### 1. The documentation, cited before the call
+
+| Endpoint | Page read | Weight | Parameters | Fields that matter here |
+|---|---|---|---|---|
+| `GET /api/v3/account/commission` | `https://developers.binance.com/docs/binance-spot-api-docs/rest-api/account-endpoints` | IP weight 20 | `symbol` (required), `timestamp` (required), header `X-MBX-APIKEY`; no `recvWindow` listed | `standardCommission`, `specialCommission`, `taxCommission`, each `{maker, taker, buyer, seller}` as strings; and the **BNB-discount setting**, `discount {enabledForAccount, enabledForSymbol, discountAsset, discount}`, where `discount` is "multiplier applied to the standard commission when paying commission in BNB" (example `0.75000000`) |
+| `GET /api/v3/account` | the same page | IP weight 20 | `timestamp` (required), `omitZeroBalances` (optional boolean, default false), `recvWindow` (optional, max 60000) | `makerCommission`, `takerCommission`, `buyerCommission`, `sellerCommission` (integers), `commissionRates {maker, taker, buyer, seller}`, `canTrade`, `canWithdraw`, `canDeposit`, `brokered`, `requireSelfTradePrevention`, `preventSor`, `updateTime`, `accountType`, `balances`, `permissions`, `uid`; **no `discount` object** |
+
+**The Testnet page does not document either endpoint.** `https://developers.binance.com/docs/binance-spot-api-docs/testnet/rest-api/account-endpoints` answers 200 but serves the whole public Testnet REST page (about 141,294 characters); the agent read 139,899 of them in four chunks and found neither "Query Commission Rates" nor "Account information", and did not read the last 1,395 (the tail of the SOR section). So "not documented on Testnet" is stated for what was read, and no endpoint was inferred. What the Testnet page does document is commission data inside `POST /api/v3/order/test` when `computeCommissionRates` is true (weight 20; `standardCommissionForOrder`, `specialCommissionForOrder`, `taxCommissionForOrder`, `discount`); that call places no order and was NOT made, because the prompt authorises three GETs and nothing else. The production page lists `https://testnet.binance.vision` among its hosts. The agent's report is model output: its field names were checked against the verbatim text it quoted, and the page contents themselves were not re-read by this session.
+
+### 2. How the calls were made
+
+A probe script in the session scratchpad (SHA-256 `dcaebf058fc1b1b6eacf5b8a724fb7bc4f5fb7a90a40c555b1172737415f07ac`, not part of the repository), run from the repository root with the project interpreter, credentials read through `Secrets()` from `.env` and never printed. It builds `AsyncClient(key, secret, testnet=True)` directly and **does not use `AsyncClient.create`**, because that method issues a `ping` and a `get_server_time` (`binance/async_client.py:106-111`), which would be calls beyond the three authorised; the constructor makes no request. Base URL in use: `https://testnet.binance.vision/api`. It printed the commission responses whole, and for the account only its key NAMES, its commission and permission fields and the BTC, ETH, USDT and BNB balances (no `uid`). Its output, SHA-256 `0f590216d05e9d92762c77bb6eca9cfdbabeb61d3105bd11f71e183e176b64a0`, exit 0, is what follows.
+
+### 3. What Testnet returned
+
+**`GET /api/v3/account/commission`, BTCUSDT, `2026-11-10T09:54:26.793541+00:00`, OK:**
+
+```
+discount:           {discount: "0.00000000", discountAsset: null, enabledForAccount: true, enabledForSymbol: true}
+specialCommission:  {buyer: "0.00000000", maker: "0.00000000", seller: "0.00000000", taker: "0.00000000"}
+standardCommission: {buyer: "0.00000000", maker: "0.00000000", seller: "0.00000000", taker: "0.00000000"}
+symbol:             "BTCUSDT"
+taxCommission:      {buyer: "0.00000000", maker: "0.00000000", seller: "0.00000000", taker: "0.00000000"}
+```
+
+**The same call for ETHUSDT, `2026-11-10T09:54:27.280135+00:00`, OK:** identical field for field, `symbol` `"ETHUSDT"` the only difference.
+
+**`GET /api/v3/account`, `2026-11-10T09:54:27.424515+00:00`, OK.** Top-level keys, sixteen: `accountType`, `balances`, `brokered`, `buyerCommission`, `canDeposit`, `canTrade`, `canWithdraw`, `commissionRates`, `makerCommission`, `permissions`, `preventSor`, `requireSelfTradePrevention`, `sellerCommission`, `takerCommission`, `uid`, `updateTime`. Commission and permission fields: `makerCommission` 0, `takerCommission` 0, `buyerCommission` 0, `sellerCommission` 0; `commissionRates` `{buyer, maker, seller, taker}` all `"0.00000000"`; `canTrade` true, `canWithdraw` true, `canDeposit` true; `brokered` false; `requireSelfTradePrevention` false; `preventSor` false; `accountType` `"SPOT"`; `permissions` `["SPOT"]`; `updateTime` `1793554263507` (`2026-11-01T17:31:03.507Z`, decoded here). Balances, 517 entries, the four asked for: **BNB** free `1.00000000` locked `0.00000000`; **BTC** free `0.00000000` locked `0.00000000`; **USDT** free `93307.09101730` locked `0.00000000`; **ETH** free `0.00000000` locked `0.00000000`.
+
+### 4. What the responses establish, and what they cannot
+
+- **Both endpoints exist on Testnet and answered for this key**, although the Testnet documentation page does not describe either. MEASURED.
+- **Every rate is zero, in every field**: standard, special and tax, for maker, taker, buyer and seller, on both symbols, and again in the account's own `commissionRates` and four integer fields. This is the zero-commission account `docs/M5O_CHARTER_DRAFT.md` section 10 (R-OD's validation ruling) records, now read from the rate source rather than inferred from fills. **Testnet therefore cannot supply a non-zero rate, and any H4 arithmetic that depends on one is untested against a venue that charges.** MEASURED for the zero, REASONED for the consequence.
+- **`discount.enabledForAccount` is `true` while `discount.discountAsset` is `null` and `discount.discount` is `"0.00000000"`.** A reader who took `enabledForAccount` as "this account pays in BNB" would be wrong on this account, which holds 1 BNB and has no discount asset. So the flag alone is not a BNB-mode signal; the pair (`discountAsset`, `discount`) is at least necessary, and whether a real BNB-discount account's response differs in other ways is UNMEASURED. MEASURED for the shape.
+- **The account endpoint carries no BNB-discount field**: its sixteen keys hold `commissionRates` and four legacy integers and nothing named `discount`, matching the documentation. The discount lives on the commission endpoint alone. MEASURED.
+- **Weight is DOCUMENTED, not measured**: no `X-MBX-USED-WEIGHT` header was read, so "20 each" is the page's figure.
+- **The account is flat in the two bases** (BTC and ETH both zero free and locked), which matches S4's "the venue was flat at the stop" and means the account held no base to confound a later reading. The BNB balance of exactly `1.00000000` does not say anything about the fee mode, since no fee is charged.
+
+### 5. Findings recorded by this section
+
+- `M5o-273`: the Binance documentation, read through a summarising agent, puts both account endpoints at weight 20 and puts the BNB-discount setting in `discount {enabledForAccount, enabledForSymbol, discountAsset, discount}` on `GET /api/v3/account/commission` only; the Testnet page documents neither endpoint, in the 139,899 of 141,294 characters read. DOCUMENTED, with the unread tail stated.
+- `M5o-274`: the three authorised GETs succeeded on Testnet at `2026-11-10T09:54:26Z` to `09:54:27Z`, and every commission rate in all three responses is `0.00000000`, so Testnet cannot supply a non-zero rate. MEASURED.
+- `M5o-275`: the commission response's `discount` object reads `enabledForAccount: true`, `enabledForSymbol: true`, `discountAsset: null`, `discount: "0.00000000"`, so `enabledForAccount` alone is not a signal that commission is paid in BNB. MEASURED.
+- `M5o-276`: `GET /api/v3/account` returned sixteen top-level keys and none carries the discount setting, so the account endpoint cannot detect a BNB-fee mode. MEASURED.
+- `M5o-277`: the probe made exactly three requests by constructing the client directly instead of `AsyncClient.create`, whose `ping` and `get_server_time` would have been two more; the report is a read of the script and its output, not of the venue's request log. MEASURED for the script, UNMEASURED for the request count at the venue.
