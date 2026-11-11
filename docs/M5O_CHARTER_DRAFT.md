@@ -4,6 +4,8 @@
 
 **P159 STATUS (kept as written): DRAFT, until the project owner ratifies it.** Written at P159 on `main`, after the ledger commit `b534cb8` (HEAD at the survey: `0f78bb1`, the `milestone/M5n` tag commit). **Nothing in it is a ruling except the text quoted in section 1.** The items, their order, the tiers and the HALT conditions are the executing session's proposals, REASONED from the survey; section 7 lists the questions that are the owner's and decides none of them. The survey this rests on is `docs/RUN_LEDGER.md` section 84 (findings `M5o-001` to `M5o-019`); every `file:line` there is at `0f78bb1`.
 
+**Amended at P170 on `main` (HEAD `a637842`).** Section 20 records R-OI (the H4 design for base-asset netting), the OR-3 note and the authorised Testnet probe, verbatim, with the executing session's readings marked as the owner's to overrule. Nothing in sections 1 to 19 is edited.
+
 **Amended at P169 on `main` (HEAD `67ae597`).** Section 19 records R-OH-3 (the zero-base case of R-OH-2 (2)), the deferral of `M5o-259` to H4, and the pinning of the three sites P168's survey left unpinned, verbatim, with the executing session's readings marked as the owner's to overrule. Nothing in sections 1 to 18 is edited; section 19's readings say which earlier sentences it widens.
 
 **Amended at P168 on `main` (HEAD `3983dd5`).** Section 18 records R-OH-2 (the three edges R-OH-1 left open at H5) and the H3 design (the entry fee persisted on the position, netted under R-OE), verbatim, with the executing session's readings marked as the owner's to overrule. H3's text in section 4 is left as written; section 18's reading 5 says what the design does to it.
@@ -450,3 +452,25 @@ On the owner's ratification, the DRAFT marker is lifted citing the ruling, the r
 2. **"Held" means what R-OH-1 (7) and R-OH-2 (3) mean by it**: the record kept on disk unchanged, no `Position`, the symbol blocked, one `CRITICAL` under `boot_symbol_blocked`, and the boot does not refuse. R-OH-3 names no new mechanism.
 3. **`M5o-259` is deferred, not closed.** The edge stays open in `docs/NEXT_MILESTONE.md` with its arming condition until H4's code commit. "Where the commission rate is known" is read as a precondition H4's design must supply (question 1 of the six H4 design questions), not as a claim that any rate is known today.
 4. **The H4 pins are a fence on H4's first code commit**, not on this one: P169 writes no code.
+
+## 20. Rulings recorded at P170, verbatim
+
+**R-OI, the OR-3 note and the probe, as the P170 prompt states them.** Quoted exactly; nothing is reworded. **The readings after the block are the executing session's, REASONED, and each is the owner's to overrule.**
+
+> R-OI  H4 design. Predict to place, settle to correct. (1) Rate: GET /api/v3/account/commission per symbol, read at boot and hourly; the predicted rate is the taker total (standard + tax + special). (2) The entry list's protective quantity is floor_to_step(entry quantity x (1 - rate)). (3) Held quantity = executed - the fill's base-asset fee. If held < protective quantity, cancel and re-place protection sized to held with bounded attempts, and if that fails complete the exit; an oversized leg is never left resting. If held > protective quantity, the difference is a persisted residue, sold with the position at a close or handled by H5's remainder and dust paths. (4) Every SELL uses the held quantity from settlement. (5) Hourly and after each exit, compare the venue's BTC and ETH balances with held quantities plus persisted dust; a mismatch is a WARNING, and a CRITICAL if it persists, and the bot never acts on it. (6) The authority on fee mode is the settled fill's fee asset: the first third-asset fee blocks new entries on that symbol with one CRITICAL until the owner resolves the account setting. (7) Affordability includes rate x cost (M5o-259).
+>
+> OR-3 note  H4 meets the netting code condition of the live block; its evidence condition cannot be met on Testnet, whose rates are zero (section 120). The block stays armed; the evidence path is the owner's OR-3 decision.
+>
+> Probe  The owner authorised one Testnet OTOCO probe: an entry list whose FOK working leg is priced far below market so it expires unfilled, with pendingQuantity below workingQuantity. It is read back, and nothing else is written.
+>
+> Annotate NEXT_MILESTONE's P168 note on M5o-240 as superseded by R-OH-3.
+
+**Readings, REASONED, the owner's to overrule.**
+
+1. **The probe runs BEFORE the netting code that depends on it.** R-OI (2) places a `pendingQuantity` below `workingQuantity`, which section 119 (M5o-279) marked UNMEASURED. The prompt halts the item if the venue refuses it, so the probe is run after the predictions are committed and before any quantity-splitting code (3c) is written; a refusal stops the item after recording it.
+2. **"The taker total" is read as `standardCommission.taker + taxCommission.taker + specialCommission.taker`**, each a string converted to `Decimal` exactly. The BNB `discount` object is not applied to the predicted rate, because R-OI (6) makes the settled fee's asset the authority on fee mode.
+3. **"The boot refuses only if no rate source exists" is read as two sources**: the per-symbol commission endpoint first, and the account endpoint's `commissionRates` (taker) second, for a venue on which the first is missing. If both fail for an enabled symbol, the boot refuses; a refresh that fails keeps the last good rate and warns.
+4. **"Hourly" is read as "the first candle at least one hour after the last read"**, because the bot has no timer (M5l deferred timer-driven work). The read is bounded like the settlement fetch (`reconcile_deadline_s`, one attempt) and is not a term in the dispatch-budget coherence validator; the owner's M5o-073 question about the backfill's 3.5 s is the precedent and is asked again in the predictions.
+5. **"Held" is step-aligned for a sale.** Held is executed less the base fee; a sale cannot be sent finer than the lot step (the adapter rounds it down), so the quantity every SELL uses is `floor_to_step(held)` and the sub-step difference is base the bot owns and cannot sell, tracked beside the fee on the position so that bought = sellable + fee + dust + sold. Without that, a correct sale would read `PARTIAL_FILL` against an unaligned quantity (M5o-280).
+6. **The re-placed protection is an OCO, or a single stop when take-profit is off**, because the list's working leg has filled and a cancel collapses the list (M5c). No OCO or single-stop request exists in the port; building it is part of R-OI (3), and its venue acceptance is UNMEASURED because the probe authorised is the OTOCO only.
+7. **A residue is not a new state**: held above the protective quantity leaves a position whose resting legs, when one fills, execute less than the position, which is U10's shape and H5's path. R-OI (3) names it; the build adds the persisted quantities and no new exit path.
