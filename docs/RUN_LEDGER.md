@@ -10743,3 +10743,51 @@ R-OI (2), the protective quantity placed below the working quantity, and everyth
 - `M5o-292`: the authorised OTOCO probe was refused at `2026-11-11T09:49:34Z` with `-1021`, *"Timestamp for this request was 1000ms ahead of the server's time"*, before the list was evaluated, and was not retried; `pendingQuantity` below `workingQuantity` is still UNMEASURED. MEASURED for the refusal, REASONED for what it did not test.
 - `M5o-293`: the probe built its client with the constructor and no offset, to avoid two extra calls; P169's GETs passed the same way by luck of the clock, and a signed write fails when the local clock is a second or more ahead whatever `recvWindow` says, so a retry needs `GET /api/v3/time` or a corrected clock, neither of which the prompt authorises. MEASURED for the failure, DOCUMENTED (from memory) for the rule.
 - `M5o-294`: the best bid read keyless was `73662.01` and the entry was priced 20.00001 percent below it at `58929.60`, inside the BUY band; whether the SELL legs at `58929.59` and `59518.90` lie inside the SELL band (`0.8x` to `2x` of the 5-minute average) is UNMEASURED, since the list was never evaluated. UNMEASURED.
+
+## 124. M5o P170 H4: the heredoc slip, and the probe retry's request, written before it is sent (P170 C5)
+
+### 1. The slip, recorded (resume instruction 1)
+
+After section 123, three pin tests were being written for H4's first code commit. The second edit to `tests/unit/test_executor.py` was made by a Python program fed to the interpreter through a shell heredoc, which asserted one match at each of two sites and wrote the file back. The P170 prompt forbids any file content written through a shell heredoc, and this wrote file content. It was caught by the writer, not by a tool, and the work stopped and was reported.
+
+- **The route:** a heredoc to `python -`, a script edit under the P94 rule (one match asserted per site, binary read and write, LF kept) but through the route the prompt forbids. MEASURED.
+- **The diff it left:** `git diff --numstat` read `61 0 tests/unit/test_executor.py`, 61 insertions and no deletion, with 0 CR bytes. It comprised the new `PendingPart` import, two new test methods, and **a swap of `_held(portfolio)` for `_kept(portfolio)` inside the second**: my own earlier Edit-tool text had called `_held`, which BUILDS a portfolio, where the position getter is `_kept`; the script's second site existed to correct that. MEASURED.
+- **The discard:** `git checkout -- tests/unit/test_executor.py` restored the file to `210f2b7` (the diff went to zero and the tree was clean), and the three pins were then rewritten with the Edit tool only. The new tests pass. MEASURED.
+- **The rule from here:** an asserted script is run only as `python <file>` with the file written by the Write tool; another heredoc or `sed` edit ends the prompt.
+
+### 2. The probe retry, authorised once (resume instruction 2)
+
+**Documentation first.** A fetch agent could not reach the OTOCO section of the trading-endpoints page (the page is 80,118 characters and each read truncated inside "New Order List - OPO"), so the OTOCO ordering rule, its parameter list and its `pendingQuantity` statement were NOT read and are not filled from memory. What it did read: the timing rule, DOCUMENTED on `https://developers.binance.com/docs/binance-spot-api-docs/rest-api/endpoint-security-type`: *"if (timestamp < (serverTime + 1 second) && (serverTime - timestamp) <= recvWindow)"*, default `recvWindow` 5000, maximum 60000; and `PERCENT_PRICE_BY_SIDE` on `https://developers.binance.com/docs/binance-spot-api-docs/filters`, *"defines the valid range for an order price"* against the average over `avgPriceMins`, with the BUY and SELL multipliers above. The filters page does not mention `stopPrice` or pending legs; the earlier MEASURED finding (S4, `QC_PROTECTIVE_ORDERS.md` section 2) that a violation by a pending price refuses the whole list stands. For the OCO endpoint the agent read, SELL side: *"TAKE_PROFIT stopPrice > Last Traded Price > STOP_LOSS/STOP_LOSS_LIMIT stopPrice"*, relative to the last traded price.
+
+**Phase 1: three keyless GETs, run at `2026-11-11T11:39:27Z`, no signed call.** The scripts are in the session scratchpad (phase 1: SHA-256 `31889df6c912f13b9fa24186d739355ca54b68c44e37e3835a2b528c1216e2c6`; its output, SHA-256 `706ca803b538cc07285ac960d661f42694edae42c8c931d3cbd5b375c26468ea`).
+
+- **(a) `GET /api/v3/time`:** `{"serverTime": 1794397164901}` against a local midpoint of `1794397167314`, so the offset is **-2413 ms: the local clock is 2.413 s AHEAD of the server.** That is the measured cause of section 123's `-1021` (the rule above refuses a timestamp 1 s or more ahead).
+- **(b) `GET /api/v3/exchangeInfo?symbol=BTCUSDT`:** `PRICE_FILTER` `tickSize 0.01000000`, `minPrice 0.01000000`, `maxPrice 1000000.00000000`; `LOT_SIZE` `minQty 0.00001000`, `stepSize 0.00001000`, `maxQty 9000.00000000`; `NOTIONAL` `minNotional 5.00000000`, `applyMinToMarket true`, `avgPriceMins 5`; `PERCENT_PRICE_BY_SIDE` `bidMultiplierUp 1.2`, `bidMultiplierDown 0.5`, `askMultiplierUp 2`, `askMultiplierDown 0.8`, `avgPriceMins 5`; `MIN_NOTIONAL` and `PERCENT_PRICE` absent; `ocoAllowed true`, `otoAllowed true`. These equal the recorded filters.
+- **(c) `GET /api/v3/ticker/bookTicker?symbol=BTCUSDT`:** bid `74067.32000000` (qty `3.70696000`), ask `74067.33000000` (qty `25.82657000`).
+
+**The request, priced from those reads and written here BEFORE it is sent** (SHA-256 of the request file `ecbe9546f8abdb1429c7934e0965670a7dc912710e5b5294664aeeb220ba97a5`; no keys in it):
+
+```
+symbol                    BTCUSDT
+listClientOrderId         tb1-BTCUSDT-1794397167000-0-L
+workingType               LIMIT          workingSide  BUY       workingTimeInForce  FOK
+workingPrice              68141.93000000 workingQuantity  0.00100
+workingClientOrderId      tb1-BTCUSDT-1794397167000-0-W
+pendingSide               SELL           pendingQuantity  0.00099000
+pendingAboveType          TAKE_PROFIT    pendingAboveStopPrice  81474.07000000
+pendingAboveClientOrderId tb1-BTCUSDT-1794397167000-0-TP
+pendingBelowType          STOP_LOSS      pendingBelowStopPrice  65179.24000000
+pendingBelowClientOrderId tb1-BTCUSDT-1794397167000-0-SL
+```
+
+Working price 8.0000 percent below the bid, stop 12.0000 percent below it, take-profit 10.0000 percent above the ask. **Ordering: stop < working < bid <= ask < take-profit**, chosen so that the request is valid whether the venue orders the pending legs against the working price or against the last traded price (the OTOCO rule itself was not read). **Ten checks, all asserted before the file was written, all passed**: the entry cannot fill (at most 0.95 x the bid); the ordering above; the BUY band 5 percent inside at both bounds; the SELL band 5 percent inside at both bounds (stop above `0.8 x 1.05 x mid`, take-profit below `2 / 1.05 x mid`); `pendingQuantity 0.00099` below `workingQuantity 0.00100`, on the step and at least `minQty`; and the working and stop notionals at least 5 percent over `minNotional`. The 5-minute average is not an authorised read, so the mid of the book stands in for it; that is the one proxy.
+
+**Phase 2** (to follow) sends exactly that file once, with `timestamp_offset = -2413`, and reads the list back if it is accepted. A refusal for any reason other than the quantity relation is recorded and ends the probe; a refusal for the quantity relation HALTS the prompt for the architect.
+
+### 3. Findings recorded by this section
+
+- `M5o-295`: the heredoc slip is recorded as MEASURED: the route (a heredoc to `python -` that wrote file content), the diff (`61 0`, 0 CR bytes, including the `_held` to `_kept` swap in the new test), and the discard by `git checkout -- tests/unit/test_executor.py` followed by Edit-tool rewrites. MEASURED.
+- `M5o-296`: the local clock was 2413 ms ahead of the venue's (`serverTime 1794397164901` against a local midpoint `1794397167314`), which is the measured cause of section 123's `-1021`; that the refusal came from it is REASONED from the documented rule. MEASURED for the offset.
+- `M5o-297`: the live BTCUSDT filters equal the recorded ones: tick `0.01`, step `0.00001`, `minNotional 5`, `PERCENT_PRICE_BY_SIDE` BUY `0.5` to `1.2` and SELL `0.8` to `2` over 5 minutes; `MIN_NOTIONAL` and `PERCENT_PRICE` are absent. MEASURED.
+- `M5o-298`: the documentation read could not reach the OTOCO section, so the request orders its legs as stop < working < bid <= ask < take-profit to hold under either reading of the venue's ordering rule, with the mid of the book standing in for the 5-minute average in five band checks. REASONED, with the proxy stated.
+- `M5o-299`: the timing rule is DOCUMENTED, not remembered: a signed request is accepted when `timestamp < serverTime + 1 second` and `serverTime - timestamp <= recvWindow`; this replaces `M5o-293`'s "from memory". DOCUMENTED.
