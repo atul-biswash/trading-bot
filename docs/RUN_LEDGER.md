@@ -11057,3 +11057,85 @@ Bare, run to completion, the testnet slots blanked (`BINANCE_TESTNET_API_KEY=""`
 - `M5o-326`: the 3(b) survey killed 14 of 15 mutations at the re-derived count and one MORE, none FEWER, with a worktree baseline of 470 passed and the import proof printed. MEASURED.
 - `M5o-327`: `c2`'s extra kill is `test_a_float_on_the_wire_is_refused_not_converted`, which also reads which key is taken; the prediction reasoned from the test's purpose and not from its reach. MEASURED for the kill; REASONED for the diagnosis.
 - `M5o-328`: section 128 predicted `c1` and `c2` at two kills each, and writing the tests moved the re-derivation to four and seven; the gap is the evidence `M5e-051` says it is, and the survey observed the re-derived counts. MEASURED.
+
+## 130. M5o P170 H4, step 3(c): the netted protective quantity -- design and predictions, before any code (P170 resume 2, C13)
+
+Written at HEAD `54db3e2`, before any `src/`, `tests/` or `scripts/` file is edited for this step. The design is R-OI (2), verbatim: *"The entry list's protective quantity is floor_to_step(entry quantity x (1 - rate))."* **3(c) places the netted quantity and carries it everywhere a requested quantity is carried. It does not yet correct a position's quantity to what was held, and it does not yet change any SELL** (R-OI 3 and 4 are step 3(d)); so at 3(c) a position's `quantity` is still what was bought. A non-zero rate is reachable only in tests: every Testnet rate is zero (section 120).
+
+### 1. The design
+
+- **Request types (`core/models.py`).** `OtocoOrderListRequest` and `OtoOrderListRequest` gain `protective_quantity: Money | None = None`. **`None` means "the legs are placed for the whole quantity", as every request before this commit**, and it is a real state and not a missing value, which is why it defaults. Refused unless `0 < protective_quantity <= quantity`.
+- **The calculation (`execution/placement.py`).** `netted_protective_quantity(quantity, rate, step) -> Decimal | None`, pure: `floor_to_step(quantity x (1 - rate))` under `ROUND_DOWN`, returned as `None` when it equals `quantity` (so at rate zero the request, the wire, the pending record and the persisted position are all as they were, with a `null` key). `build_placement` takes an optional `protective_quantity` and passes it through; the unprotected branch (a single `LIMIT`) has no protective leg and is untouched.
+- **The wire (`exchange/models.py`).** `pendingQuantity` is `protective_quantity` when set and `quantity` otherwise, in both mappers. Enforcement sizes the protective quantity with the same step and refuses it if it is zero, below `min_qty`, or if the STOP leg's notional (`protective_quantity x stop_price`) is below `min_notional`: **the netted quantity, not the whole one, is what the venue evaluates for that leg**, so the check that was about the working quantity at the lowest price is repeated for the protective quantity at the stop.
+- **The executor (`execution/executor.py`).** `OrderExecutor` takes an optional `commission_rates` book. At dispatch, before the pending record is written, it computes the protective quantity from the held rate and the symbol's effective step; **a book that holds no rate for the symbol refuses the entry** with its own reason (`no_commission_rate`), nothing marked, nothing sent, rather than placing legs it cannot size. With no book the quantity is `None`: every existing construction is unchanged. `PendingPlacement` gains `protective_quantity` (defaulted `None`, like the tag after it, for the forty call sites) and the `Position` it opens carries it, from the dispatch path and from the `PLACED_LIVE` resolution alike.
+- **The position and its record.** `Position.protective_quantity: Money | None = None`. The classifier is handed `position.protective_quantity` when set, else `position.quantity` (`reconciliation.py`), so a leg resting for the whole quantity against a requested netted one is `DIVERGED`, **which is the oversized-leg case R-OI (3) says is never left resting.**
+- **The boot (`execution/restoration.py`).** `Requested` gains `protective_quantity`. The shape check that every leg rests for the record's quantity becomes: the working leg for `quantity`, each protective leg for `protective_quantity` or `quantity`. **The fill and partial comparisons are NOT changed**: a protective leg that FILLED for its netted quantity is `0 < executed < quantity` against the position's, which is the existing partial path (`BookPart`), and that is the H5 machinery R-OI (3) names for a residue. Step 3(d) refines it; 3(c) does not.
+- **Schema 9 to 10 (`persistence/store.py`).** `PositionRecord` and `PendingRecord` gain a REQUIRED, nullable key `protective_quantity` (`null` = whole quantity). `load` reads 1 to 10, supplies `null` for a version 1 to 9 record, **refuses a version 1 to 9 record that already carries the key**, and refuses a version-10 record that lost it. `modes.py` carries the value across the record conversions and into `_restored_position`, `_owed_position` and the placement the boot restores.
+
+**A DEPARTURE FROM SECTION 122, DISCLOSED.** Section 122 predicted schema 10 with TWO new keys, `protective_quantity` and `entry_dust`. **This step adds only `protective_quantity`.** `entry_dust` is base the bot owns and cannot sell, and nothing writes it until the settlement correction of step 3(d); a required key with no writer is a field that reads as zero for every position and asserts, silently, that none has any. So `entry_dust` arrives with its writer, at schema 11, and 3(d) pays the second bump. The cost is one more schema bump, which this file's rule for required keys accepts; the alternative is a field whose only value is a default. **This is the owner's to overrule**, and the section 122 prediction it departs from is not edited.
+
+### 2. The fixtures
+
+All on BTCUSDT, step `0.00001000`, tick `0.01`, `minQty 0.00001`, `minNotional 5`, USDT quote (the recorded Testnet filters), bought `0.01230000`.
+
+| # | Fixture | Predicted |
+|---|---|---|
+| G1 | rate `0` | `netted_protective_quantity` is `None`; the request's `protective_quantity` is `None`; the wire's `pendingQuantity` equals `workingQuantity` in both mappers; the pending record, the position and both persisted keys are `null`; the classifier compares the whole quantity. **Identical to `cfd8e28` (pinned).** |
+| G2 | rate `0.001` | `0.01230000 x 0.999 = 0.0122877`, floored to the step: **`0.01228000`**; `workingQuantity` `0.01230000`, `pendingQuantity` **`0.01228000`**, in the OTOCO and in the OTO |
+| G3 | rate `0.001`, a small entry | bought `0.00006000`, stop `90000.00`: whole notional `5.40` clears `minNotional 5`, but `P = floor(0.00005994) = 0.00005000` and `0.00005 x 90000 = 4.50` does not: **refused by enforcement, nothing sent**, though the working leg alone would pass |
+| G4 | the request invariant | `protective_quantity > quantity` refused; `0` refused; `== quantity` accepted |
+| G5 | dispatch with a book at `0.001` | the request sent carries `0.01228000`; the pending record carries it, and so does the persisted record; the opened position carries it. A book holding no rate for the symbol: the entry is refused as `no_commission_rate`, nothing marked, nothing sent. No book: as today |
+| G6 | the `PLACED_LIVE` resolution | the position it opens carries the pending record's `protective_quantity` |
+| G7 | the live classifier | legs resting at `0.01228000` with `protective_quantity 0.01228000`: **`ACTIVE`**; legs resting at `0.01230000` against the same: **`DIVERGED`** (an oversized leg); legs resting at `0.01228000` with `protective_quantity` `None`: `DIVERGED`, as today |
+| G8 | the boot classifier | a record (`quantity 0.0123`, `protective 0.01228`) with a live list (working `0.0123`, protective `0.01228`): **`Restore`**; the same list with the protective legs at `0.0123`: **`RefuseBoot`** (naming the quantity the leg should rest for); a record with `protective` `None` and legs at `0.0123`: `Restore`, as today |
+| G9 | restart | the store round-trips both records with the key; a version-9 file loads with `null`; a version-9 record carrying the key is corrupt; a version-10 record that lost it is corrupt; version 11 is refused; the boot restores a `Position` with its `protective_quantity` |
+| G10 | `release_position` and the normaliser | both read and rewrite a version-10 store and carry the key (they save through `model_copy`) |
+
+### 3. Mutations, predicted before any of it is written
+
+Counts are by fixture and are **re-derived at the green baseline, which binds (`M5e-051`)**; names are filled in then.
+
+| Label | Mutation | Predicted kills (by fixture) | Abstains |
+|---|---|---|---|
+| `d1-not-netted` | `netted_protective_quantity` returns `quantity` | G2's pure case, G5's dispatch (request and record) = **3** | G1 |
+| `d2-rounds-up` | the floor becomes a ceiling | G2's pure case, G5's dispatch = **2** | G1 (rate zero floors and ceils alike) |
+| `d3-wire-ignores-it` | `pendingQuantity` always `quantity` (both mappers) | G2's wire case in the OTOCO and in the OTO = **2** | the executor tests, which assert the request and not the wire |
+| `d4-stop-notional-unchecked` | enforcement checks only the working quantity | G3 = **1** | G2 |
+| `d5-classifier-ignores-it` | the classifier is handed `position.quantity` | G7's `ACTIVE` and `DIVERGED` cases = **2** | G7's no-protective case |
+| `d6-boot-ignores-it` | the boot's shape check compares every leg with `quantity` | G8's `Restore` = **1** | G8's refuse and today cases (they refuse either way) |
+| `d7-dump-drops-it` | the position dump omits the key | G9's round trip = **1** | G9's loader cases |
+| `d8-v9-accepts-the-key` | the loader no longer refuses a version-9 record carrying the key | G9's refusal case = **1** | G9's round trip |
+| `d9-restore-drops-it` | `_restored_position` omits it | G9's restored `Position` = **1** | G9's store cases |
+| `d10-pending-drops-it` | the pending record conversion omits it | G5's persisted pending record = **1** | G5's request case |
+| `d11-allows-over` | the request invariant becomes `<= 2 x quantity` | G4's over case = **1** | G4's zero case |
+| `d12-places-unnetted-without-a-rate` | a missing rate places with `None` instead of refusing | G5's no-rate case = **1** | G5's book-present case |
+| `d13-stores-equal-as-set` | the calculation returns `quantity` instead of `None` at rate zero | G1 = **3** (pure, request/wire, persisted `null`) | G2 |
+| `d14-recovery-drops-it` | the `PLACED_LIVE` position omits it | G6 = **1** | G5 |
+
+**Fixture expressiveness, checked before predicting.** `d2` needs a bought quantity whose netted product is not on the step (`0.0122877`): G2 is built that way, and a quantity that nets to an exact step would let a ceiling pass. `d3` needs a request whose protective and whole quantities differ and an assertion on the wire: G2 reads the mapper's output directly. `d4` needs a case where the whole notional clears and the netted one does not: G3 is that case. `d6` needs a list that rests at the netted quantity, so only the changed comparison can fail it.
+
+### 4. Arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over `docs/NEXT_MILESTONE.md`, `CLAUDE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md`, `docs/M5O_CHARTER_DRAFT.md` and `docs/M5_NUMBERS.md`, filtered for the sites 3(c) edits. The three other documents hold no condition naming any. The results in `docs/NEXT_MILESTONE.md` and `CLAUDE.md`, each read by content:
+
+| Condition (by its trigger) | Fired by 3(c)? |
+|---|---|
+| an edit to `store.save` or `PersistedState`, or the instance lock's path handling (which `release_position.py` and `normalize_ledger_exponents.py` reuse) | **YES**: the commit changes what the store persists. To be ANNOTATED at the code commit; both tools save through `model_copy` and the normaliser compares the file's schema with `store.SCHEMA_VERSION`, so both follow the bump (G10 pins it) |
+| a change to what `PersistedState` persists, or to `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` | **YES** for the first clause. To be ANNOTATED; the snapshots are untouched |
+| an edit to `PendingCloseRecord` or to `_persist_pending` in `engine/modes.py` | The commit edits the record-conversion helper beside `_persist_pending`, not the closure and not the close record. REAFFIRMED by content |
+| an edit to `calculate_position_size` or `build_placement` **to net an entry fee** (N2) | **YES**: 3(c) nets the protective quantity at placement. To be ANNOTATED: N2's question (does Testnet take fees in BNB) stays UNMEASURED and R-OI (6) makes the settled fee's asset the authority on it |
+| `CLAUDE.md`: whoever next edits `build_placement` to place protective legs outside one OTOCO/OCO/OTO order list | No: the legs stay in the one list. REAFFIRMED |
+| an edit to the call cap in `reconcile_open_positions`, or `ReconciliationBudget` | No: 3(c) changes one argument of the classifier call, not the cap. REAFFIRMED |
+| a rename of `_EVENT_*`; `_dec` / `_opt_dec`; `_snapshot_live_order_lists` | No. REAFFIRMED |
+
+### 5. The limit of this step, said so it is not over-read
+
+At a non-zero rate a protective leg that fills executes its netted quantity against a position whose `quantity` is still what was bought, so it reads as a partial fill and takes the existing partial path. **That is the path R-OI (3) names for a residue, and it is not refined here.** The held quantity (executed less the base fee), the sellable quantity and every SELL are step 3(d). Nothing about 3(c) can be exercised by Testnet at a non-zero rate, and none of it lifts the live block.
+
+### 6. Findings recorded by this section
+
+- `M5o-329`: 3(c) is designed as a nullable `protective_quantity` on the two request types, the pending placement, the position and both store records, a pure floor calculation that returns `None` when it equals the whole quantity, a per-leg quantity in the boot's shape check and the classifier, and a refused entry when the book holds no rate. REASONED.
+- `M5o-330`: schema 10 adds only `protective_quantity`, departing from section 122's two keys, because `entry_dust` has no writer until step 3(d) and a required key with no writer asserts silently that no position has any; `entry_dust` arrives at schema 11. REASONED, and the owner's to overrule.
+- `M5o-331`: the boot's fill and partial comparisons are left against the position's quantity, so a protective leg that fills its netted quantity takes the existing partial path, which is R-OI (3)'s residue path; step 3(d) refines it. REASONED.
+- `M5o-332`: the netted quantity, not the whole one, is what the venue evaluates for the stop leg's notional, so enforcement repeats the minimum-notional check for it, and G3 is a case the whole quantity would pass and the netted one fails. REASONED.
+- `M5o-333`: fourteen mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
