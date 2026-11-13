@@ -11139,3 +11139,67 @@ At a non-zero rate a protective leg that fills executes its netted quantity agai
 - `M5o-331`: the boot's fill and partial comparisons are left against the position's quantity, so a protective leg that fills its netted quantity takes the existing partial path, which is R-OI (3)'s residue path; step 3(d) refines it. REASONED.
 - `M5o-332`: the netted quantity, not the whole one, is what the venue evaluates for the stop leg's notional, so enforcement repeats the minimum-notional check for it, and G3 is a case the whole quantity would pass and the netted one fails. REASONED.
 - `M5o-333`: fourteen mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
+
+## 131. M5o P170 H4, step 3(c): the netted protective quantity landed (`2a65692`) -- the gate, the survey and the SELL sites for the 3(d) review (P170 resume 2, C15)
+
+Section 130 predicted this commit before any code. `2a65692` landed it; its message carries findings `M5o-334` to `M5o-338` and the six assertions it changed, each with its old value. This section is the observation log's copy of the evidence, the survey, and the list step 3(d) starts from.
+
+### 1. The gate
+
+Bare, run to completion, the testnet slots blanked (no venue call). `ruff check` all passed; `ruff format --check` **283** files already formatted; `mypy` no issues in **138** source files; `pytest` **6095 passed, 4 skipped, 3 warnings** in 340.57 s; exit 0. The log is `p170_gate_3c2.log`, SHA-256 `2f70292239570e93759bd191047af6a4b20c5a24d03f9dd62261ea7f7d4523af`. The first run on the tree (before the schema pins were moved) failed 13 tests and exited 1; it is not the run this commit was made on. The diff was 1,131 changed lines.
+
+### 2. The survey
+
+`scripts/worktree_survey.py`, a detached worktree at `2a65692` outside the repository, `--python` an absolute path, nothing copied (the commit was made first). The spec was built by `make_p170c14_spec.py` (SHA-256 `396861224bf1188b84b7480f86dbf73f328946e96466e5d195f58f8ac6c2150a`), which asserted each of the eighteen anchors occurs exactly once in the committed tree; the spec is `1aea6be019dfc6a86d162eb3a052ce9003591653e8794a5470ad30223d64f0e3`. The output is `4b5bf8dac9d65239ff1a8283ab2cea1224a6fbbefa238c05ba2ef6eba511fbad`, exit 0. **Import proof printed** (`trading_bot` and `tests` inside the worktree); **baseline in the worktree, unmutated: 623 passed, failing: []**; every restore SHA-equal; "all copied files are intact"; `git worktree list` shows the main worktree only.
+
+**Eighteen mutations, eighteen MATCH at the re-derived count, none MORE and none FEWER.** The counts in the spec are the green-baseline re-derivation `M5e-051` makes binding, not section 130's, which differ for these:
+
+| Label | Section 130 | Re-derived = observed | Why they differ |
+|---|---|---|---|
+| `d1` not netted | 3 | 5 | the stop-only and live-resolution executor tests also read the figure |
+| `d2` rounds up | 2 | 7 | a ceiling also removes the refusal of a one-lot entry (2 pure + 2 executor more) |
+| `d4` stop notional unchecked | 1 | 2 | the check is parametrised over the OTOCO and the OTO |
+| `d6` boot ignores it | 1 | 3 | **a reasoning error, below** |
+| `d7` dump writes null | 1 | 3 | the boot-restore and release-tool tests also read the dumped key |
+| `d11` allows over | 1 | 2 | parametrised over both request types |
+| `d13` stores equal as set | 3 | 2 | the pure and executor zero-rate tests; "persisted null" is an assertion of the executor test, not a third test |
+
+`d3`, `d5`, `d8`, `d9`, `d10`, `d12` and `d14` were predicted at their observed counts. `d10b`, `d15`, `d16` and `d18` were not in section 130 and are labelled so in the spec.
+
+**`d6` was a wrong prediction, not a re-count.** Section 130 abstained the "oversized legs against a netted record" test on the ground that it "refuses either way". It does not: with the shape check comparing every leg with the whole quantity, a list whose protective legs rest for the whole quantity PASSES the check, so under `d6` that test fails too. **A reach error: the prediction reasoned about what the check is for (refusing an oversized leg) and not about what the mutated check reaches (the same comparison on both sides).** The extra kill is real coverage.
+
+### 3. The SELL sites, as they stand at `2a65692`, for the 3(d) review
+
+Numbered as sections 119 and 122 number them. "Reads" is the quantity the line takes; **at a non-zero rate that is what was BOUGHT, not what is held**, which is what 3(d) changes.
+
+| # | Site | File:line | Reads | After 3(c) |
+|---|---|---|---|---|
+| 1 | protective legs at placement | `exchange/models.py:915` `_pending_quantity`, used at `:967` (OTOCO) and `:1015` (OTO) | `protective_quantity`, else `quantity` | **DONE** |
+| 2 | `CLOSE` intent | `risk/manager.py:601` `quantity=position.quantity` | bought | unchanged |
+| 3 | close record | `executor.py:2196` `PendingClose(quantity=position.quantity)`, log `:2221` | bought | unchanged |
+| 4 | close `MARKET` sell | `executor.py:2508` `OrderRequest(quantity=position.quantity)` | bought | unchanged |
+| 5 | remainder sale | `executor.py:3411` `plan_remainder(position.quantity, ...)`, sale at `:3443` and `:3457` `quantity=decision.quantity` | bought less sold | unchanged |
+| 6 | dust decision | `execution/remainder.py:77-88` `plan_remainder(quantity, ...)` (pure; sells what it is handed) | its argument | unchanged |
+| 7 | dust close | `executor.py:3556` `dust = position.quantity` | bought less sold | unchanged |
+| 8 | live classifier | `reconciliation.py:704-711`, `quantity=` the position's `protective_quantity`, else `quantity` | **protective** | **DONE** |
+| 9 | completeness | `bookability.py:319` `filled_quantity != position.quantity` | bought | unchanged |
+| 10 | boot entry and legs | `restoration.py:709-716` shape check (**DONE**: working leg for `quantity`, protective legs for `protective_quantity`); fills and partials `:724`, `:742-743`, `:769`, `:808`, `:985`, `:989`, `:1009` `_filled(.., quantity)` and `0 < filled < quantity` (unchanged) | mixed | shape DONE, fills unchanged |
+| 11 | boot base needed | `restoration.py:889` `needed = record.quantity - exited`, and `:824` `remaining = quantity - exited - ...` | bought less sold | unchanged |
+
+**Readers of the position's quantity that are NOT among the eleven, and that 3(d) must look at:**
+
+- `executor.py:4829`, `opened = position.quantity + position.exited_quantity`, whose comment calls it *"the quantity the legs were placed for"*. **That is now false whenever `protective_quantity` is set**: the legs were placed for the netted quantity. A protective leg that fills its netted quantity reads as `0 < executed < opened` there, which is the existing partial path; whether that is the right path for a residue is 3(d)'s question. **UNPINNED at the netted case**: no test drives a netted leg through it.
+- `core/portfolio.py:656` and `:1326`, `bought = position.quantity + position.exited_quantity`, compared with an entry settlement's quantity. Correct as long as `quantity` stays the bought quantity (it does at 3(c)); it changes meaning if 3(d) makes `quantity` the sellable quantity, which is the design in section 122.
+- `engine/modes.py:769`, `quantity=position.quantity + position.exited_quantity` when a position is converted to its record: the record's `quantity` is *bought* by design, so this stays right under the same condition.
+- `reconciliation_driver.py:945`, `:1739`, `:1871`: `remaining_quantity` and `quantity` as log fields.
+
+### 4. State at this point
+
+3(b) and 3(c) are committed and surveyed. **Nothing sells a different quantity than before**, and no order differs at a zero rate. The live block is unchanged. The owner's open points from section 128 and 130 stand: the refresh latency outside the coherence validator (`M5o-073` again); that the attempt, not the success, restarts the hour; and schema 10 carrying one key where section 122 predicted two.
+
+### 5. Findings recorded by this section
+
+- `M5o-339`: the 3(c) survey killed 18 of 18 mutations at the re-derived count, none MORE and none FEWER, with a worktree baseline of 623 passed and the import proof printed. MEASURED.
+- `M5o-340`: writing the tests moved section 130's counts for seven of its fourteen mutations (`d1`, `d2`, `d4`, `d6`, `d7`, `d11`, `d13`); six moved up by parametrisation or by tests that also read the figure, and `d6`'s is a reasoning error in section 130 (the oversized-leg case does not refuse under that mutation). MEASURED.
+- `M5o-341`: `executor.py:4829` names the quantity the legs were placed for and reads `quantity + exited_quantity`, which is false once `protective_quantity` is set; no test drives a netted leg through it, so the netted case is unpinned there. REASONED.
+- `M5o-342`: the eleven SELL sites and four further readers of the position's quantity are listed as they stand at `2a65692`; three of the eleven are done (`1`, `8` and the shape check of `10`) and the rest read what was bought. MEASURED by reading the tree.
