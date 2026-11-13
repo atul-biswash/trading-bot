@@ -41,6 +41,7 @@ from trading_bot.core.enums import (
 )
 from trading_bot.core.exceptions import (
     ClientRefusalError,
+    CommissionRateUnavailableError,
     ExchangeError,
     FeeFillsIncompleteError,
     FeeUnresolvableError,
@@ -90,7 +91,7 @@ from trading_bot.execution.booking_line import (
 )
 from trading_bot.execution.close_plan import CloseAction, LegReport, plan_close
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
-from trading_bot.execution.placement import build_placement
+from trading_bot.execution.placement import build_placement, netted_protective_quantity
 from trading_bot.execution.remainder import REMAINDER_ATTEMPT_LIMIT, RemainderKind, plan_remainder
 from trading_bot.execution.resolution import (
     _LIVE_STATUSES as _LIVE_LIST_STATUSES,
@@ -115,12 +116,14 @@ from trading_bot.utils.logger import get_logger
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
     from datetime import datetime
+    from decimal import Decimal
 
     from trading_bot.core.assessment import RiskAssessment
     from trading_bot.core.interfaces import ExchangeClient
     from trading_bot.core.models import Candle, OrderList, Signal, SymbolInfo
     from trading_bot.core.portfolio import Portfolio
     from trading_bot.execution.bookability import TotalSource
+    from trading_bot.execution.commission import CommissionRateBook
 
 __all__ = ["OrderExecutor", "Pending", "PendingClose", "PendingPlacement"]
 
@@ -423,6 +426,13 @@ _SETTLEMENT_RETRY_BARS: Final = SETTLEMENT_RETRY_LIMIT
 _REASON_UNPROTECTED = "unprotected_branch"
 _REASON_NO_BUDGET = "budget_exhausted"
 _REASON_PENDING = "placement_pending"
+#: M5o P170 (H4): the book holds no commission rate for the symbol, so the protective quantity
+#: cannot be sized. ITS OWN REASON: an operator sent to `dispatch_deadline_s` or to the filters
+#: would be looking in the wrong place.
+_REASON_NO_COMMISSION_RATE = "no_commission_rate"
+#: M5o P170 (H4): the entry is one lot (or so near it) that its commission-netted protective
+#: quantity rounds to zero, so no leg could rest for it.
+_REASON_PROTECTIVE_ZERO = "protective_quantity_zero"
 #: A CLOSE for a symbol whose own close is already pending. ITS OWN REASON,
 #: never `_REASON_PENDING`'s: that one names an unresolved PLACEMENT, and an
 #: operator sent there would look for an entry nobody made.
@@ -655,7 +665,8 @@ class PendingPlacement:
     computation, so they are *reconstructible input* -- what the query needs to
     re-derive the ids we would have sent.
 
-    **The last four are the requested ECONOMICS** -- ``quantity``,
+    **The last four are the requested ECONOMICS** (ANNOTATED AT M5o P170, H4: five from there,
+    ``protective_quantity`` joining them) -- ``quantity``,
     ``entry_limit`` and the two protective levels -- and they sit on the same
     side of that line for the same reason. Every one is computed by our own
     risk layer BEFORE any venue contact, so carrying them forward is carrying
@@ -694,6 +705,12 @@ class PendingPlacement:
     entry_limit: Money
     stop_loss: Money | None
     take_profit: Money | None
+    #: **M5o P170 (H4, R-OI (2)): WHAT THE PROTECTIVE LEGS WERE REQUESTED FOR**, when it is less
+    #: than :attr:`quantity`; ``None`` is the whole entry. Our own arithmetic computed before any
+    #: venue contact, so it sits on the requested side of this type's line like the quantities
+    #: above, and the recovery path needs it: a re-place or a resolved ``PLACED_LIVE`` must
+    #: reproduce the legs that were sent. DEFAULTED, like the tag after it, for the same reason.
+    protective_quantity: Money | None = None
     #: The union tag. LAST because it has a default and the others do not, and
     #: defaulted so every existing construction in this tree and its tests is
     #: unchanged -- the tag adds a discriminator without adding a keyword to
@@ -889,8 +906,16 @@ class OrderExecutor:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         symbol_infos: Mapping[str, SymbolInfo] | None = None,
         boot_held_symbols: Collection[str] = (),
+        commission_rates: CommissionRateBook | None = None,
     ) -> None:
         """Build the executor, optionally seeded with records from a prior process.
+
+        ``commission_rates`` is M5o P170's (H4, R-OI (2)): the predicted taker rate that nets the
+        protective quantity at placement, ``floor_to_step(quantity x (1 - rate))``. ``None`` means
+        no netting, so a request is as it was before the field and every existing caller is
+        unchanged. **With a book, an entry for a symbol the book holds no rate for is REFUSED**
+        (``no_commission_rate``), nothing marked and nothing sent, rather than placing legs it
+        cannot size.
 
         ``boot_held_symbols`` is M5o P168's (R-OH-2 (3)): the symbols the BOOT held, whose record
         is kept on disk with no ``Position``. A restored close record beside one is kept while the
@@ -956,6 +981,12 @@ class OrderExecutor:
         self._symbol_infos: dict[str, SymbolInfo] = (
             {} if symbol_infos is None else dict(symbol_infos)
         )
+        if commission_rates is not None and not self._symbol_infos:
+            raise ValueError(
+                "commission_rates needs symbol_infos: netting floors the protective quantity "
+                "to each symbol's lot step, and no step is known"
+            )
+        self._commission_rates = commission_rates
         #: ``None`` means DO NOT PERSIST, and that default is what keeps every
         #: existing test and any caller not yet updated byte-for-byte
         #: unchanged. The composition root supplies the real writer.
@@ -1206,6 +1237,7 @@ class OrderExecutor:
                     settlement_attempts=fill.failed_attempts,
                     stop_loss=record.stop_loss,
                     take_profit=record.take_profit,
+                    protective_quantity=record.protective_quantity,
                     entry_bar_time=record.entry_bar_time,
                     # A RESTORED POSITION GETS BOTH, and that was not obvious.
                     # `PendingPlacement` carries only what we requested, so the
@@ -1390,8 +1422,30 @@ class OrderExecutor:
             self._refuse(signal, _REASON_NO_BUDGET, candle)
             return
 
+        # M5o P170 (H4, R-OI (2)): THE PROTECTIVE QUANTITY, netted for the commission the entry
+        # will be charged in the base asset. No book means no netting (`None`, the whole entry).
+        # A book that holds no rate for the symbol REFUSES the entry: legs cannot be sized on a
+        # rate nobody knows, and a rate of zero assumed would size them at the whole entry.
+        protective_quantity: Decimal | None = None
+        if self._commission_rates is not None:
+            try:
+                rate = self._commission_rates.rate_for(signal.symbol)
+            except CommissionRateUnavailableError as exc:
+                self._log_failure("commission_rate", signal.symbol, exc)
+                self._refuse(signal, _REASON_NO_COMMISSION_RATE, candle)
+                return
+            try:
+                protective_quantity = netted_protective_quantity(
+                    intent.quantity, rate, self._symbol_infos[signal.symbol].effective_step_size
+                )
+            except ValueError:
+                self._refuse(signal, _REASON_PROTECTIVE_ZERO, candle)
+                return
+
         entry_bar_time = candle.close_time
-        request = build_placement(intent, entry_bar_time=entry_bar_time)
+        request = build_placement(
+            intent, entry_bar_time=entry_bar_time, protective_quantity=protective_quantity
+        )
         if isinstance(request, OrderRequest):  # pragma: no cover - unreachable
             # build_placement returns this only for the unprotected branch,
             # which the guard above has already refused. Defensive and named
@@ -1409,6 +1463,7 @@ class OrderExecutor:
             entry_limit=intent.entry_limit,
             stop_loss=intent.levels.stop_loss,
             take_profit=intent.levels.take_profit,
+            protective_quantity=protective_quantity,
         )
         # THE DURABLE WRITE GOES FIRST, because it is the FALLIBLE step and the
         # dict assignment is not. `CLAUDE.md`'s locked ordering -- "The fallible
@@ -1596,6 +1651,7 @@ class OrderExecutor:
             settlement_attempts=fill.failed_attempts,
             stop_loss=intent.levels.stop_loss,
             take_profit=intent.levels.take_profit,
+            protective_quantity=protective_quantity,
             entry_bar_time=entry_bar_time,
             order_list_id=order_list.list_client_order_id,
             venue_order_list_id=_venue_list_id(order_list),
@@ -1788,11 +1844,15 @@ class OrderExecutor:
         settlement_attempts: int,
         stop_loss: Money | None,
         take_profit: Money | None,
+        protective_quantity: Money | None,
         entry_bar_time: datetime,
         order_list_id: str | None,
         venue_order_list_id: int | None,
     ) -> None:
         """Construct the position this placement opened, UNKNOWN until reconciled.
+
+        ``protective_quantity`` (M5o P170, H4) is what the protective legs were requested for,
+        ``None`` for the whole ``quantity``; REQUIRED, so a third caller cannot forget it.
 
         **``entry_quote_total`` is REQUIRED, as ``entry_fill_price`` is** (P-3h):
         a caller that forgot it would silently book against the quotient, so it
@@ -1862,6 +1922,7 @@ class OrderExecutor:
             venue_order_list_id=venue_order_list_id,
             stop_loss=stop_loss,
             take_profit=take_profit,
+            protective_quantity=protective_quantity,
         )
         # THE DEBIT USES WHAT THE VENUE ACTUALLY CHARGED. `Portfolio.
         # open_position` has always said `cost` must be "what actually left

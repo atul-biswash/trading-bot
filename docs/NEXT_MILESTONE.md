@@ -2786,6 +2786,15 @@ indexed below.
 
 *Arming condition:* **whoever next edits `store.save` or `PersistedState` in `persistence/store.py`, or the instance lock's path handling in `utils/instance_lock.py`, which `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` reuse.**
 
+> **FIRED AGAIN AT M5o P170 (H4 step 3(c)) AND REAFFIRMED.** The commit changes what the store persists: a position record AND a
+> pending placement record gain `protective_quantity` (the quantity the protective legs were requested for, or `null` for the
+> whole quantity), and the schema moves 9 to 10. `store.save` and the instance lock are untouched. Neither tool is changed: both
+> still save through `model_copy`, which carries the new field, and the normaliser still compares the file's schema with
+> `store.SCHEMA_VERSION` (the symbol, not a literal), so it follows the bump. **The release tool's carry-through is pinned**
+> by `test_a_kept_record_keeps_its_netted_protective_quantity_through_a_release`; the normaliser's is REASONED from reading its
+> call (its existing tests construct a version-10 record, which is what makes them pass at the new schema). **What survives:** the
+> item entire.
+
 > **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AGAIN AND IS REAFFIRMED.** The commit edits `PersistedState`: it gains
 > `dust_closes`, and `PositionRecord` gains `exited_cost` (schema 6 to 7). Neither tool is changed: both save through
 > `state.model_copy(update=...)`, which carries every field they do not name (REASONED from reading the two call sites; **no
@@ -2846,6 +2855,21 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > to `REMAINDER_ATTEMPT_LIMIT`, in memory only, so a restart is a retry.
 
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
+
+> **FIRED AGAIN AT M5o P170 (H4 step 3(c)) AND REAFFIRMED.** The commit changes what `PersistedState` persists (a position record and
+> a pending placement record gain `protective_quantity`; schema 9 to 10). **What it changes at the boot that the bullets below do not
+> describe:** the shape check that every leg of a restored record's list rests for the record's quantity now compares the WORKING leg
+> with the quantity and each PROTECTIVE leg with the record's `protective_quantity` when it has one, so a list whose protective legs
+> rest for the netted quantity restores and one whose protective legs rest for the whole quantity against a netted record refuses.
+> The fill and partial comparisons are unchanged. Neither snapshot function, R3's synthetic `CLOSE` nor the base read is edited.
+>
+> **ANNOTATED AT M5o P170 (H4 step 3(c)), UNDER THE ANNOTATION AUTHORITY, FOR TEXT `c03375f` MADE FALSE AND DID NOT ANNOTATE: THE
+> SENTENCE *"`Gone` for a record that sold nothing or whose base is wholly gone"* BELOW (the P168 C4 annotation's "What survives") IS
+> NO LONGER TRUE OF ITS SECOND LIMB.** The owner's R-OH-3, landed at `c03375f`, holds a part-sold record whose remainder base is zero
+> (a `HoldSymbol` of kind `part_sold_base_gone`, one `CRITICAL`, the boot not refusing); only a record that SOLD NOTHING and holds no
+> base is still `Gone`. Found by this commit's arming audit, not by `c03375f`'s: that commit annotated the same fact in
+> `restoration.py` and in the P168 note on `M5o-240` (P170 C2) and missed this item. **What survives:** the held-symbol behaviour
+> and `Gone` for a record that sold nothing.
 
 > **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AGAIN AND IS REAFFIRMED.** The commit changes what `PersistedState`
 > persists: a position record gains `exited_cost` and the file gains `dust_closes`, and the schema moves 6 to 7. Nothing in C3
@@ -3195,6 +3219,14 @@ never been observed to matter. It decides which asset an entry fee arrives in,
 which is the question entry-fee netting must answer first.
 
 *Arming condition:* **whoever next edits `calculate_position_size` in `risk/position_sizing.py` or `build_placement` in `execution/placement.py` to net an entry fee.**
+
+> **FIRED AT M5o P170 (H4 step 3(c)) AND REAFFIRMED BY CONTENT.** The commit edits `build_placement` to carry a netted PROTECTIVE
+> quantity (`netted_protective_quantity`, the owner's R-OI (2): `floor_to_step(quantity x (1 - rate))`), so the legs rest for what
+> the account will hold once the entry's commission is taken. **It does not answer this item's question**: whether Testnet takes
+> fees in BNB is still UNMEASURED, every rate Testnet reports is zero, and R-OI (6) makes the SETTLED fill's fee asset the authority
+> on fee mode, not the predicted rate. `calculate_position_size` is untouched, and so is the entry quantity itself: the entry is still
+> sized and sent whole, and the netting applies to the protective legs only. **What survives:** the item entire. The condition stays
+> armed for the commit that nets the entry itself or reads a BNB setting.
 
 ### N3. How soon `myTrades` returns a fill -- UNMEASURED
 

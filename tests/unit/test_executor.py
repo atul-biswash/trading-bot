@@ -38,6 +38,7 @@ from trading_bot.core.enums import (
 )
 from trading_bot.core.exceptions import (
     ClientFilterRejectedError,
+    CommissionRateUnavailableError,
     ExchangeConnectionError,
     FilterRejectedError,
     OrderNotFoundError,
@@ -57,6 +58,7 @@ from trading_bot.core.models import (
     Position,
     ProtectiveLevels,
     Signal,
+    SymbolInfo,
     Trade,
 )
 from trading_bot.core.portfolio import Portfolio
@@ -536,6 +538,8 @@ def build(
     persist: Any = None,
     sleep: Any = _no_sleep,
     record_orphan: Any = None,
+    commission_rates: Any = None,
+    symbol_infos: Any = None,
 ) -> tuple[OrderExecutor, FakeClient, Portfolio]:
     resolved_client = client if client is not None else FakeClient()
     resolved_portfolio = portfolio if portfolio is not None else Portfolio(free_quote=D("10000"))
@@ -547,6 +551,8 @@ def build(
         persist_pending=persist,
         sleep=sleep,
         record_orphan=record_orphan,
+        commission_rates=commission_rates,
+        symbol_infos=symbol_infos,
     )
     return executor, resolved_client, resolved_portfolio
 
@@ -647,6 +653,171 @@ class TestDispatch:
         await executor.dispatch(buy(), refused_assessment(), candle())
 
         assert client.otoco == [] and client.oto == []
+
+
+# --------------------------------------------------------------------------
+# M5o P170 (H4, R-OI (2)) -- the netted protective quantity
+# --------------------------------------------------------------------------
+class _Rates:
+    """A commission-rate book double: a rate per symbol, and a refusal for any other."""
+
+    def __init__(self, rates: dict[str, Decimal]) -> None:
+        self._rates = rates
+
+    def rate_for(self, symbol: str) -> Decimal:
+        if symbol not in self._rates:
+            raise CommissionRateUnavailableError(f"no commission rate is held for {symbol!r}")
+        return self._rates[symbol]
+
+
+def _btc_info() -> dict[str, SymbolInfo]:
+    """Step 0.001, so an entry of 0.5 at rate 0.001 nets 0.4995 down to 0.499."""
+    return {
+        SYMBOL: SymbolInfo(
+            symbol=SYMBOL,
+            base_asset="BTC",
+            quote_asset="USDT",
+            price_tick=D("0.01"),
+            step_size=D("0.001"),
+            min_qty=D("0.001"),
+            min_notional=D("5"),
+        )
+    }
+
+
+class TestTheNettedProtectiveQuantity:
+    """G5, G6 and G1 of ``docs/RUN_LEDGER.md`` section 130, at the executor."""
+
+    async def test_the_request_the_record_and_the_position_carry_the_netted_quantity(
+        self,
+    ) -> None:
+        """The same figure on all three, so what was sent is what is classified against.
+
+        MUTATION: send the whole quantity (survey `d1`); drop it from the pending record
+        (`d10`); drop it from the opened position.
+        """
+        persisted: list[tuple[Pending, ...]] = []
+        executor, client, portfolio = build(
+            persist=lambda records: persisted.append(tuple(records)),
+            commission_rates=_Rates({SYMBOL: D("0.001")}),
+            symbol_infos=_btc_info(),
+        )
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        assert client.otoco[0].quantity == D("0.5")
+        assert client.otoco[0].protective_quantity == D("0.499")
+        first = persisted[0][0]
+        assert isinstance(first, PendingPlacement)
+        assert first.protective_quantity == D("0.499")
+        assert portfolio.positions[SYMBOL].protective_quantity == D("0.499")
+        assert portfolio.positions[SYMBOL].quantity == D("0.5")
+
+    async def test_a_stop_only_entry_nets_its_single_protective_leg(self) -> None:
+        executor, client, portfolio = build(
+            commission_rates=_Rates({SYMBOL: D("0.001")}), symbol_infos=_btc_info()
+        )
+
+        await executor.dispatch(buy(), entry_assessment(target=None), candle())
+
+        assert client.oto[0].protective_quantity == D("0.499")
+        assert portfolio.positions[SYMBOL].protective_quantity == D("0.499")
+
+    async def test_a_zero_rate_changes_nothing(self) -> None:
+        """G1: `None` on the request, the record and the position (survey `d13`)."""
+        persisted: list[tuple[Pending, ...]] = []
+        executor, client, portfolio = build(
+            persist=lambda records: persisted.append(tuple(records)),
+            commission_rates=_Rates({SYMBOL: D("0")}),
+            symbol_infos=_btc_info(),
+        )
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        assert client.otoco[0].protective_quantity is None
+        first = persisted[0][0]
+        assert isinstance(first, PendingPlacement)
+        assert first.protective_quantity is None
+        assert portfolio.positions[SYMBOL].protective_quantity is None
+
+    async def test_with_no_book_nothing_is_netted(self) -> None:
+        executor, client, portfolio = build()
+
+        await executor.dispatch(buy(), entry_assessment(), candle())
+
+        assert client.otoco[0].protective_quantity is None
+        assert portfolio.positions[SYMBOL].protective_quantity is None
+
+    async def test_a_book_with_no_rate_for_the_symbol_refuses_and_sends_nothing(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """G5. Legs cannot be sized on a rate nobody knows; a rate of zero assumed would size them
+        at the whole entry. Nothing marked, nothing persisted, nothing sent.
+
+        MUTATION: place with `None` when the rate is missing (survey `d12`).
+        """
+        persisted: list[tuple[Pending, ...]] = []
+        executor, client, portfolio = build(
+            persist=lambda records: persisted.append(tuple(records)),
+            commission_rates=_Rates({}),
+            symbol_infos=_btc_info(),
+        )
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(buy(), entry_assessment(), candle())
+
+        refusals = _records(caplog, "dispatch_refused")
+        assert [r.reason for r in refusals] == ["no_commission_rate"]  # type: ignore[attr-defined]
+        assert client.otoco == [] and client.oto == []
+        assert persisted == []
+        assert SYMBOL not in portfolio.positions
+        assert executor.pending_records() == ()
+
+    async def test_an_entry_that_nets_to_nothing_is_refused_under_its_own_reason(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """One lot at a positive rate floors to zero: no leg could rest for it."""
+        executor, client, _ = build(
+            commission_rates=_Rates({SYMBOL: D("0.001")}), symbol_infos=_btc_info()
+        )
+        one_lot = entry_assessment()
+        assert one_lot.intent is not None
+        thin = one_lot.intent.model_copy(update={"quantity": D("0.001")})
+        thin_assessment = one_lot.model_copy(update={"intent": thin})
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(buy(), thin_assessment, candle())
+
+        refusals = _records(caplog, "dispatch_refused")
+        assert [r.reason for r in refusals] == ["protective_quantity_zero"]  # type: ignore[attr-defined]
+        assert client.otoco == []
+
+    async def test_a_book_needs_the_symbols_lot_steps(self) -> None:
+        with pytest.raises(ValueError, match="needs symbol_infos"):
+            build(commission_rates=_Rates({SYMBOL: D("0.001")}))
+
+    async def test_a_live_resolution_opens_the_position_with_the_netted_quantity(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """G6: a placement whose response was lost, recovered as live, carries the figure that was
+        SENT, from its pending record. MUTATION: omit it at the recovery caller (survey `d14`).
+        """
+        client = FakeClient(place_error=TimeoutError("reset"))
+        executor, _, portfolio = build(
+            client=client, commission_rates=_Rates({SYMBOL: D("0.001")}), symbol_infos=_btc_info()
+        )
+        await executor.dispatch(buy(), entry_assessment(), candle())
+        assert SYMBOL not in portfolio.positions
+
+        async def _live(*_a: Any, **_k: Any) -> PlacementVerdict:
+            return live_verdict()
+
+        monkeypatch.setattr("trading_bot.execution.executor.resolve_placement", _live)
+        await executor(candle(close_time=BAR + timedelta(minutes=1)))
+
+        position = portfolio.positions.get(SYMBOL)
+        assert position is not None, "the live resolution recorded no position"
+        assert position.protective_quantity == D("0.499")
 
 
 # --------------------------------------------------------------------------

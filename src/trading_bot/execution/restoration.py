@@ -642,6 +642,16 @@ def _unexecuted(order: Order) -> bool:
     return order.filled_quantity == 0
 
 
+def _protective_quantity(record: Requested) -> Decimal:
+    """What the record's protective legs were requested for: the netted quantity, else the whole.
+
+    M5o P170 (H4, R-OI (2)). Read off the record when it has one, as `_exited` reads the parts
+    (``Requested`` carries neither): a stand-in without the attribute means the whole quantity.
+    """
+    netted = getattr(record, "protective_quantity", None)
+    return record.quantity if netted is None else Decimal(netted)
+
+
 def _shape(order_list: OrderList, legs: Mapping[OrderListLeg, Order]) -> str:
     parts = ", ".join(
         f"{leg.value} {order.status.value} {order.filled_quantity}/{order.quantity}"
@@ -692,8 +702,20 @@ def _decide(
     quantity = record.quantity
     shape = _shape(order_list, legs)
 
-    if any(order.quantity != quantity for order in legs.values()):
-        return _refuse(record, f"a leg's quantity is not {quantity}; {shape}")
+    # M5o P170 (H4, R-OI (2)): the working leg rests for what was bought and each protective leg
+    # for what it was REQUESTED for, which is the netted quantity when the record carries one. A
+    # protective leg resting for the whole quantity against a netted request is an oversized
+    # leg and refuses here. The fill and partial comparisons below stay against `quantity`.
+    protective_quantity = _protective_quantity(record)
+    if any(
+        order.quantity != (quantity if leg is OrderListLeg.WORKING else protective_quantity)
+        for leg, order in legs.items()
+    ):
+        return _refuse(
+            record,
+            f"a leg's quantity is not {quantity} (working) or {protective_quantity} "
+            f"(protective); {shape}",
+        )
     if close is not None:
         return _beside_close(record, close, order_list, legs, sells or {}, balances, filters, shape)
 

@@ -72,6 +72,7 @@ must not encode one.
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from trading_bot.core.assessment import EntryIntent
 from trading_bot.core.enums import OrderSide, OrderType, TimeInForce
@@ -81,8 +82,9 @@ from trading_bot.core.models import (
     OtoOrderListRequest,
 )
 from trading_bot.exchange.ids import OrderListLeg, client_order_id
+from trading_bot.utils.helpers import round_step_size
 
-__all__ = ["PlacementRequest", "build_placement"]
+__all__ = ["PlacementRequest", "build_placement", "netted_protective_quantity"]
 
 
 type PlacementRequest = OtocoOrderListRequest | OtoOrderListRequest | OrderRequest
@@ -91,11 +93,45 @@ reachable shapes. A union rather than a common base, because the shapes dispatch
 to three different endpoints and share no behaviour -- only field names."""
 
 
+def netted_protective_quantity(quantity: Decimal, rate: Decimal, step: Decimal) -> Decimal | None:
+    """What the protective legs should rest for, or ``None`` when that is the whole entry.
+
+    **M5o P170 (H4, R-OI (2)).** The owner's ruling, verbatim: *"The entry list's protective
+    quantity is floor_to_step(entry quantity x (1 - rate))."* The venue takes a BUY's commission
+    out of the base asset received, so the account holds about ``quantity x (1 - rate)`` and a leg
+    sized to the whole entry would ask to sell base that is not there. The product is rounded
+    DOWN to the lot ``step`` (a leg rests on the step, and rounding up could re-create the
+    oversize); the rate is a PREDICTION, and the settled fill's own fee is the authority that
+    corrects it (step 3(d)).
+
+    **``None`` WHEN THE RESULT EQUALS ``quantity``**, which is what a zero rate gives, so that a
+    zero-rate request, wire, pending record and persisted position are all exactly what they were
+    before the field existed (``None`` is "the whole entry", not a missing value). Pure.
+
+    :raises ValueError: ``rate`` outside ``[0, 1)``, or a non-positive ``quantity``; both are
+        caller bugs, and a rate of one or more would net the entry to nothing. Also an entry that
+        nets to zero at the step (one lot at any positive rate), which is a state and not a bug:
+        the executor refuses that entry.
+    """
+    if quantity <= 0:
+        raise ValueError(f"quantity must be > 0, got {quantity}")
+    if not (Decimal(0) <= rate < Decimal(1)):
+        raise ValueError(f"a commission rate must satisfy 0 <= rate < 1, got {rate}")
+    netted = round_step_size(quantity * (Decimal(1) - rate), step)
+    if netted <= 0:
+        raise ValueError(
+            f"{quantity} nets to nothing at rate {rate} and step {step}: an entry of one lot "
+            "cannot be protected once its commission is taken, and no leg can rest for zero"
+        )
+    return None if netted == quantity else netted
+
+
 def build_placement(
     intent: EntryIntent,
     *,
     entry_bar_time: datetime,
     generation: int = 0,
+    protective_quantity: Decimal | None = None,
 ) -> PlacementRequest:
     """Return the placement request ``intent`` calls for.
 
@@ -103,6 +139,10 @@ def build_placement(
     the restart-stable identity seed, never ``opened_at`` and never a clock
     reading. ``generation`` is 0 for a first placement; a caller that has
     recovered a higher one from the venue may pass it.
+
+    ``protective_quantity`` (M5o P170, H4) is what the protective legs rest for when it is less
+    than the entry (:func:`netted_protective_quantity`), carried onto the list request and
+    ignored by the unprotected branch, which has no protective leg. ``None`` is the whole entry.
 
     **No level ordering is checked here.** ``stop_price < entry_limit <
     take_profit`` is enforced by the request types' own validators, which is
@@ -139,6 +179,7 @@ def build_placement(
             take_profit=take_profit,
             entry_bar_time=entry_bar_time,
             generation=generation,
+            protective_quantity=protective_quantity,
         )
 
     if stop_loss is not None:
@@ -149,6 +190,7 @@ def build_placement(
             stop_price=stop_loss,
             entry_bar_time=entry_bar_time,
             generation=generation,
+            protective_quantity=protective_quantity,
         )
 
     if take_profit is not None:

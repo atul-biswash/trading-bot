@@ -269,14 +269,23 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: the ledger had already netted. :func:`load` reads 1 to 9, refuses everything else, supplies
 #: ``null`` (never recorded, so the position books gross and its line says so) for a version 1 to
 #: 8 record, and refuses a version 1 to 8 record already carrying the key.
-SCHEMA_VERSION = 9
+#:
+#: **BUMPED TO 10 AT M5o P170 (H4, R-OI (2)), by the same rule.** A position record AND a pending
+#: placement record gain ``protective_quantity``: the quantity the protective legs were placed
+#: for when it is less than the entry's, or ``null`` for the whole quantity. A version-9 build
+#: would load a file carrying it, ignore it, and erase it at its next whole-file save, so a
+#: restart would compare the resting legs with the whole quantity and read a correctly netted leg
+#: as ``DIVERGED`` (or, at boot, refuse the record). :func:`load` reads 1 to 10, refuses
+#: everything else, supplies ``null`` (the whole quantity, as every record before it) for a
+#: version 1 to 9 record, and refuses a version 1 to 9 record already carrying the key.
+SCHEMA_VERSION = 10
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -302,6 +311,11 @@ class PendingRecord(_Frozen):
     something WE REQUESTED, never something the venue reported -- that line is
     the inclusion test, and ``executedQty``, a fill price, a leg status or an
     ``orderId`` all fall on the other side and must never be added.
+
+    **ANNOTATED AT M5o P170 (H4, R-OI (2)): "SEVEN" IS NOW EIGHT.** ``protective_quantity`` (what
+    the protective legs were requested for) is a requested value and joined at schema 10; the
+    inclusion test above is unchanged and it passes. The same applies to :class:`PositionRecord`'s
+    "the same seven fields" below.
     """
 
     symbol: str
@@ -317,6 +331,11 @@ class PendingRecord(_Frozen):
     # module documents.
     stop_loss: Money | None
     take_profit: Money | None
+    #: **M5o P170 (H4, R-OI (2)): WHAT THE PROTECTIVE LEGS WERE REQUESTED FOR**, or ``None`` for
+    #: the whole :attr:`quantity`. A **required key whose value may be null**, so a truncated
+    #: record raises and does not read as "the whole quantity"; :func:`_load_pending` supplies
+    #: ``None`` for a version 1 to 9 file and refuses one that already carries it.
+    protective_quantity: Money | None
     #: The union tag. **DEFAULTED, and that default is what keeps this build
     #: reading the file already on disk.** An entry written before this commit
     #: carries no ``kind`` key at all, so it reads as a placement -- which is
@@ -564,6 +583,13 @@ class PositionRecord(_Frozen):
     #: record raises rather than reading as either. Files of version 1 to 8 carry none, and
     #: :func:`_load_positions` supplies ``None``.
     entry_fees: tuple[FeeRecord, ...] | None
+    #: **ANNOTATED AT M5o P170 (H4, R-OI (2)): THE QUANTITY THE PROTECTIVE LEGS WERE REQUESTED
+    #: FOR**, or ``None`` for the whole :attr:`quantity`. A requested value, so it belongs in the
+    #: record (the classifier compares a resting leg with it, and the boot compares the list's
+    #: protective legs with it). A **required key whose value may be null**: a truncated record
+    #: raises rather than reading as "the whole quantity". Files of version 1 to 9 carry none, and
+    #: :func:`_load_positions` supplies ``None``.
+    protective_quantity: Money | None
 
     @model_validator(mode="after")
     def _check_exits(self) -> PositionRecord:
@@ -897,11 +923,19 @@ def _dump_pending(record: PendingRecord | PendingCloseRecord) -> dict[str, Any]:
         "entry_limit": _dump_money(record.entry_limit),
         "stop_loss": _dump_optional_money(record.stop_loss),
         "take_profit": _dump_optional_money(record.take_profit),
+        "protective_quantity": _dump_optional_money(record.protective_quantity),
     }
 
 
-def _load_pending(entry: dict[str, Any]) -> PendingRecord | PendingCloseRecord:
+def _load_pending(
+    entry: dict[str, Any], version: object = SCHEMA_VERSION
+) -> PendingRecord | PendingCloseRecord:
     """One record back from its payload, dispatched on ``kind``.
+
+    **M5o P170 (H4, the rule once more): ``protective_quantity`` arrived at schema 10.** A placement
+    entry of an older file that already carries it is a shape no build writes, and reading it as
+    the older version would be reading past a key, so it is refused; an older file's placement
+    reads as ``None`` (the whole quantity), which is what every one before the key was.
 
     **A MISSING ``kind`` MEANS PLACEMENT**, which is the whole of what lets a
     store written before this commit load unchanged. An unrecognised one is
@@ -916,6 +950,13 @@ def _load_pending(entry: dict[str, Any]) -> PendingRecord | PendingCloseRecord:
         raise ValueError(
             f"pending entry declares kind {kind!r}; this build reads 'placement' and 'close'"
         )
+    if version in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+        if "protective_quantity" in entry:
+            raise ValueError(
+                f"a schema-{version} file carries a pending placement with 'protective_quantity'; "
+                "that key arrived at schema 10, so no build writes that shape"
+            )
+        return PendingRecord(**entry, protective_quantity=None)
     return PendingRecord(**entry)
 
 
@@ -930,6 +971,7 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "entry_limit": _dump_money(record.entry_limit),
         "stop_loss": _dump_optional_money(record.stop_loss),
         "take_profit": _dump_optional_money(record.take_profit),
+        "protective_quantity": _dump_optional_money(record.protective_quantity),
         "settlement": record.settlement,
         "settlement_attempts": record.settlement_attempts,
         "pending_booking": _dump_pending_booking(record.pending_booking),
@@ -1023,6 +1065,8 @@ _SCHEMA_7_POSITION_KEYS = ("exited_cost",)
 _SCHEMA_8_POSITION_KEYS = ("pending_parts",)
 #: The key schema 9 added to a position record.
 _SCHEMA_9_POSITION_KEYS = ("entry_fees",)
+#: The key schema 10 added to a position record (and to a placement entry).
+_SCHEMA_10_POSITION_KEYS = ("protective_quantity",)
 #: The top-level key schema 7 added to the file.
 _SCHEMA_7_FILE_KEYS = ("dust_closes",)
 #: The top-level keys schema 5 added to the file.
@@ -1189,6 +1233,20 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             ninth_entries.append({**entry, "entry_fees": None})
         entries = ninth_entries
+    if version in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+        # M5o P170 (H4, the rule once more): the key arrived at schema 10. An older file that
+        # carries it is a shape no build writes. An older record reads as `None`, the whole
+        # quantity, which is what every position before the key was placed for.
+        tenth_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_10_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 10, so no build writes that shape"
+                )
+            tenth_entries.append({**entry, "protective_quantity": None})
+        entries = tenth_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 
@@ -1302,7 +1360,7 @@ def load(path: Path = DEFAULT_STORE_PATH) -> PersistedState | None:
             orphan_sales=tuple(
                 OrphanSaleRecord(**entry) for entry in payload.get("orphan_sales", [])
             ),
-            pending=tuple(_load_pending(entry) for entry in payload.get("pending", [])),
+            pending=tuple(_load_pending(entry, version) for entry in payload.get("pending", [])),
             # `.get` with a default, so a version-1 file -- which predates the
             # key -- loads with no positions; `_load_positions` refuses one that
             # carries some.

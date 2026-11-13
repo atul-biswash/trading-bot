@@ -701,7 +701,14 @@ async def reconcile_open_positions(
             symbol=position.symbol,
             entry_bar_time=position.entry_bar_time,
             generation=_NO_GENERATION_SOURCE,
-            quantity=position.quantity,
+            # M5o P170 (H4, R-OI (2)): the legs were REQUESTED for the netted quantity when the
+            # position carries one, so that is what a resting leg is compared with; a leg
+            # resting for the whole quantity against it is oversized and `DIVERGED`.
+            quantity=(
+                position.quantity
+                if position.protective_quantity is None
+                else position.protective_quantity
+            ),
             stop_loss=position.stop_loss,
             take_profit=position.take_profit,
             resting=_compare_set(orders, symbol=position.symbol),

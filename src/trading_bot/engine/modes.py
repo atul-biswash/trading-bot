@@ -663,6 +663,7 @@ def _restore_pending(state: store.PersistedState | None) -> tuple[Pending, ...]:
             entry_limit=record.entry_limit,
             stop_loss=record.stop_loss,
             take_profit=record.take_profit,
+            protective_quantity=record.protective_quantity,
         )
         for record in state.pending
     )
@@ -769,6 +770,8 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         entry_limit=position.entry_price,
         stop_loss=position.stop_loss,
         take_profit=position.take_profit,
+        # M5o P170 (H4, R-OI (2)): requested, so persisted; `None` is the whole quantity.
+        protective_quantity=position.protective_quantity,
         settlement=position.entry_settlement.value,
         settlement_attempts=position.entry_settlement_attempts,
         pending_booking=_to_booking_record(position.pending_booking),
@@ -2077,6 +2080,9 @@ def _restored_position(
         venue_order_list_id=_venue_list_id(decision.order_list),
         stop_loss=source.stop_loss,
         take_profit=source.take_profit,
+        # M5o P170 (H4, R-OI (2)): the legs were requested for this quantity, whichever record
+        # the position is restored from.
+        protective_quantity=source.protective_quantity,
         entry_settlement=(
             EntrySettlementState.PENDING_SETTLEMENT if pending else EntrySettlementState.SETTLED
         ),
@@ -2128,6 +2134,7 @@ def _owed_position(record: store.PositionRecord) -> Position:
         ),
         stop_loss=record.stop_loss,
         take_profit=record.take_profit,
+        protective_quantity=record.protective_quantity,
         entry_settlement=EntrySettlementState.PENDING_SETTLEMENT,
         entry_settlement_attempts=0,
         pending_booking=_from_booking_record(record.pending_booking),
@@ -2176,6 +2183,7 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         entry_limit=source.entry_limit,
         stop_loss=source.stop_loss,
         take_profit=source.take_profit,
+        protective_quantity=source.protective_quantity,
         # A placement carries no settlement state: it was never a position.
         settlement=EntrySettlementState.SETTLED.value,
         settlement_attempts=0,
@@ -3515,6 +3523,7 @@ async def live_system(
                         entry_limit=record.entry_limit,
                         stop_loss=record.stop_loss,
                         take_profit=record.take_profit,
+                        protective_quantity=record.protective_quantity,
                     )
 
                 def _persist_pending(records: tuple[Pending, ...]) -> None:
@@ -3751,6 +3760,9 @@ async def live_system(
                     # M5o P168 (R-OH-2 (3)): a restored close record beside a symbol the boot
                     # HELD is kept while the symbol is held, not released on its first candle.
                     boot_held_symbols=tuple(record.symbol for record in held_records),
+                    # M5o P170 (H4, R-OI (2)): the predicted taker rate that nets the protective
+                    # quantity at placement. The same book the driver refreshes hourly.
+                    commission_rates=commission_rates,
                     # RESTORED, NOT RESOLVED. These are questions the previous
                     # process could not answer, handed straight to the existing
                     # first-candle path: `__call__` runs `resolve_placement` on

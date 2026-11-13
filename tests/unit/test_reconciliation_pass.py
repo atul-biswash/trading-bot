@@ -350,6 +350,54 @@ async def test_the_pass_writes_the_state_and_the_stamp() -> None:
     assert position.last_reconciled_at == NOW
 
 
+#: M5o P170 (H4, R-OI (2)): what a netted request rests for, one lot under `QTY` (step 0.00001).
+NETTED = QTY - Decimal("0.00001000")
+
+
+async def _protection_after_a_pass(*, requested: Decimal | None, resting: Decimal) -> object:
+    position = _position("BTCUSDT", stamp=None)
+    position.protective_quantity = requested
+    leg = _order("BTCUSDT", OrderListLeg.STOP_LOSS).model_copy(update={"quantity": resting})
+    await reconcile_open_positions(
+        portfolio=_portfolio(position),
+        client=_StubClient({"BTCUSDT": [leg]}),
+        now=NOW,
+        dedup_interval=DEDUP,
+        max_calls=3,
+        timeout_s=None,
+        attempts=None,
+    )
+    return position.protection
+
+
+async def test_a_leg_resting_for_the_netted_quantity_is_active() -> None:
+    """G7: the classifier compares the leg with what it was REQUESTED for, the netted quantity.
+
+    MUTATION: hand the classifier `position.quantity` whatever the position requested.
+    """
+    assert await _protection_after_a_pass(requested=NETTED, resting=NETTED) is (
+        ProtectionState.ACTIVE
+    )
+
+
+async def test_a_leg_resting_for_the_whole_quantity_against_a_netted_request_is_diverged() -> None:
+    """G7: an OVERSIZED leg, which R-OI (3) says is never left resting, reads as divergence.
+
+    MUTATION: hand the classifier `position.quantity` (the whole-quantity leg would read ACTIVE).
+    """
+    assert await _protection_after_a_pass(requested=NETTED, resting=QTY) is (
+        ProtectionState.DIVERGED
+    )
+
+
+async def test_a_netted_leg_with_no_netting_requested_is_still_diverged() -> None:
+    """G1 and G7: with `protective_quantity` unset the comparison is the whole quantity, as ever."""
+    assert await _protection_after_a_pass(requested=None, resting=NETTED) is (
+        ProtectionState.DIVERGED
+    )
+    assert await _protection_after_a_pass(requested=None, resting=QTY) is ProtectionState.ACTIVE
+
+
 async def test_the_pass_returns_the_reason_and_the_unresolved_legs() -> None:
     """NEITHER IS RECOVERABLE FROM A WRITTEN POSITION. Resolving an absent leg
     would have to re-derive the whole classification, escalation needs a cause

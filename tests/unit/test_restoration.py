@@ -84,6 +84,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         entry_limit=D("60123.45000000"),
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000") if take_profit else None,
+        protective_quantity=None,
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
@@ -938,6 +939,72 @@ class TestAPartSoldRecordWhoseRemainderIsDust:
         decision = decide([_FILLED_W, *_CANCELLED], balances=base(STEP), subject=self._sold())
 
         assert type(decision) is Restore
+
+
+class TestARecordWithANettedProtectiveQuantity:
+    """M5o P170 (H4, R-OI (2)): the working leg rests for what was bought, the protective legs for
+    what they were REQUESTED for. G8 of ``docs/RUN_LEDGER.md`` section 130."""
+
+    NETTED = D("0.02300000")
+
+    def _record(self) -> PositionRecord:
+        return record().model_copy(update={"protective_quantity": self.NETTED})
+
+    def _netted(self, leg_order: Order) -> Order:
+        return leg_order.model_copy(update={"quantity": self.NETTED})
+
+    def _live(self, *, protective: Decimal) -> list[Order]:
+        return [
+            _FILLED_W,
+            leg(SL, OrderStatus.NEW).model_copy(update={"quantity": protective}),
+            leg(TP, OrderStatus.PENDING_NEW).model_copy(update={"quantity": protective}),
+        ]
+
+    def test_legs_resting_for_the_netted_quantity_restore(self) -> None:
+        """MUTATION: compare every leg with `record.quantity` (the netted legs would refuse)."""
+        decision = decide(
+            self._live(protective=self.NETTED),
+            lists=[order_list(status="EXECUTING")],
+            subject=self._record(),
+        )
+
+        assert type(decision) is Restore
+
+    def test_legs_resting_for_the_whole_quantity_against_a_netted_record_refuse(self) -> None:
+        """An OVERSIZED leg is never accepted as protection (R-OI (3)). The reason names both
+        quantities so an operator can tell which side is wrong."""
+        decision = decide(
+            self._live(protective=QTY),
+            lists=[order_list(status="EXECUTING")],
+            subject=self._record(),
+        )
+
+        assert type(decision) is RefuseBoot
+        assert str(self.NETTED) in decision.reason
+        assert "protective" in decision.reason
+
+    def test_a_record_with_no_netting_still_requires_legs_for_the_whole_quantity(self) -> None:
+        """G1: the comparison is what it was. Netted legs against an un-netted record refuse."""
+        whole = decide(
+            self._live(protective=QTY), lists=[order_list(status="EXECUTING")], subject=record()
+        )
+        netted = decide(
+            self._live(protective=self.NETTED),
+            lists=[order_list(status="EXECUTING")],
+            subject=record(),
+        )
+
+        assert type(whole) is Restore
+        assert type(netted) is RefuseBoot
+
+    def test_the_working_leg_is_still_compared_with_the_whole_quantity(self) -> None:
+        """MUTATION: compare the working leg with the netted quantity too."""
+        short_working = _FILLED_W.model_copy(update={"quantity": self.NETTED})
+        legs = [short_working, *self._live(protective=self.NETTED)[1:]]
+
+        decision = decide(legs, lists=[order_list(status="EXECUTING")], subject=self._record())
+
+        assert type(decision) is RefuseBoot
 
 
 class TestTheWriteFlag:

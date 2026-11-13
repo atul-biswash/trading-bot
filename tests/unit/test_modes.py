@@ -22,7 +22,7 @@ import asyncio
 import itertools
 import logging
 from contextlib import contextmanager
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
@@ -2670,6 +2670,7 @@ _STORED = store.PendingRecord(
     entry_limit=D("60123.45000000"),
     stop_loss=D("58000.00000000"),
     take_profit=D("63000.00000000"),
+    protective_quantity=None,
 )
 
 #: The same seven values in the executor's type. Written out rather than mapped
@@ -2943,6 +2944,30 @@ class TestTheStoreIsReadAtBoot:
         assert after.ledger == ledger
         assert str(after.ledger.realised_pnl) == "-35.38691640"
         assert after.pending == (_STORED,)
+
+    async def test_a_netted_placement_keeps_its_protective_quantity_through_write_and_restore(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P170 (H4, R-OI (2)): the executor's pending set is written WITH the netted quantity
+        and read back WITH it, because a re-place or a resolved `PLACED_LIVE` must reproduce the
+        legs that were sent.
+
+        MUTATION: the writer's record conversion drops the field (a restart forgets it); the
+        restore mapping drops it (a restored placement opens an un-netted position).
+        """
+        netted = D("0.02300000")
+        settings = write_settings(tmp_path)
+
+        async with live_system(settings, client=FakeRootClient(), stream=FakeStream()) as system:
+            writer = system.executor._persist_pending
+            assert writer is not None
+            writer((replace(_EXPECTED, protective_quantity=netted),))
+
+        after = store.load()
+        assert after is not None
+        assert after.pending == (_STORED.model_copy(update={"protective_quantity": netted}),)
+        restored = _restore_pending(after)
+        assert restored == (replace(_EXPECTED, protective_quantity=netted),)
 
     async def test_a_ledger_write_preserves_the_pending_set(self, tmp_path: Path) -> None:
         """THE CLOBBER GUARD, in the direction the pending writer cannot test.
@@ -4717,6 +4742,7 @@ def _position_record(
         entry_limit=D("60123.45000000"),
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000"),
+        protective_quantity=None,
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
@@ -5168,6 +5194,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         entry_limit=D("60123.45000000"),
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000"),
+        protective_quantity=None,
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
@@ -5456,6 +5483,37 @@ class TestTheBootResolvesRestoredRecords:
             assert position.protection is ProtectionState.UNKNOWN
             assert position.entry_fill_price == _RESTORE_FILL
             assert system.portfolio.free_quote == D("5000")
+
+    async def test_a_restored_position_carries_its_netted_protective_quantity(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P170 (H4, R-OI (2)), G9: the legs rest for the netted quantity, the position comes
+        back with it, and the next whole-file save writes it again.
+
+        MUTATION: `_restored_position` omits it (survey `d9`); the position dump omits it.
+        """
+        netted = D("0.02300000")
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        record = _record().model_copy(update={"protective_quantity": netted})
+        store.save(store.PersistedState(positions=(record,)))
+        legs = [
+            _leg(_W, OrderStatus.FILLED, _QTY),
+            _leg(_SL, OrderStatus.NEW).model_copy(update={"quantity": netted}),
+            _leg(_TP, OrderStatus.NEW).model_copy(update={"quantity": netted}),
+        ]
+        client = _ResolvingRootClient(legs=legs, order_lists=[_our_list()])
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            position = system.portfolio.positions[SYMBOL]
+            assert position.protective_quantity == netted
+            assert position.quantity == _QTY
+            assert system.portfolio.blocked_symbols == {}
+            system.save_state()  # type: ignore[misc]
+
+        after = store.load()
+        assert after is not None
+        assert after.positions[0].protective_quantity == netted
+        assert after.positions[0].quantity == _QTY
 
     async def test_a_restored_position_carries_the_entry_total_from_the_same_get(
         self, tmp_path: Path

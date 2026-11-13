@@ -413,6 +413,8 @@ _POSITION_MONEY_FIELDS = [
     "exited_net_quote",
     # M5o P167 (H5b, R-OH-1 (1)): the entry cost allocated to those parts.
     "exited_cost",
+    # M5o P170 (H4, R-OI (2)): what the protective legs were requested for when it is netted.
+    "protective_quantity",
     "stop_loss",
     "take_profit",
     "trailing_stop",
@@ -673,13 +675,18 @@ def _oto(**overrides: object) -> OtoOrderListRequest:
     return OtoOrderListRequest(**kwargs)  # type: ignore[arg-type]
 
 
-def test_an_otoco_request_carries_exactly_the_five_domain_facts_and_two_seeds() -> None:
-    """Section 3's OTOCO set is SIXTEEN wire parameters; this is seven fields.
+def test_an_otoco_request_carries_exactly_the_six_domain_facts_and_two_seeds() -> None:
+    """Section 3's OTOCO set is SIXTEEN wire parameters; this is eight fields.
 
     Pinned as an exact set rather than a subset. A subset assertion would not
     notice a wire name arriving later -- and a domain type growing
     ``pendingAboveStopPrice`` is precisely the leak this commit exists to
     prevent.
+
+    **OVERTURNED BY M5o P170 (H4, R-OI (2)), quoted.** Old name: "...the_five_domain_facts_and_two_seeds",
+    old set: the seven fields without ``protective_quantity``. The P170 prompt has the request type carry
+    both quantities, and ``pendingQuantity`` is the one wire parameter the domain now needs a second
+    fact for (it was spelled twice from ``quantity``). It is a domain fact, not a wire name leaking in.
     """
     assert set(OtocoOrderListRequest.model_fields) == {
         "symbol",
@@ -689,6 +696,7 @@ def test_an_otoco_request_carries_exactly_the_five_domain_facts_and_two_seeds() 
         "take_profit",
         "entry_bar_time",
         "generation",
+        "protective_quantity",
     }
 
 

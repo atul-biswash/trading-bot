@@ -407,10 +407,19 @@ class OtocoOrderListRequest(_Frozen):
     #: ``core/`` must not encode a venue constraint. A request above it
     #: constructs and fails at ID generation, at the boundary that owns it.
     generation: int = Field(0, ge=0)
+    #: **M5o P170 (H4, R-OI (2)): WHAT THE PROTECTIVE LEGS REST FOR, when it is less than the
+    #: entry.** The venue deducts a BUY's commission from the base asset received, so the account
+    #: holds less than was bought and a leg sized to the whole entry would ask to sell base that
+    #: is not there. ``None`` means the legs are placed for the whole :attr:`quantity`, as every
+    #: request before this field was, and it is a real state rather than a missing value; a
+    #: caller that nets the quantity passes ``floor_to_step(quantity x (1 - rate))``. Refused
+    #: unless ``0 < protective_quantity <= quantity``: a leg cannot rest for more than was bought.
+    protective_quantity: Money | None = None
 
     @model_validator(mode="after")
     def _check_invariants(self) -> OtocoOrderListRequest:
         _check_order_list_entry(self.quantity, self.entry_limit, self.entry_bar_time)
+        _check_protective_quantity(self.quantity, self.protective_quantity)
         if self.stop_price <= 0:
             raise ValueError(f"stop_price must be > 0, got {self.stop_price}")
         if self.take_profit <= 0:
@@ -456,10 +465,13 @@ class OtoOrderListRequest(_Frozen):
     #: See :attr:`OtocoOrderListRequest.entry_bar_time`.
     entry_bar_time: datetime
     generation: int = Field(0, ge=0)
+    #: See :attr:`OtocoOrderListRequest.protective_quantity`.
+    protective_quantity: Money | None = None
 
     @model_validator(mode="after")
     def _check_invariants(self) -> OtoOrderListRequest:
         _check_order_list_entry(self.quantity, self.entry_limit, self.entry_bar_time)
+        _check_protective_quantity(self.quantity, self.protective_quantity)
         if self.stop_price <= 0:
             raise ValueError(f"stop_price must be > 0, got {self.stop_price}")
         if self.stop_price >= self.entry_limit:
@@ -487,6 +499,19 @@ def _check_order_list_entry(quantity: Money, entry_limit: Money, entry_bar_time:
     # machine -- and the recovery path's premise is that it does not.
     if entry_bar_time.tzinfo is None or entry_bar_time.tzinfo.utcoffset(entry_bar_time) is None:
         raise ValueError(f"entry_bar_time must be timezone-aware, got naive {entry_bar_time!r}")
+
+
+def _check_protective_quantity(quantity: Money, protective_quantity: Money | None) -> None:
+    """``None`` (the legs rest for the whole quantity), or a quantity in ``(0, quantity]``."""
+    if protective_quantity is None:
+        return
+    if protective_quantity <= 0:
+        raise ValueError(f"protective_quantity must be > 0, got {protective_quantity}")
+    if protective_quantity > quantity:
+        raise ValueError(
+            f"protective_quantity {protective_quantity} exceeds quantity {quantity}; a protective "
+            "leg cannot rest for more than the entry bought"
+        )
 
 
 class OrderListEntry(_Frozen):
@@ -1189,6 +1214,13 @@ class Position(BaseModel):
     #: :attr:`failed_settlement_passes` and for the same reason: a restart is the operator's
     #: retry, and a persisted count would carry one process's failures into the next.
     remainder_attempts: int = Field(default=0, ge=0)
+    #: **M5o P170 (H4, R-OI (2)): THE QUANTITY THE PROTECTIVE LEGS WERE PLACED FOR**, when it is
+    #: less than :attr:`quantity` (what was bought) because the entry's commission is taken in the
+    #: base asset. ``None`` means the legs rest for the whole :attr:`quantity`, as every position
+    #: before this field. It is what the live classifier compares a resting leg with, so a leg
+    #: resting for the whole quantity against a requested netted one is ``DIVERGED``. A requested
+    #: value like :attr:`stop_loss`: set once at the placement and persisted, never derived.
+    protective_quantity: Money | None = None
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None

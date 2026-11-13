@@ -72,6 +72,7 @@ OTHER_PLACEMENT = store.PendingRecord(
     entry_limit=D("3000.00"),
     stop_loss=D("2900.00"),
     take_profit=D("3200.00"),
+    protective_quantity=None,
 )
 
 
@@ -385,6 +386,24 @@ class TestTheRelease:
             order_time=NOW,
             recorded_at=NOW,
         )
+
+    def test_a_kept_record_keeps_its_netted_protective_quantity_through_a_release(self) -> None:
+        """M5o P170 (H4), G10: the tool rewrites the whole file through `model_copy`, which carries
+        every field it does not name, so a netted record it did not release survives a release.
+
+        MUTATION: rebuild the kept records without `protective_quantity`.
+        """
+        netted = D("0.02300000")
+        kept = record(KEPT).model_copy(update={"protective_quantity": netted})
+        _write(store.PersistedState(positions=(record(SYMBOL), kept)))
+
+        rc = main(["--symbol", SYMBOL], input_fn=_confirm(SYMBOL), clock=lambda: NOW)
+
+        assert rc == 0
+        after = store.load(STORE)
+        assert after is not None
+        assert [r.symbol for r in after.positions] == [KEPT]
+        assert after.positions[0].protective_quantity == netted
 
     def test_a_symbols_orphan_sales_are_released_with_it_and_another_symbols_are_kept(
         self, capsys: pytest.CaptureFixture[str]

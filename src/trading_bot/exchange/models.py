@@ -912,6 +912,17 @@ def order_request_to_params(
     return params
 
 
+def _pending_quantity(request: OtocoOrderListRequest | OtoOrderListRequest) -> Decimal:
+    """What the pending (protective) legs rest for: the netted quantity, else the whole entry.
+
+    M5o P170 (H4, R-OI (2)). The venue accepts a ``pendingQuantity`` below ``workingQuantity``
+    (MEASURED, ``docs/RUN_LEDGER.md`` section 125: list 434547, accepted, its pending legs
+    reporting ``origQty 0.00099000`` against the working leg's ``0.00100000``); whether it
+    activates them at that quantity after a working FILL is UNMEASURED.
+    """
+    return request.quantity if request.protective_quantity is None else request.protective_quantity
+
+
 def otoco_request_to_params(request: OtocoOrderListRequest) -> dict[str, Any]:
     """Translate an OTOCO request into keyword args for ``v3_post_order_list_otoco``.
 
@@ -953,7 +964,7 @@ def otoco_request_to_params(request: OtocoOrderListRequest) -> dict[str, Any]:
         ),
 
         "pendingSide":               OrderSide.SELL.value,
-        "pendingQuantity":           format_decimal(request.quantity),
+        "pendingQuantity":           format_decimal(_pending_quantity(request)),
 
         "pendingAboveType":          OrderType.TAKE_PROFIT.value,
         "pendingAboveStopPrice":     format_decimal(request.take_profit),
@@ -1001,7 +1012,7 @@ def oto_request_to_params(request: OtoOrderListRequest) -> dict[str, Any]:
 
         "pendingType":          OrderType.STOP_LOSS.value,
         "pendingSide":          OrderSide.SELL.value,
-        "pendingQuantity":      format_decimal(request.quantity),
+        "pendingQuantity":      format_decimal(_pending_quantity(request)),
         "pendingStopPrice":     format_decimal(request.stop_price),
         "pendingClientOrderId": client_order_id(
             *seeds, OrderListLeg.STOP_LOSS, generation=generation
@@ -1378,6 +1389,47 @@ def _enforce_order_list_legs(
     return sized
 
 
+def _size_protective_quantity(
+    symbol: str,
+    protective_quantity: Decimal | None,
+    sized: Decimal,
+    stop_price: Decimal,
+    info: SymbolInfo,
+) -> Decimal | None:
+    """Check a netted protective quantity against the filters; ``None`` stays ``None``.
+
+    M5o P170 (H4, R-OI (2)). **The venue evaluates the STOP leg for its OWN quantity**, so the
+    minimum-notional check that :func:`_enforce_order_list_legs` makes for the working quantity at
+    the lowest price is repeated here for the protective quantity at the stop: an entry whose
+    whole notional clears the minimum can still net below it. Rounded to the step like the working
+    quantity, then refused if it is zero, below ``min_qty``, above the sized working quantity, or
+    under the notional. ``None`` is returned unchanged: the legs rest for the whole quantity and
+    the checks above already covered it.
+    """
+    if protective_quantity is None:
+        return None
+    sized_protective = round_step_size(protective_quantity, info.effective_step_size)
+    if sized_protective <= 0:
+        raise ClientOrderError(
+            f"Protective quantity for {symbol} rounds to zero at step {info.effective_step_size}"
+        )
+    if sized_protective < info.effective_min_qty:
+        raise ClientOrderError(
+            f"Protective quantity {sized_protective} below min_qty {info.effective_min_qty} "
+            f"for {symbol}"
+        )
+    if sized_protective > sized:
+        raise ClientOrderError(
+            f"Protective quantity {sized_protective} exceeds the sized entry {sized} for {symbol}"
+        )
+    if info.min_notional > 0 and sized_protective * stop_price < info.min_notional:
+        raise ClientOrderError(
+            f"Notional {sized_protective * stop_price} on the protective stop leg is below "
+            f"min_notional {info.min_notional} for {symbol}"
+        )
+    return sized_protective
+
+
 def enforce_otoco_filters(
     request: OtocoOrderListRequest, info: SymbolInfo
 ) -> OtocoOrderListRequest:
@@ -1397,7 +1449,10 @@ def enforce_otoco_filters(
         ],
         info,
     )
-    return request.model_copy(update={"quantity": sized})
+    sized_protective = _size_protective_quantity(
+        request.symbol, request.protective_quantity, sized, request.stop_price, info
+    )
+    return request.model_copy(update={"quantity": sized, "protective_quantity": sized_protective})
 
 
 def enforce_oto_filters(request: OtoOrderListRequest, info: SymbolInfo) -> OtoOrderListRequest:
@@ -1413,4 +1468,7 @@ def enforce_oto_filters(request: OtoOrderListRequest, info: SymbolInfo) -> OtoOr
         [("working", request.entry_limit), ("pending", request.stop_price)],
         info,
     )
-    return request.model_copy(update={"quantity": sized})
+    sized_protective = _size_protective_quantity(
+        request.symbol, request.protective_quantity, sized, request.stop_price, info
+    )
+    return request.model_copy(update={"quantity": sized, "protective_quantity": sized_protective})
