@@ -11011,3 +11011,49 @@ Names are the survey's labels. "Kills" are counts of failing tests by the fixtur
 - `M5o-318`: `rate_for` raises for a symbol it holds no rate for and never returns zero, because zero is a real Testnet answer and an unknown rate read as zero would size every protective leg at the whole entry. REASONED.
 - `M5o-319`: the attempt, not the success, restarts the hour, so an outage costs one burst an hour; reading 4 is silent on it. REASONED.
 - `M5o-320`: fourteen mutations are predicted at one to three kills each before any test exists. The predictions are made at report time and are invalidated by writing the tests (`M5e-051`).
+
+## 129. M5o P170 H4, step 3(b): the commission-rate reader landed (`a607c36`) -- the gate and the survey, recorded (P170 resume 2, C12)
+
+Section 128 predicted this commit before any code. `a607c36` landed it; its message carries findings `M5o-321` to `M5o-324`. This section is the observation log's copy of the evidence, with the digests the message cannot hold.
+
+### 1. The gate
+
+Bare, run to completion, the testnet slots blanked (`BINANCE_TESTNET_API_KEY=""`, `BINANCE_TESTNET_API_SECRET=""`), so no venue call and the three credential-gated integration tests skip. `ruff check` all passed; `ruff format --check` **282** files already formatted; `mypy` no issues in **138** source files; `pytest` **6039 passed, 4 skipped, 3 warnings** in 350.28 s; exit 0. The log is `p170_gate_3b.log`, SHA-256 `105d7f64c593755b8f4f625af7feca0cd572673d2801d4a7ca4fbc6af341efb8`. 6039 is 5994 (section 127) plus the 45 tests this commit adds (39 in `test_commission_rates.py`, 3 in `test_reconciliation_driver.py`, 3 in `test_modes.py`). The first run of this gate was stopped before it finished, after a fixture weakness was found (`M5o-324`), and restarted on the corrected bytes; the log above is the restart's. The diff was 1,472 changed lines over 15 files, under the 1,500 ceiling.
+
+### 2. The survey
+
+`scripts/worktree_survey.py`, a detached worktree at `a607c36` outside the repository, `--python` an absolute path, the fifteen changed files copied in and printed with their SHA-256. The spec was built by `make_p170c11_spec.py` (SHA-256 `49a749a5a82e345f229992b7dd158f9c30625f80a64ad48be32d7a30640dacc8`), which asserted each of the fifteen anchors occurs exactly once in the working tree; the spec file is `d8b43e0b005514cdc05bbc2069bacdb5e4cd7f404de2ddcfc31052edf153f2d0`. The output is `8b030c9c4fdfa907e3f4eaba2b2c5f9dc6e75e4dee23f32b8dbe12f7569b386e`, exit 0.
+
+- **Import proof printed**: `trading_bot` and `tests` both resolved inside the worktree. **Baseline in the worktree, unmutated: 470 passed, failing: [].** Every restore SHA-equal; "all copied files are intact"; `git worktree list` shows the main worktree only afterwards.
+- **Fifteen mutations. Fourteen matched, one killed MORE, none FEWER.** The counts in the spec are the RE-DERIVATION at the green baseline that `M5e-051` makes binding, not section 128's: section 128 predicted `c1` at 2 and `c2` at 2, and the written tests read the total in two more places each (`c1` re-derived to 4), and `_taker_of` is shared by both mappers, which with the account fixture's maker made to differ re-derives `c2` to 7. `c3`, `c4`, `c5`, `c8` and `c11` are counted by name where section 128 counted by fixture.
+
+| Label | Mutation | Re-derived | Observed | |
+|---|---|---|---|---|
+| `c1` drop-tax | the sum omits the tax section | 4 | 4 | MATCH |
+| `c2` maker-for-taker | `_taker_of` reads `maker` | 7 | **8** | MORE |
+| `c3` no-fallback | the account endpoint is never tried | 6 | 6 | MATCH |
+| `c4` no-refusal | `read_all` never raises | 3 | 3 | MATCH |
+| `c5` strict-hour | the refresh test is `<=` | 4 | 4 | MATCH |
+| `c6` no-restart | the attempt does not move `last_read_at` | 1 | 1 | MATCH |
+| `c7` drop-last-good | a failed refresh deletes the held rate | 1 | 1 | MATCH |
+| `c8` no-weight | the symbol call's weight is never summed | 5 | 5 | MATCH |
+| `c9` unbounded | the symbol call omits both bounds | 2 | 2 | MATCH |
+| `c10` no-driver-refresh | the driver never calls the book | 2 | 2 | MATCH |
+| `c11` no-boot-read | the root never calls `read_all` | 3 | 3 | MATCH |
+| `c12` accept-one | the bound is `<= 1` | 1 | 1 | MATCH |
+| `c13` unknown-is-zero | `rate_for` returns 0 for an unknown symbol | 2 | 2 | MATCH |
+| `c14` silent-change | the changed-rate warning is dropped | 1 | 1 | MATCH |
+| `c15` driver-not-wired (NOT predicted in section 128) | the root does not hand the driver the book | 1 | 1 | MATCH |
+
+- **`c2`'s extra kill, diagnosed**: `TestTheMappers::test_a_float_on_the_wire_is_refused_not_converted`. That test sets `standardCommission.taker` to a float and expects a refusal; under `c2` the mapper reads `maker` for that section, never touches the float, and returns a rate, so the test fails. **A reach error of the shape *reason from what a thing reaches*: the prediction took the test to be about the float guard, and it is also a test of WHICH KEY is read.** The extra kill is real coverage and is recorded, not a halt.
+
+### 3. State at this point
+
+3(b) is committed and surveyed. The rate is read and held; **nothing multiplies by it**, so no order, quantity or balance check differs from `cfd8e28`'s. The tree is clean at `a607c36`. 3(c) is not begun.
+
+### 4. Findings recorded by this section
+
+- `M5o-325`: the gate on the committed bytes read 6039 passed and 4 skipped with ruff and mypy clean (282 files formatted, 138 source files), and the first run on the earlier bytes was stopped before it finished and not counted. MEASURED.
+- `M5o-326`: the 3(b) survey killed 14 of 15 mutations at the re-derived count and one MORE, none FEWER, with a worktree baseline of 470 passed and the import proof printed. MEASURED.
+- `M5o-327`: `c2`'s extra kill is `test_a_float_on_the_wire_is_refused_not_converted`, which also reads which key is taken; the prediction reasoned from the test's purpose and not from its reach. MEASURED for the kill; REASONED for the diagnosis.
+- `M5o-328`: section 128 predicted `c1` and `c2` at two kills each, and writing the tests moved the re-derivation to four and seven; the gap is the evidence `M5e-051` says it is, and the survey observed the re-derived counts. MEASURED.
