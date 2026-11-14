@@ -106,7 +106,6 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from trading_bot.core.models import Candle, ExitSettlement, PendingBooking, Position
     from trading_bot.core.portfolio import Ledger, Portfolio
     from trading_bot.execution.bookability import TotalSource
-    from trading_bot.execution.commission import CommissionRateBook
     from trading_bot.execution.reconciliation import ExitFill, ProtectionAssessment
 
     #: Writes the accrued ledger durably. **Raising means the write did NOT
@@ -228,7 +227,6 @@ _BOOK_REFUSAL_CONSEQUENCE: Final[dict[BookabilityOutcome, str]] = {
     BookabilityOutcome.NO_COST_BASIS: "",
 }
 
-_PHASE_COMMISSION = "commission_refresh"
 _PHASE_PASS = "reconciliation_pass"
 _PHASE_RESOLUTION = "leg_resolution"
 _PHASE_BOOKING = "exit_booking"
@@ -407,18 +405,16 @@ class ReconciliationDriver:
         clock: _Clock = utc_now,
         persist_ledger: LedgerWriter | None = None,
         persist_positions: Callable[[], None] | None = None,
-        commission_rates: CommissionRateBook | None = None,
     ) -> None:
         self._portfolio = portfolio
         self._client = client
         self._budget = budget
         self._clock = clock
-        #: **M5o P170 (H4, R-OI (1)): THE HOURLY COMMISSION-RATE REFRESH RIDES THIS HANDLER.** The
-        #: driver is candle subscriber ZERO, so a refresh here precedes the executor's decision on
-        #: the same bar; it is not a fourth subscriber because the engine's hook is pinned at
-        #: index 2 (``M5o-317``). ``None`` means do not refresh, which keeps every existing
-        #: construction unchanged. The book never raises, and the call is wrapped anyway.
-        self._commission_rates = commission_rates
+        #: **ANNOTATED AT M5o P171 (R-OI-1 (2)): THIS DRIVER NO LONGER HOSTS THE COMMISSION-RATE
+        #: REFRESH.** M5o P170 (``M5o-317``) hung it on this handler as candle subscriber zero. The
+        #: owner ruled it a defect: the refresh *"runs only on the timer task, off every dispatch
+        #: path"*, and *"any dispatch path awaiting it is a defect"*. It moved to the root's timer
+        #: task and this class holds no book.
         #: Writes the accrued ledger durably. ``None`` means DO NOT PERSIST,
         #: and that default is what keeps every existing construction and test
         #: byte-for-byte unchanged. The composition root supplies the real
@@ -456,12 +452,6 @@ class ReconciliationDriver:
         learned, so its verdicts are reported unsharpened rather than
         discarded.
         """
-        if self._commission_rates is not None:
-            try:
-                await self._commission_rates.refresh_if_due()
-            except Exception as exc:  # the book never raises; this driver must not either
-                self._log_phase_failure(_PHASE_COMMISSION, candle, exc)
-
         now = self._clock()
 
         try:

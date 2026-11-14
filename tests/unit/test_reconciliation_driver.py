@@ -252,7 +252,6 @@ def _driver(portfolio: Portfolio, client: _StubClient, **kwargs: object) -> Reco
         clock=kwargs.pop("clock", lambda: NOW),  # type: ignore[arg-type]
         persist_ledger=kwargs.pop("persist_ledger", None),  # type: ignore[arg-type]
         persist_positions=kwargs.pop("persist_positions", None),  # type: ignore[arg-type]
-        commission_rates=kwargs.pop("commission_rates", None),  # type: ignore[arg-type]
     )
 
 
@@ -3038,73 +3037,26 @@ async def test_the_pending_booking_line_names_the_entry_fee_it_was_booked_net_of
     assert "entry_fee_unrecorded" not in fields
 
 
-class _RateBook:
-    """A book double: records its refreshes and what else happened around them."""
+def test_the_driver_holds_no_commission_book_so_no_dispatch_path_awaits_a_refresh() -> None:
+    """M5o P171 (R-OI-1 (2)): *"any dispatch path awaiting it is a defect"*, pinned structurally.
 
-    def __init__(self, order: list[str], *, boom: bool = False) -> None:
-        self._order = order
-        self._boom = boom
-        self.refreshes = 0
+    **OVERTURNED BY R-OI-1 (2), quoted.** The three tests that stood here
+    (`test_the_driver_refreshes_the_commission_rates_once_per_call_before_its_pass`,
+    `test_a_book_that_raises_cannot_stop_the_reconciliation_pass` and
+    `test_a_driver_without_a_book_refreshes_nothing`) encoded the refresh hosted on the driver's
+    candle handler, which the ruling makes a defect: the refresh runs only on the timer task. Old
+    assertions, in the order named: `book.refreshes == 1` and `order[:2] == ["refresh", "clock"]`;
+    `order[:2] == ["refresh", "clock"]` with a `commission_refresh` phase failure line;
+    `order[:1] == ["clock"]` for a driver built with no book.
 
-    async def refresh_if_due(self) -> None:
-        self.refreshes += 1
-        self._order.append("refresh")
-        if self._boom:
-            raise RuntimeError("the book exploded")
-
-
-async def test_the_driver_refreshes_the_commission_rates_once_per_call_before_its_pass() -> None:
-    """M5o P170 (H4, R-OI (1)): F10. The refresh rides subscriber ZERO, ahead of the pass.
-
-    The pass opens by reading the clock, so a refresh recorded BEFORE the clock read is a refresh
-    ahead of the pass. MUTATION: never call the book; call it after the pass.
+    MUTATION: give the driver its `commission_rates` argument back.
     """
-    order: list[str] = []
-    book = _RateBook(order)
+    import inspect
 
-    def _clock() -> datetime:
-        order.append("clock")
-        return NOW
+    parameters = inspect.signature(ReconciliationDriver.__init__).parameters
 
-    await _driver(_portfolio(), _StubClient(), commission_rates=book, clock=_clock)(_candle())
-
-    assert book.refreshes == 1
-    assert order[:2] == ["refresh", "clock"]
-
-
-async def test_a_book_that_raises_cannot_stop_the_reconciliation_pass(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """F10: the driver never raises, and the pass after the refresh still runs.
-
-    MUTATION: drop the `try` around the refresh (the exception escapes the handler).
-    """
-    order: list[str] = []
-    book = _RateBook(order, boom=True)
-
-    def _clock() -> datetime:
-        order.append("clock")
-        return NOW
-
-    with caplog.at_level(logging.INFO):
-        await _driver(_portfolio(), _StubClient(), commission_rates=book, clock=_clock)(_candle())
-
-    assert order[:2] == ["refresh", "clock"]
-    failed = [r for r in caplog.records if vars(r).get("event") == "reconciliation_phase_failed"]
-    assert [vars(r).get("phase") for r in failed] == ["commission_refresh"]
-
-
-async def test_a_driver_without_a_book_refreshes_nothing() -> None:
-    """F10: every existing construction is unchanged by the optional argument."""
-    order: list[str] = []
-
-    def _clock() -> datetime:
-        order.append("clock")
-        return NOW
-
-    await _driver(_portfolio(), _StubClient(), clock=_clock)(_candle())
-
-    assert order[:1] == ["clock"]
+    assert "commission_rates" not in parameters
+    assert not hasattr(_driver(_portfolio(), _StubClient()), "_commission_rates")
 
 
 async def test_the_attempt_ceiling_holds_a_pending_booking_with_one_critical_and_deletes_nothing(

@@ -105,6 +105,7 @@ from trading_bot.engine.modes import (
     LiveSystem,
     _BootCloser,
     _build_signal_handler,
+    _commission_refresh_loop,
     _pair_timeframes,
     _restore_pending,
     _restored_position,
@@ -8032,7 +8033,7 @@ class TestTheBootReadsTheCommissionRates:
     async def test_every_enabled_symbol_is_read_once_under_the_settlement_bound(
         self, tmp_path: Path
     ) -> None:
-        """MUTATION: build the book and never call `read_all`; wire no refresh into the driver."""
+        """MUTATION: build the book and never call `read_all`; do not start the refresh timer."""
         settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
         client = FakeRootClient(commission_takers={SYMBOL: D("0.00090000")})
         deadline = settings.config.risk.reconcile_deadline_s
@@ -8043,12 +8044,76 @@ class TestTheBootReadsTheCommissionRates:
             assert book.rate_for(SYMBOL) == D("0.00090000")
             assert book.rate_for(_OTHER) == D("0")
             assert book.weight_spent == 40
-            assert system.reconciler._commission_rates is book  # type: ignore[attr-defined]
+            # **OVERTURNED BY R-OI-1 (2), quoted.** Old: `system.reconciler._commission_rates is
+            # book` (the refresh hosted on the driver). New: the refresh is a TIMER TASK, running
+            # while the system is up, and the driver holds no book.
+            assert system.commission_refresh is not None
+            assert not system.commission_refresh.done()
+            assert system.commission_refresh.get_name() == "commission-refresh"
+            assert not hasattr(system.reconciler, "_commission_rates")
+            timer = system.commission_refresh
 
+        assert timer.done()  # the root cancelled it at teardown
         assert client.commission_calls == [
             ("symbol", SYMBOL, deadline, 1),
             ("symbol", _OTHER, deadline, 1),
         ]
+
+    async def test_the_refresh_loop_calls_the_book_once_per_interval_and_never_on_a_dispatch(
+        self,
+    ) -> None:
+        """R-OI-1 (2): a timer, off every dispatch path. `sleep` is injected, so a day runs at once.
+
+        MUTATION: refresh before the first sleep; never sleep (a hot loop); refresh on every
+        candle instead.
+        """
+        slept: list[float] = []
+        refreshed: list[int] = []
+
+        class _Book:
+            async def refresh_if_due(self) -> None:
+                refreshed.append(len(slept))
+
+        async def _sleep(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) == 3:
+                raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await _commission_refresh_loop(_Book(), sleep=_sleep, interval_s=3600.0)  # type: ignore[arg-type]
+
+        assert slept == [3600.0, 3600.0, 3600.0]
+        assert refreshed == [1, 2]  # one refresh after each sleep, none before the first
+
+    async def test_the_refresh_loop_outlives_a_failing_book(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The book never raises; the loop's own `try` is the second line, and it is a loop that
+        survives. MUTATION: drop the `try` (the loop, and the alarm with it, dies silently)."""
+        slept: list[float] = []
+
+        class _Boom:
+            async def refresh_if_due(self) -> None:
+                raise RuntimeError("the book exploded")
+
+        async def _sleep(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) == 3:
+                raise asyncio.CancelledError
+
+        with (
+            caplog.at_level(logging.ERROR, logger=_MODES_LOGGER),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await _commission_refresh_loop(_Boom(), sleep=_sleep, interval_s=60.0)  # type: ignore[arg-type]
+
+        failed = [
+            r
+            for r in caplog.records
+            if r.name == _MODES_LOGGER and vars(r).get("event") == "commission_refresh_loop_failed"
+        ]
+        assert len(failed) == 2
+        assert vars(failed[0]).get("error_type") == "RuntimeError"
 
     async def test_a_failing_symbol_endpoint_boots_on_the_account_rate(
         self, tmp_path: Path

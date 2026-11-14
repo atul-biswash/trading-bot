@@ -215,7 +215,7 @@ from trading_bot.execution.booking_line import (
     quote_total_fields,
     settlement_fields,
 )
-from trading_bot.execution.commission import CommissionRateBook
+from trading_bot.execution.commission import COMMISSION_REFRESH_INTERVAL, CommissionRateBook
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.executor import (
     OrderExecutor,
@@ -349,6 +349,8 @@ _WATERMARK_INTERVAL_S: Final = 3600.0
 _WATERMARK_RETRY_S: Final = 60.0
 #: A save of the watermark failed. WARNING; retried after `_WATERMARK_RETRY_S`.
 _EVENT_WATERMARK_FAILED = "watermark_save_failed"
+#: The commission-rate refresh loop caught a failure the book itself did not (R-OI-1 (2)).
+_EVENT_COMMISSION_LOOP_FAILED = "commission_refresh_loop_failed"
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -408,6 +410,9 @@ class LiveSystem:
     #: M5o P170 (H4, R-OI (1)): each enabled symbol's predicted taker commission rate, read at
     #: boot and re-read hourly by the reconciliation driver. Nothing multiplies by it yet.
     commission_rates: CommissionRateBook | None = None
+    #: M5o P171 (R-OI-1 (2)): the task that refreshes ``commission_rates`` hourly; cancelled when
+    #: the root tears down. It is the book's only refresher: no candle handler holds the book.
+    commission_refresh: asyncio.Task[None] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -1410,6 +1415,38 @@ async def _watermark_loop(
             await sleep(_WATERMARK_RETRY_S)
             continue
         last = clock()
+
+
+async def _commission_refresh_loop(
+    book: CommissionRateBook,
+    *,
+    sleep: Callable[[float], Awaitable[None]],
+    interval_s: float,
+) -> None:
+    """Refresh the commission rates every ``interval_s``, for ever, until cancelled. R-OI-1 (2).
+
+    **THE ONLY CALLER OF ``refresh_if_due``, AND IT IS A TIMER ON PURPOSE.** The owner ruled that
+    the refresh *"runs only on the timer task, off every dispatch path, so it needs no
+    coherence-validator term; any dispatch path awaiting it is a defect"*. A candle handler that
+    awaited it would charge up to two calls' worth of latency to the candle pipeline once an hour;
+    this task charges it to nobody. The book is read by the executor synchronously
+    (``rate_for``), so a refresh in flight never delays a dispatch. ``sleep`` is injected so a
+    test runs a day in a moment. The book never raises; the ``try`` is a second line, because a
+    loop that dies silently is how a rate goes stale with no alarm to say so.
+    """
+    while True:
+        await sleep(interval_s)
+        try:
+            await book.refresh_if_due()
+        except Exception as exc:  # the loop must outlive one failed refresh
+            _log.error(
+                "The commission-rate refresh loop caught an unexpected failure",
+                extra={
+                    "event": _EVENT_COMMISSION_LOOP_FAILED,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
 
 
 def _scan_windows(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
@@ -3300,7 +3337,7 @@ async def live_system(
         # M5o P170 (H4, R-OI (1)): THE COMMISSION RATE OF EVERY ENABLED SYMBOL, read here and
         # nowhere later at boot, so the EIGHTH boot refusal -- neither rate source answered for a
         # symbol -- changes nothing on disk (no restored state has been touched) and opens no
-        # socket. Nothing multiplies by the rate yet; the refresh rides the reconciliation driver.
+        # socket. (M5o P171, R-OI-1 (2): the hourly refresh is the timer task below's, not a candle handler's.)
         commission_rates = CommissionRateBook(
             client=resolved_client,
             symbols=tuple(pairs),
@@ -3413,6 +3450,7 @@ async def live_system(
             # task exists cannot raise an unbound name over the real error (the nested-teardown
             # rule, stated in this module's docstring).
             watermark: asyncio.Task[None] | None = None
+            commission_refresh: asyncio.Task[None] | None = None
             try:
                 risk = RiskManager(
                     config=settings.config.risk,
@@ -3812,8 +3850,6 @@ async def live_system(
                     # without a ledger". It books one now, and `_persist_pending` reads the
                     # ledger live, so the same write carries the part's figure.)
                     persist_positions=lambda: _persist_pending(executor.pending_records()),
-                    # M5o P170 (H4, R-OI (1)): the hourly rate refresh rides this handler.
-                    commission_rates=commission_rates,
                 )
                 provider.on_candle(reconciler)
                 # Subscriber ONE: Option 4 resolution, after the reconciler and
@@ -3858,6 +3894,16 @@ async def live_system(
                     ),
                     name="scan-watermark",
                 )
+                # R-OI-1 (2): the hourly commission-rate refresh, on a TIMER and not on any
+                # candle handler, so no dispatch path awaits it.
+                commission_refresh = asyncio.create_task(
+                    _commission_refresh_loop(
+                        commission_rates,
+                        sleep=asyncio.sleep,
+                        interval_s=COMMISSION_REFRESH_INTERVAL.total_seconds(),
+                    ),
+                    name="commission-refresh",
+                )
                 yield LiveSystem(
                     settings=settings,
                     client=resolved_client,
@@ -3872,10 +3918,21 @@ async def live_system(
                     watermark=watermark,
                     save_state=_save_state,
                     commission_rates=commission_rates,
+                    commission_refresh=commission_refresh,
                 )
             finally:
+                # BOTH are cancelled BEFORE either is awaited: awaiting a cancelled task yields
+                # to the loop, and a watermark task that has not yet taken its first step would
+                # take it there and WRITE the store (M5o P171 found this when the second task's
+                # await moved ahead of the first's cancel).
+                if commission_refresh is not None:
+                    commission_refresh.cancel()
                 if watermark is not None:
                     watermark.cancel()
+                if commission_refresh is not None:
+                    with suppress(asyncio.CancelledError):
+                        await commission_refresh
+                if watermark is not None:
                     with suppress(asyncio.CancelledError):
                         await watermark
                 await engine.stop()

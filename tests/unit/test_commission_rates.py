@@ -624,3 +624,145 @@ class TestTheHourlyRefresh:
 
         assert len(client.calls) == 2
         assert book.rate_for(BTC) == D("0")
+
+
+def _down(client: _RateClient, *symbols: str) -> None:
+    """Both sources fail for ``symbols``: the symbol endpoint and the account endpoint."""
+    client.symbol_errors = {symbol: ExchangeConnectionError("down") for symbol in symbols}
+    client.account_error = ExchangeConnectionError("account down")
+
+
+async def _hours(book: CommissionRateBook, clock: _Clock, hours: int) -> None:
+    """``hours`` hourly refresh attempts, each an hour after the last."""
+    for _ in range(hours):
+        clock.advance(3600)
+        await book.refresh_if_due()
+
+
+class TestTheTwentyFourHourAlarm:
+    """R-OI-1 (3): *"A failed refresh restarts the hour, logs a WARNING, and logs one CRITICAL if
+    no refresh has succeeded for 24 hours."*"""
+
+    async def test_no_critical_at_twenty_three_hours_and_one_at_twenty_four(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: never log it; log it at 23 hours; measure from the last ATTEMPT."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 23)
+            assert _lines(caplog, "commission_rates_stale") == []
+            await _hours(book, clock, 1)
+
+        alarms = _lines(caplog, "commission_rates_stale")
+        assert len(alarms) == 1
+        assert alarms[0].levelno == logging.CRITICAL
+        assert vars(alarms[0]).get("symbols") == f"{BTC},{ETH}"
+        assert vars(alarms[0]).get("stale_after_s") == 86400.0
+
+    async def test_it_is_logged_once_and_not_on_every_later_refresh(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: log on every refresh after 24 hours."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 30)
+
+        assert len(_lines(caplog, "commission_rates_stale")) == 1
+
+    async def test_each_failed_refresh_still_warns_before_the_alarm(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 3)
+
+        failed = _lines(caplog, "commission_rate_refresh_failed")
+        assert len(failed) == 6  # two symbols, three attempts
+        assert {r.levelno for r in failed} == {logging.WARNING}
+
+    async def test_a_success_within_the_day_postpones_the_alarm(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Ten hours down, one success, then twenty-three more hours down: 33 hours since the
+        boot read but 23 since the last SUCCESS, so no alarm. MUTATION: measure from the boot."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+        await _hours(book, clock, 10)
+        client.symbol_errors = {}
+        client.account_error = None
+        await _hours(book, clock, 1)
+        _down(client, BTC, ETH)
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 23)
+
+        assert _lines(caplog, "commission_rates_stale") == []
+
+    async def test_only_the_stale_symbols_are_named(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A book with one dead symbol still sizes the others: the alarm names ETH alone."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, ETH)
+        client.symbol_errors = {ETH: ExchangeConnectionError("down")}
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 24)
+
+        alarms = _lines(caplog, "commission_rates_stale")
+        assert [vars(r).get("symbols") for r in alarms] == [ETH]
+
+    async def test_the_alarm_is_re_armed_by_a_success_and_fires_again_after_another_day(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: never clear the flag (the second outage would go unreported)."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 24)
+            assert len(_lines(caplog, "commission_rates_stale")) == 1
+            client.symbol_errors = {}
+            client.account_error = None
+            await _hours(book, clock, 1)
+            _down(client, BTC, ETH)
+            await _hours(book, clock, 24)
+
+        assert len(_lines(caplog, "commission_rates_stale")) == 2
+
+    async def test_the_boot_read_counts_as_a_success(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Twenty-four hours after the BOOT read, not after the first refresh."""
+        clock = _Clock()
+        client = _RateClient()
+        book = _book(client, clock)
+        await book.read_all()
+        _down(client, BTC, ETH)
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await _hours(book, clock, 23)
+            await _hours(book, clock, 1)
+
+        assert len(_lines(caplog, "commission_rates_stale")) == 1

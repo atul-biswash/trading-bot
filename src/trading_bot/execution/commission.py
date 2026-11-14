@@ -23,6 +23,15 @@ least an hour after the last read. **The ATTEMPT restarts the hour, not the succ
 a failing endpoint costs one burst of calls an hour, not one a minute. A symbol whose refresh fails
 keeps its last good rate with a WARNING, and the method never raises.
 
+**ANNOTATED AT M5o P171 (R-OI-1 (2) AND (3)): *"IS CALLED FROM EVERY CANDLE"* IS NO LONGER TRUE.**
+The owner ruled that the refresh *"runs only on the timer task, off every dispatch path, so it
+needs no coherence-validator term; any dispatch path awaiting it is a defect"*. It is called from
+the root's timer task (``_commission_refresh_loop``) and from nowhere on the candle pipeline, and
+the reconciliation driver holds no book. **What survives:** the ATTEMPT restarts the hour, a
+failing symbol keeps its last good rate with a WARNING, and the method never raises. **What is
+added (3):** :meth:`CommissionRateBook._check_stale` logs ONE ``CRITICAL`` when a symbol's rate has
+gone 24 hours without a successful refresh, re-armed only when every symbol has succeeded.
+
 **THE WEIGHT IS RECORDED.** Both endpoints are DOCUMENTED at IP weight 20 per call
 (``docs/RUN_LEDGER.md`` section 120; nothing measured it), as :data:`COMMISSION_SYMBOL_WEIGHT` and
 :data:`COMMISSION_ACCOUNT_WEIGHT`. A failed call is counted, because the venue charges the request
@@ -57,6 +66,7 @@ if TYPE_CHECKING:
 __all__ = [
     "COMMISSION_ACCOUNT_WEIGHT",
     "COMMISSION_REFRESH_INTERVAL",
+    "COMMISSION_STALE_AFTER",
     "COMMISSION_SYMBOL_WEIGHT",
     "CommissionRateBook",
 ]
@@ -69,6 +79,9 @@ COMMISSION_SYMBOL_WEIGHT: Final = 20
 COMMISSION_ACCOUNT_WEIGHT: Final = 20
 #: How long a read stands before the next candle re-reads it (R-OI (1): "hourly").
 COMMISSION_REFRESH_INTERVAL: Final = timedelta(hours=1)
+#: R-OI-1 (3): how long a rate may go unrefreshed before one CRITICAL says so.
+COMMISSION_STALE_AFTER: Final = timedelta(hours=24)
+_EVENT_STALE: Final = "commission_rates_stale"
 
 _EVENT_READ: Final = "commission_rate_read"
 _EVENT_READ_SUMMARY: Final = "commission_rates_read"
@@ -103,6 +116,12 @@ class CommissionRateBook:
         self._interval = interval
         self._rates: dict[str, CommissionRate] = {}
         self._last_read_at: datetime | None = None
+        #: R-OI-1 (3): when each symbol's rate was last read SUCCESSFULLY (the boot read counts),
+        #: the instant the 24-hour alarm measures from; and the first attempt, which stands in for
+        #: a symbol that has never succeeded.
+        self._last_success: dict[str, datetime] = {}
+        self._first_read_at: datetime | None = None
+        self._stale_alarmed = False
         self._weight_spent = 0
 
     # -- what it holds -------------------------------------------------------
@@ -153,9 +172,12 @@ class CommissionRateBook:
             naming them. Every rate read before the refusal is held.
         """
         self._last_read_at = self._clock()
+        self._first_read_at = self._last_read_at
         weight_before = self._weight_spent
         found, missing = await self._read_symbols()
         self._rates.update(found)
+        for symbol in found:
+            self._last_success[symbol] = self._last_read_at
         self._log_summary(_PHASE_BOOT, found=found, missing=missing, weight_before=weight_before)
         if missing:
             raise CommissionRateUnavailableError(
@@ -177,11 +199,14 @@ class CommissionRateBook:
             if self._last_read_at is not None and now - self._last_read_at < self._interval:
                 return
             self._last_read_at = now
+            if self._first_read_at is None:
+                self._first_read_at = now
             weight_before = self._weight_spent
             found, missing = await self._read_symbols()
             for symbol, rate in found.items():
                 previous = self._rates.get(symbol)
                 self._rates[symbol] = rate
+                self._last_success[symbol] = now
                 if previous is not None and previous.taker != rate.taker:
                     _log.warning(
                         "%s: the commission rate changed from %s to %s",
@@ -211,7 +236,8 @@ class CommissionRateBook:
             self._log_summary(
                 _PHASE_REFRESH, found=found, missing=missing, weight_before=weight_before
             )
-        except Exception as exc:  # a refresh must never stop the candle pipeline
+            self._check_stale(now)
+        except Exception as exc:  # a refresh must never stop the timer task
             _log.error(
                 "The commission-rate refresh failed unexpectedly; the held rates are kept",
                 extra={
@@ -220,6 +246,39 @@ class CommissionRateBook:
                     "error": str(exc),
                 },
             )
+
+    # -- the 24-hour alarm ---------------------------------------------------
+    def _check_stale(self, now: datetime) -> None:
+        """ONE ``CRITICAL`` when a symbol's rate has not been refreshed for 24 hours. R-OI-1 (3).
+
+        The ruling: *"A failed refresh restarts the hour, logs a WARNING, and logs one CRITICAL if
+        no refresh has succeeded for 24 hours."* Read per book (a book with one dead symbol still
+        sizes the others) and per symbol for the message: the alarm names every symbol whose last
+        success is 24 hours old or more, **once**, and is re-armed only when every symbol has
+        succeeded since. A symbol that never succeeded is measured from the first attempt.
+        """
+        stale = tuple(
+            symbol
+            for symbol in self._symbols
+            if self._first_read_at is not None
+            and now - self._last_success.get(symbol, self._first_read_at) >= COMMISSION_STALE_AFTER
+        )
+        if not stale:
+            self._stale_alarmed = False
+            return
+        if self._stale_alarmed:
+            return
+        self._stale_alarmed = True
+        _log.critical(
+            "No commission rate has been refreshed for %s for 24 hours or more; the held rates "
+            "are STALE and still size the protective quantity",
+            ", ".join(stale),
+            extra={
+                "event": _EVENT_STALE,
+                "symbols": ",".join(stale),
+                "stale_after_s": COMMISSION_STALE_AFTER.total_seconds(),
+            },
+        )
 
     # -- one read of every symbol -------------------------------------------
     async def _read_symbols(self) -> tuple[dict[str, CommissionRate], tuple[str, ...]]:
