@@ -2786,6 +2786,13 @@ indexed below.
 
 *Arming condition:* **whoever next edits `store.save` or `PersistedState` in `persistence/store.py`, or the instance lock's path handling in `utils/instance_lock.py`, which `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` reuse.**
 
+> **FIRED AGAIN AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED.** A position record gains `entry_dust` (the residue) and the
+> schema moves 10 to 11, the loader refusing any other version as before. `store.save` and the instance lock are untouched, and
+> neither tool is changed: both still save through `model_copy`, which carries the new field, and the normaliser still compares
+> the file's schema with `store.SCHEMA_VERSION`. The release tool's carry-through of a record's fields is pinned by
+> `test_a_kept_record_keeps_its_netted_protective_quantity_through_a_release`, which builds its kept record through the helper
+> that now sets `entry_dust`. **What survives:** the item entire.
+
 > **FIRED AGAIN AT M5o P170 (H4 step 3(c)) AND REAFFIRMED.** The commit changes what the store persists: a position record AND a
 > pending placement record gain `protective_quantity` (the quantity the protective legs were requested for, or `null` for the
 > whole quantity), and the schema moves 9 to 10. `store.save` and the instance lock are untouched. Neither tool is changed: both
@@ -2855,6 +2862,13 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > to `REMAINDER_ATTEMPT_LIMIT`, in memory only, so a restart is a retry.
 
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
+
+> **FIRED AGAIN AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED.** The commit changes what `PersistedState` persists (a position
+> record gains `entry_dust`; schema 10 to 11). **What it changes at the boot that the bullets below do not describe:** the root sets
+> `portfolio.lot_steps` from the pair contexts before any record is resolved, and every restored position whose entry has settled
+> has its HELD quantity re-derived (`core/held.py`) from the record's quantity, its base-asset entry fee and the symbol's lot step.
+> Held is memory-only and nothing in the boot's classification reads it yet (commit C does). Neither snapshot function, R3's
+> synthetic `CLOSE` nor the base read is edited.
 
 > **FIRED AGAIN AT M5o P170 (H4 step 3(c)) AND REAFFIRMED.** The commit changes what `PersistedState` persists (a position record and
 > a pending placement record gain `protective_quantity`; schema 9 to 10). **What it changes at the boot that the bullets below do not
@@ -3771,6 +3785,11 @@ restored placements it does not write them back (`M5l-128`). The carry itself,
 *Arming condition:* **whoever next changes what `_persist_pending` or
 `_persist_ledger` writes in `engine/modes.py`.** A docstring correction is not
 that.
+
+> **FIRED AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED BY CONTENT.** The position record `_persist_pending` writes
+> through `_to_position_record` now carries `entry_dust` (the residue, schema 11), and the record conversion for a held
+> placement writes `0`. Neither closure's own body, the ledger it carries, nor `dust_closes` is changed. **What survives:** the
+> item entire, and the live reads (ledger, history, positions, orphan sales) that every save carries.
 
 > **FIRED AT M5o P167 (C3, R-OH-1) AND REAFFIRMED BY CONTENT.** Both closures now name `dust_closes=tuple(dust_records)`, read
 > live at serialisation time like `orphan_records`, so a dust close (R-OH-1 (5)) rides every save. **What survives:** the carry

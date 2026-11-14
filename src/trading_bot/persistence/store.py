@@ -278,14 +278,24 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: as ``DIVERGED`` (or, at boot, refuse the record). :func:`load` reads 1 to 10, refuses
 #: everything else, supplies ``null`` (the whole quantity, as every record before it) for a
 #: version 1 to 9 record, and refuses a version 1 to 9 record already carrying the key.
-SCHEMA_VERSION = 10
+#:
+#: **BUMPED TO 11 AT M5o P171 (H4 step 3(d), R-OI-1 (1) and (4)), by the same rule.** A position
+#: record gains ``entry_dust``: the residue, what the account holds beyond what the protective legs
+#: cover (``max(0, held - protective_quantity)``), written when the held quantity is derived. A
+#: version-10 build would load a file carrying it, ignore it, and erase it at its next whole-file
+#: save, so H4's base reconciliation (step 3(e)) could not tell the base an account holds from base
+#: nothing explains. :func:`load` reads 1 to 11, refuses everything else, supplies ``0`` for a
+#: version 1 to 10 record (every position before the key had no residue recorded), and refuses a
+#: version 1 to 10 record already carrying the key. R-OI-1 (1): *"Schema 10 carries
+#: protective_quantity only; entry_dust arrives at schema 11 with its writer."*
+SCHEMA_VERSION = 11
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -590,6 +600,13 @@ class PositionRecord(_Frozen):
     #: raises rather than reading as "the whole quantity". Files of version 1 to 9 carry none, and
     #: :func:`_load_positions` supplies ``None``.
     protective_quantity: Money | None
+    #: **ANNOTATED AT M5o P171 (H4 step 3(d), R-OI-1 (4)): THE RESIDUE**, what the account holds
+    #: beyond what the protective legs cover, ``max(0, held - protective_quantity)``, derived when
+    #: the entry settles. Persisted so the base reconciliation (step 3(e)) can compare the venue's
+    #: balance with held plus this. A **required key**: a truncated record raises rather than
+    #: reading as "no residue". Files of version 1 to 10 carry none, and :func:`_load_positions`
+    #: supplies ``0``. The held quantity itself is NOT stored: it is re-derived at boot.
+    entry_dust: Money = Field(ge=0)
 
     @model_validator(mode="after")
     def _check_exits(self) -> PositionRecord:
@@ -972,6 +989,7 @@ def _dump_position(record: PositionRecord) -> dict[str, Any]:
         "stop_loss": _dump_optional_money(record.stop_loss),
         "take_profit": _dump_optional_money(record.take_profit),
         "protective_quantity": _dump_optional_money(record.protective_quantity),
+        "entry_dust": _dump_money(record.entry_dust),
         "settlement": record.settlement,
         "settlement_attempts": record.settlement_attempts,
         "pending_booking": _dump_pending_booking(record.pending_booking),
@@ -1067,6 +1085,8 @@ _SCHEMA_8_POSITION_KEYS = ("pending_parts",)
 _SCHEMA_9_POSITION_KEYS = ("entry_fees",)
 #: The key schema 10 added to a position record (and to a placement entry).
 _SCHEMA_10_POSITION_KEYS = ("protective_quantity",)
+#: The key schema 11 added to a position record.
+_SCHEMA_11_POSITION_KEYS = ("entry_dust",)
 #: The top-level key schema 7 added to the file.
 _SCHEMA_7_FILE_KEYS = ("dust_closes",)
 #: The top-level keys schema 5 added to the file.
@@ -1247,6 +1267,20 @@ def _load_positions(version: object, entries: list[Any]) -> tuple[PositionRecord
                 )
             tenth_entries.append({**entry, "protective_quantity": None})
         entries = tenth_entries
+    if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+        # M5o P171 (H4 step 3(d), the rule once more): the key arrived at schema 11. An older file
+        # that carries it is a shape no build writes. An older record reads as `0`: no residue
+        # was ever recorded for it, and its held is re-derived at boot from its quantity and fees.
+        eleventh_entries = []
+        for entry in entries:
+            carried = [key for key in _SCHEMA_11_POSITION_KEYS if key in entry]
+            if carried:
+                raise ValueError(
+                    f"a schema-{version} file carries a position record with {carried}; "
+                    "that key arrived at schema 11, so no build writes that shape"
+                )
+            eleventh_entries.append({**entry, "entry_dust": Decimal(0)})
+        entries = eleventh_entries
     return tuple(PositionRecord(**entry) for entry in entries)
 
 

@@ -4744,6 +4744,7 @@ def _position_record(
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000"),
         protective_quantity=None,
+        entry_dust=D("0"),
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
@@ -5196,6 +5197,7 @@ def _record(symbol: str = SYMBOL) -> store.PositionRecord:
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000"),
         protective_quantity=None,
+        entry_dust=D("0"),
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,
@@ -5484,6 +5486,50 @@ class TestTheBootResolvesRestoredRecords:
             assert position.protection is ProtectionState.UNKNOWN
             assert position.entry_fill_price == _RESTORE_FILL
             assert system.portfolio.free_quote == D("5000")
+
+    async def test_a_restored_position_rederives_its_held_quantity_and_keeps_its_residue(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P171 (H4 step 3(d), R-OI-1 (4)), H7: a restart with the residue and the protective
+        quantity persisted. Held is memory-only: it is re-derived from the record's quantity, its
+        base-asset fee and the symbol's lot step (0.001 here), and the residue is written back.
+
+        0.0231 bought, a 0.00015 BTC fee: held `floor(0.02295, 0.001) = 0.022`; legs for 0.021,
+        so the residue is 0.001. **The fee is large enough to move the floor** (0.0231 alone
+        floors to 0.023), so a derivation that ignored it would read 0.023 here and fail.
+        MUTATION: ignore the fee; do not set `portfolio.lot_steps` (held is then the unrounded
+        0.02295); do not carry `entry_dust` into the record (survey `b5`).
+        """
+        protective = D("0.02100000")
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        record = _record().model_copy(
+            update={
+                "protective_quantity": protective,
+                "entry_dust": D("0.00100000"),
+                "entry_fees": (store.FeeRecord(amount=D("0.00015000"), asset="BTC"),),
+            }
+        )
+        store.save(store.PersistedState(positions=(record,)))
+        legs = [
+            _leg(_W, OrderStatus.FILLED, _QTY),
+            _leg(_SL, OrderStatus.NEW).model_copy(update={"quantity": protective}),
+            _leg(_TP, OrderStatus.NEW).model_copy(update={"quantity": protective}),
+        ]
+        client = _ResolvingRootClient(legs=legs, order_lists=[_our_list()])
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            position = system.portfolio.positions[SYMBOL]
+            assert system.portfolio.lot_steps[SYMBOL] == D("0.001")
+            assert position.entry_held == D("0.02200000")
+            assert position.entry_dust == D("0.00100000")
+            assert position.sellable_quantity == D("0.02200000")
+            assert position.quantity == _QTY  # what was bought is untouched
+            system.save_state()  # type: ignore[misc]
+
+        after = store.load()
+        assert after is not None
+        assert after.positions[0].entry_dust == D("0.00100000")
+        assert after.positions[0].protective_quantity == protective
 
     async def test_a_restored_position_carries_its_netted_protective_quantity(
         self, tmp_path: Path

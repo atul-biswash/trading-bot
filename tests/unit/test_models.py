@@ -415,6 +415,9 @@ _POSITION_MONEY_FIELDS = [
     "exited_cost",
     # M5o P170 (H4, R-OI (2)): what the protective legs were requested for when it is netted.
     "protective_quantity",
+    # M5o P171 (H4 step 3(d), R-OI-1 (4)): what the account held of the entry, and the residue.
+    "entry_held",
+    "entry_dust",
     "stop_loss",
     "take_profit",
     "trailing_stop",

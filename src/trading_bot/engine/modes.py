@@ -777,6 +777,8 @@ def _to_position_record(position: Position) -> store.PositionRecord:
         take_profit=position.take_profit,
         # M5o P170 (H4, R-OI (2)): requested, so persisted; `None` is the whole quantity.
         protective_quantity=position.protective_quantity,
+        # M5o P171 (R-OI-1 (4)): the residue is persisted; the held quantity is re-derived at boot.
+        entry_dust=position.entry_dust,
         settlement=position.entry_settlement.value,
         settlement_attempts=position.entry_settlement_attempts,
         pending_booking=_to_booking_record(position.pending_booking),
@@ -2120,6 +2122,9 @@ def _restored_position(
         # M5o P170 (H4, R-OI (2)): the legs were requested for this quantity, whichever record
         # the position is restored from.
         protective_quantity=source.protective_quantity,
+        # The record's residue, so a position whose entry is still pending (and so is not
+        # derived at restore) does not lose it at the next save. A placement has none.
+        entry_dust=source.entry_dust if isinstance(source, store.PositionRecord) else Decimal(0),
         entry_settlement=(
             EntrySettlementState.PENDING_SETTLEMENT if pending else EntrySettlementState.SETTLED
         ),
@@ -2172,6 +2177,7 @@ def _owed_position(record: store.PositionRecord) -> Position:
         stop_loss=record.stop_loss,
         take_profit=record.take_profit,
         protective_quantity=record.protective_quantity,
+        entry_dust=record.entry_dust,
         entry_settlement=EntrySettlementState.PENDING_SETTLEMENT,
         entry_settlement_attempts=0,
         pending_booking=_from_booking_record(record.pending_booking),
@@ -2221,6 +2227,8 @@ def _as_held_record(source: store.PositionRecord | PendingPlacement) -> store.Po
         stop_loss=source.stop_loss,
         take_profit=source.take_profit,
         protective_quantity=source.protective_quantity,
+        # A placement was never a position, so it holds no residue.
+        entry_dust=Decimal(0),
         # A placement carries no settlement state: it was never a position.
         settlement=EntrySettlementState.SETTLED.value,
         settlement_attempts=0,
@@ -3365,6 +3373,11 @@ async def live_system(
             daily_history=_restore_history(restored),
             lifetime_realised=_restore_lifetime(restored),
         )
+        # M5o P171 (R-OI-1 (4)): each symbol's lot step for a SALE, set BEFORE any position is
+        # restored, because a restored position's held quantity is rounded down to it.
+        portfolio.lot_steps = {
+            symbol: context.symbol_info.effective_step_size for symbol, context in pairs.items()
+        }
         # P-3k's BOOT RESOLUTION (C32a): RESOLVE THE RECORDS, before both
         # snapshots, so each can exclude what was restored. The order-list
         # read is the boot's only one; the live-list snapshot reuses it.

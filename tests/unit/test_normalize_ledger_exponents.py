@@ -54,6 +54,7 @@ def _position(symbol: str = "BTCUSDT") -> store.PositionRecord:
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000"),
         protective_quantity=None,
+        entry_dust=D("0"),
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,

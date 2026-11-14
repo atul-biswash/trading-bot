@@ -85,6 +85,7 @@ def record(symbol: str = SYMBOL, *, take_profit: bool = True) -> PositionRecord:
         stop_loss=D("58000.00000000"),
         take_profit=D("63000.00000000") if take_profit else None,
         protective_quantity=None,
+        entry_dust=D("0"),
         settlement="settled",
         settlement_attempts=0,
         pending_booking=None,

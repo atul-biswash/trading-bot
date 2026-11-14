@@ -51,6 +51,7 @@ from trading_bot.core.exceptions import (
     NonSellFillError,
     PositionNotHeldError,
 )
+from trading_bot.core.held import derive_held
 from trading_bot.core.models import (
     EntrySettlement,
     ExitSettlement,
@@ -430,6 +431,12 @@ class Portfolio(BaseModel):
     #: Open positions by symbol. One position per symbol: this system does not
     #: pyramid, and a second entry would have to merge or overwrite.
     positions: dict[str, Position] = Field(default_factory=dict)
+    #: **M5o P171 (R-OI-1 (4)): each symbol's lot step for a SALE** (the stricter of ``LOT_SIZE`` and
+    #: ``MARKET_LOT_SIZE``), supplied by the composition root from the pair contexts. The held
+    #: quantity of an entry is rounded DOWN to it. A symbol with no entry here is not rounded,
+    #: which is every symbol of a portfolio built without a root (a test), and then ``held`` is the
+    #: executed quantity less the base fee exactly.
+    lot_steps: dict[str, Money] = Field(default_factory=dict)
     #: Realised P&L and the day it covers, as ONE value. ``None`` until the
     #: first accrual -- **absent, not zero**, and the two are different facts:
     #: absent means nothing has ever been booked, where a ``Ledger`` carrying
@@ -578,8 +585,37 @@ class Portfolio(BaseModel):
         because the two are not the same number once fees exist, and the ledger
         must track what actually left the balance.
         """
+        # The held derivation is the one step here that can raise on its own input, and it writes
+        # only to `position`, so it runs first: a refusal leaves the balance and the book as they
+        # were (the fallible step precedes the irreversible one).
+        self._derive_held(position)
         self.free_quote = self.free_quote - cost
         self.positions[position.symbol] = position
+
+    def _derive_held(self, position: Position) -> None:
+        """Set ``position``'s held quantity and residue from its entry, when its entry has settled.
+
+        **M5o P171 (R-OI-1 (4)).** Held is derived ONCE, here, for the three ways a position
+        becomes sellable: opened at dispatch (:meth:`open_position`), restored at boot
+        (:meth:`restore_position`), and an entry that settled later
+        (:meth:`complete_entry_settlement`). A position whose entry is still PENDING settlement
+        has no fees to subtract and is left with ``entry_held`` ``None``: its held is unknown,
+        which the SELL sites read as the bought quantity and the forced close reads as a question
+        for the venue (R-OI-1 (5)). A symbol that does not end in the quote asset cannot be
+        split into a base asset and is left underived, rather than guessed.
+        """
+        if position.entry_settlement is not EntrySettlementState.SETTLED:
+            return
+        if not position.symbol.endswith(self.quote_asset) or position.symbol == self.quote_asset:
+            return
+        figures = derive_held(
+            executed=position.quantity + position.exited_quantity,
+            fees=position.entry_fees,
+            base_asset=position.symbol.removesuffix(self.quote_asset),
+            step=self.lot_steps.get(position.symbol, Decimal(0)),
+            protective_quantity=position.protective_quantity,
+        )
+        position.record_held(figures.held, figures.residue)
 
     def restore_position(self, position: Position) -> None:
         """Insert a position restored at boot: UNKNOWN, and with NO debit.
@@ -606,6 +642,7 @@ class Portfolio(BaseModel):
                 "overwrite that position silently"
             )
         position.protection = ProtectionState.UNKNOWN
+        self._derive_held(position)
         self.positions[position.symbol] = position
 
     def complete_entry_settlement(self, symbol: str, settlement: EntrySettlement) -> None:
@@ -673,6 +710,7 @@ class Portfolio(BaseModel):
         position.entry_quote_total = settlement.quote_quantity
         position.entry_debit_estimate = None
         position.entry_settlement = EntrySettlementState.SETTLED
+        self._derive_held(position)
 
     def record_pending_booking(self, symbol: str, booking: PendingBooking) -> None:
         """Record that ``symbol``'s position was SOLD and cannot be booked yet. R-OG.

@@ -696,8 +696,11 @@ class TestThePendingClose:
         # **OVERTURNED AGAIN BY M5o P170 (H4, R-OI (2)), quoted.** Old: `["schema"] == 9` and
         # `s.SCHEMA_VERSION == 9`, the version M5o H3 made current. The P170 prompt names schema
         # 10 and a persisted protective quantity, which no schema-9 build writes.
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 10
-        assert s.SCHEMA_VERSION == 10
+        # **OVERTURNED AGAIN BY M5o P171 (H4 step 3(d), R-OI-1 (1)), quoted.** Old: `["schema"] ==
+        # 10` and `s.SCHEMA_VERSION == 10`, the version M5o P170 made current. R-OI-1 (1) names
+        # schema 11 and a persisted `entry_dust`, which no schema-10 build writes.
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 11
+        assert s.SCHEMA_VERSION == 11
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1092,6 +1095,7 @@ def _position_record(**overrides: object) -> s.PositionRecord:
         "stop_loss": D("2458.25000000"),
         "take_profit": D("2608.74000000"),
         "protective_quantity": None,
+        "entry_dust": D("0"),
         "settlement": "settled",
         "settlement_attempts": 0,
         "pending_booking": None,
@@ -1128,6 +1132,8 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
         entry.pop("entry_fees", None)
         # Schema 10 (M5o P170, H4) added a position's `protective_quantity`; no older build wrote it.
         entry.pop("protective_quantity", None)
+        # Schema 11 (M5o P171, H4 step 3(d)) added a position's `entry_dust`; no older build wrote it.
+        entry.pop("entry_dust", None)
         entry.pop("exited_cost", None)
         entry.pop("sale_settlement_attempts", None)
         # Schema 6 (M5o P166) added the three keys of a part-exited position; every older
@@ -1184,6 +1190,9 @@ class TestThePositionRecord:
                 # **OVERTURNED BY M5o P170 (H4, R-OI (2)), quoted.** Old: the dumped record had
                 # no `protective_quantity` key; the P170 prompt names it as persisted (schema 10).
                 "protective_quantity": None,
+                # **OVERTURNED BY M5o P171 (H4 step 3(d), R-OI-1 (1)), quoted.** Old: the dumped
+                # record had no `entry_dust` key; the P171 prompt names it persisted (schema 11).
+                "entry_dust": "0",
             }
         ]
         loaded = s.load(path)
@@ -1231,9 +1240,11 @@ class TestThePositionRecord:
         # **OVERTURNED BY M5o P170 (H4, R-OI (2)), quoted.** Old: `{"schema": 10, ...}` and
         # `match="declares schema 10"`; schema 10 is the current version now, so the boundary
         # moves to 11, as it has with every bump.
-        path.write_text('{"schema": 11, "pending": [], "ledger": null}', encoding="utf-8")
+        # **OVERTURNED AGAIN BY M5o P171 (R-OI-1 (1)), quoted.** Old: `{"schema": 11, ...}` and
+        # `match="declares schema 11"`; schema 11 is the current version now, so it moves to 12.
+        path.write_text('{"schema": 12, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 11"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 12"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1311,6 +1322,9 @@ class TestThePositionRecord:
             # M5o P170, H4, R-OI (2): what the protective legs were REQUESTED for, a requested
             # value like the stop and the target. (Overturned, quoted: the set had no such key.)
             "protective_quantity",
+            # M5o P171, H4 step 3(d), R-OI-1 (4): the residue, what the account holds beyond what
+            # the protective legs cover. (Overturned, quoted: the set had no such key.)
+            "entry_dust",
         }
 
     # -- schema 3, M5o H1: R-OD asks for a bump, a refusing loader and old-version tests ----
@@ -1395,20 +1409,22 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_ten(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_eleven(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
-        Together with the version-11 refusal above this is the whole boundary:
+        Together with the version-12 refusal above this is the whole boundary:
         everything this build wrote or could read, and nothing else. MUTATION:
-        add 11 to ``_READABLE_SCHEMAS``. (Renamed at M5o P170: it said "one through nine" until
-        schema 10 made its name false; at M5o H3: "one through
+        add 12 to ``_READABLE_SCHEMAS``. (Renamed at M5o P171: it said "one through ten" until
+        schema 11 made its name false; at M5o P170: "one through nine" until schema 10 did;
+        at M5o H3: "one through
         eight" until schema 9 made its name false; at M5o H5c: "one through
         seven" until schema 8 made its name false, "one through six" before that,
         "one through five" before that, "one through four" before that, and "one, two
         and three" before that.)
         """
         # **OVERTURNED BY M5o P170 (H4, R-OI (2)), quoted.** Old: `== (1, 2, 3, 4, 5, 6, 7, 8, 9)`.
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+        # **OVERTURNED AGAIN BY M5o P171 (R-OI-1 (1)), quoted.** Old: `== (1, ..., 10)`.
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1616,6 +1632,7 @@ class TestSchemaSix:
         payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
         payload.pop("dust_closes")  # a schema-7 key
         for entry in payload["positions"]:
+            del entry["entry_dust"]  # a schema-11 key (M5o P171, H4 step 3(d))
             del entry["protective_quantity"]  # a schema-10 key (M5o P170, H4)
             del entry["entry_fees"]  # a schema-9 key (M5o P168, H3)
             del entry["pending_parts"]  # a schema-8 key (M5o P168)
@@ -1779,6 +1796,7 @@ class TestSchemaSeven:
             entry.pop("pending_parts")  # a schema-8 key (M5o P168)
             entry.pop("entry_fees")  # a schema-9 key (M5o P168, H3)
             entry.pop("protective_quantity")  # a schema-10 key (M5o P170, H4)
+            entry.pop("entry_dust")  # a schema-11 key (M5o P171, H4 step 3(d))
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
@@ -1884,6 +1902,7 @@ class TestSchemaEight:
             entry.pop("pending_parts")
             entry.pop("entry_fees")  # a schema-9 key (M5o P168, H3)
             entry.pop("protective_quantity")  # a schema-10 key (M5o P170, H4)
+            entry.pop("entry_dust")  # a schema-11 key (M5o P171, H4 step 3(d))
         return path, payload
 
     def test_a_version_seven_file_loads_with_nothing_pending(self, tmp_path: Path) -> None:
@@ -2008,6 +2027,7 @@ class TestSchemaNine:
         for entry in payload["positions"]:
             entry.pop("entry_fees")
             entry.pop("protective_quantity")  # a schema-10 key (M5o P170, H4)
+            entry.pop("entry_dust")  # a schema-11 key (M5o P171, H4 step 3(d))
         return path, payload
 
     def test_a_version_eight_file_loads_with_the_fees_never_recorded(self, tmp_path: Path) -> None:

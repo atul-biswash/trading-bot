@@ -1221,11 +1221,46 @@ class Position(BaseModel):
     #: resting for the whole quantity against a requested netted one is ``DIVERGED``. A requested
     #: value like :attr:`stop_loss`: set once at the placement and persisted, never derived.
     protective_quantity: Money | None = None
+    #: **M5o P171 (H4 step 3(d), R-OI-1 (4)): WHAT THE ACCOUNT HELD OF THIS ENTRY, step-aligned,
+    #: once its commission was taken in the base asset** (:func:`~trading_bot.core.held.derive_held`):
+    #: ``floor_to_step(bought - base fee)``, BEFORE any part is sold. ``None`` means not derived
+    #: (an entry still pending settlement, or a position built by a path that never derived it),
+    #: which :attr:`sellable_quantity` reads as today's behaviour: sell :attr:`quantity`. **MEMORY
+    #: ONLY**: it is re-derived at every boot from the persisted ``quantity``, ``entry_fees`` and
+    #: the symbol's lot step, so a stored copy could only go stale.
+    entry_held: Money | None = None
+    #: **The residue: what is held beyond what the protective legs cover** (``max(0, held -
+    #: protective)``), R-OI-1 (4). PERSISTED (schema 11), so H4's base reconciliation (step 3(e))
+    #: can compare the venue's balance with held plus this. Zero when the legs rest for the whole
+    #: entry, which is every position at a zero rate.
+    entry_dust: Money = Decimal(0)
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None
     highest_price: Money | None = None  # for trailing-stop bookkeeping (long)
     lowest_price: Money | None = None  # for trailing-stop bookkeeping (short)
+
+    @property
+    def sellable_quantity(self) -> Decimal:
+        """What a SELL of this position may ask for: held less sold, else :attr:`quantity`.
+
+        **M5o P171 (R-OI-1 (4)): EVERY SELL SITE READS THIS.** When :attr:`entry_held` is set the
+        sale is what the account holds of the entry less the parts already sold; when it is not
+        (pending settlement, or a path that never derived it) it is :attr:`quantity`, which is
+        exactly what every site read before. At a zero base fee the two are equal.
+        """
+        if self.entry_held is None:
+            return self.quantity
+        return max(Decimal(0), self.entry_held - self.exited_quantity)
+
+    def record_held(self, held: Decimal, residue: Decimal) -> None:
+        """Set :attr:`entry_held` and :attr:`entry_dust` together. The ONE writer of both.
+
+        Two figures from one derivation, so a method rather than two assignments a caller could
+        make apart.
+        """
+        self.entry_held = held
+        self.entry_dust = residue
 
     @property
     def is_open(self) -> bool:
