@@ -11203,3 +11203,101 @@ Numbered as sections 119 and 122 number them. "Reads" is the quantity the line t
 - `M5o-340`: writing the tests moved section 130's counts for seven of its fourteen mutations (`d1`, `d2`, `d4`, `d6`, `d7`, `d11`, `d13`); six moved up by parametrisation or by tests that also read the figure, and `d6`'s is a reasoning error in section 130 (the oversized-leg case does not refuse under that mutation). MEASURED.
 - `M5o-341`: `executor.py:4829` names the quantity the legs were placed for and reads `quantity + exited_quantity`, which is false once `protective_quantity` is set; no test drives a netted leg through it, so the netted case is unpinned there. REASONED.
 - `M5o-342`: the eleven SELL sites and four further readers of the position's quantity are listed as they stand at `2a65692`; three of the eleven are done (`1`, `8` and the shape check of `10`) and the rest read what was bought. MEASURED by reading the tree.
+
+## 132. M5o P171 H4, step 3(d): held quantity, the SELL sites and the correction -- design and predictions, before any code (P171 C2)
+
+Written at HEAD `a029bbe`, before any `src/`, `tests/` or `scripts/` file is edited for this step. The ruling is R-OI-1 (`docs/M5O_CHARTER_DRAFT.md` section 21, verbatim) and its six readings, which are the executing session's and the owner's to overrule. Every figure below is worked by hand on INVENTED non-zero rates and fees (every commission any capture holds is zero, section 120) and is a prediction until a test reproduces it. BTCUSDT: step `0.00001000`, tick `0.01`, `minQty 0.00001`, `minNotional 5`, USDT quote; bought `B = 0.01230000` for `984.00` USDT; rate `0.001`, so the protective quantity is `P = 0.01228000`. A sale's own fee is 0.1 percent of its USDT.
+
+### 1. The design, in the order it is built
+
+**Four code commits, each gated and each followed by a survey** (the prompt splits the work into "held and schema 11; the SELL sites; the correction"; R-OI-1 (2) adds a fourth, first, because it makes step 3(b) wrong).
+
+- **Commit T, the refresh moves to a timer task (R-OI-1 (2), (3)).** `ReconciliationDriver.__call__` stops refreshing (its `commission_rates` argument and the `_PHASE_COMMISSION` handler go); `engine/modes.py` starts a task in the shape of `_watermark_loop` (cancelled at teardown, injected clock and sleep) that calls `CommissionRateBook.refresh_if_due` once per hour. **The book gains a 24-hour staleness alarm**: it records the last SUCCESSFUL read of every symbol (the boot read counts); when 24 hours have passed since, it logs ONE `CRITICAL` naming the stale symbols and does not repeat until a success clears it. A failed refresh already warns and restarts the hour. **Nothing on a dispatch path awaits the book's refresh**, which a test pins structurally (the driver has no book; the loop is the book's only caller of `refresh_if_due`).
+- **Commit B, the held derivation and schema 11.** A pure function `derive_held(executed, fees, base_asset, step, protective_quantity)` returns the held quantity (`floor_to_step(executed - base_fee)`, never negative) and the residue (`max(0, held - protective)`), where `base_fee` is the sum of the fees whose asset IS the base asset (a BNB or quote fee subtracts nothing from the base). `Position` gains two fields: `entry_held: Money | None = None` (memory only, re-derived at every boot; `None` means "not derived", which is today's behaviour) and `entry_dust: Money = 0` (**persisted**). A property `sellable_quantity` is `entry_held - exited_quantity` when `entry_held` is set and `quantity` otherwise. One writer, `Position.record_held(held, residue)`, sets both. `Portfolio` holds each symbol's lot step (supplied by the root) and computes held at `open_position` and `complete_entry_settlement`, so the dispatch path, the pending-settlement completion and the boot all take it from one place. **Schema 10 to 11:** `PositionRecord` gains a required `entry_dust` (`>= 0`); `load` reads 1 to 11, supplies `0` for an older record and refuses an older record already carrying it; the boot re-derives `entry_held` from the record's `quantity`, `entry_fees` and the symbol's step.
+- **Commit C, the SELL sites** read `sellable_quantity` (below). `get_balances` gains optional `timeout_s` and `attempts` (the port, the adapter, the replay client and the fakes), for R-OI-1 (5).
+- **Commit D, the correction.** When held is below the protective quantity, the executor cancels the list, places a new protective order sized to held with the NEXT generation's client ids, up to three attempts in the same bar, and if none lands completes the exit by a `MARKET` sell of held. It needs an OCO request type, a mapper, enforcement, a port method and an adapter method (**UNMEASURED on the wire**: the P170 probe authorised the OTOCO only, and nothing here writes to a venue), and for a take-profit-off position (an OTO) a single `STOP_LOSS` order through the existing `create_order`.
+
+### 2. The sites, before and after
+
+Numbered as sections 119, 122 and 131 number them. "Zero rate" is `protective_quantity None`, a base fee of zero and `entry_held == quantity` (or `None`): every site below then reads the same number it reads today, which is what the zero-rate fixture pins.
+
+| # | Site | Before (`2a65692`) | After |
+|---|---|---|---|
+| 2 | `CLOSE` intent, `risk/manager.py:601` | `position.quantity` | `position.sellable_quantity` |
+| 3 | close record, `executor.py:2196` | `position.quantity` | `sellable_quantity` |
+| 4 | close `MARKET` sell, `executor.py:2508` | `position.quantity` | `sellable_quantity` |
+| 5 | remainder sale, `executor.py:3411` | `plan_remainder(position.quantity)` | `plan_remainder(sellable_quantity)` |
+| 6 | dust decision, `remainder.py` | its argument | unchanged; its caller hands it the held remainder |
+| 7 | dust close, `executor.py:3556` | `dust = position.quantity` | `dust = sellable_quantity` |
+| 9 | completeness, `bookability.py:319` | `filled != position.quantity` | `filled != sellable_quantity` |
+| 10 | boot fills, `restoration.py:724-1009` | `_filled(leg, quantity)` | a protective leg is `_filled` against its own quantity (`_protective_quantity(record)`), the working leg against `quantity` |
+| 11 | boot base needed, `restoration.py:889`, `:824` | `record.quantity - exited` | held less sold: `floor_to_step(quantity - base_fee) - exited` |
+| -- | leg report, `executor.py:4829` | `opened = quantity + exited_quantity` | `opened` is the position's `protective_quantity` when set, else `quantity + exited_quantity` |
+| -- | forced close, held unknown (R-OI-1 (5)) | sells `position.quantity` | when `entry_settlement` is `PENDING_SETTLEMENT`: `min(quantity, floor_to_step(free base))`, the free base read through the bounded `get_balances`; booking waits under R-OG |
+
+### 3. The fixtures, worked by hand
+
+| # | Fixture | Figures | Predicted outcome |
+|---|---|---|---|
+| H1 | rate `0.001`, an EXACT base fee | fee `0.00001230` BTC; held `0.0123 - 0.0000123 = 0.0122877`, floored `0.01228` = `P`; residue `0` | no correction; every SELL equals `0.01228`. A close at 82000: gross `1006.96`, fee `1.00696`, net `1005.95304`, realised **`+21.95304`** |
+| H2 | a fee LARGER than predicted | fee `0.00002500`; held `0.012275`, floored `0.01227` `< P` | cancel the list, re-place at `0.01227` with generation 1's ids; attempt 1 fails, **attempt 2 succeeds**; `protective_quantity` becomes `0.01227`, `entry_dust 0` |
+| H3 | EVERY re-place attempt fails | as H2, three failures | `MARKET` sell of held `0.01227` at 79000: gross `969.33`, fee `0.96933`, net `968.36067`, realised **`-15.63933`**, booked |
+| H4 | a fee SMALLER than predicted | fee `0.00000500`; held `0.012295`, floored `0.01229`; residue `0.01229 - 0.01228 =` **`0.00001000`**, `entry_dust` persisted; nothing placed for it | (a) a strategy `CLOSE` at 81000 sells `0.01229`: gross `995.49`, fee `0.99549`, net `994.49451`, realised **`+10.49451`**. (b) the stop fills `0.01228` at 78000: net `956.88216` against a position held `0.01229`, so completeness reads PARTIAL; the part books at share `984 x 0.01228 / 0.0123 = 982.4`, realised **`-25.51784`**; the remainder is `0.0123 - 0.01228 = 0.00002` of the position, less the base fee `0.000005`, so held `0.000015`, floored to `0.00001`; its notional `0.00001 x 78000 = 0.78` is under `minNotional 5`, so it is DUST and closes at `-(984 - 982.4) = -1.6`: total **`-27.11784`** |
+| H5 | residue BELOW the lot step | fee `0.00001200`; held `0.012288`, floored `0.01228` `= P`; residue `0`, entry dust `0` | the stop fills `0.01228`: complete against held, books `+` the whole position: net `956.88216 - 984 =` **`-27.11784`**, nothing left to close (the sub-step `0.000008` is unsold base the account holds and 3(e) reconciles) |
+| H6 | held UNKNOWN at a forced close | entry pending settlement; free base `0.0122877` | the sale is `min(0.0123, floor(0.0122877) = 0.01228) =` **`0.01228`**; no booking (the position carries a pending booking) |
+| H7 | a restart with residue and protective quantity persisted | record: `quantity 0.0123`, fee `0.000005` BTC, `protective 0.01228`, `entry_dust 0.00001` | restored `entry_held = 0.01229`, `entry_dust 0.00001`, protective `0.01228`; the boot's shape check passes; `sellable_quantity 0.01229` |
+| H8 | `executor.py:4829` with a netted leg | position `quantity 0.0123`, `protective 0.01228`; the stop leg executed `0.01228` | the leg reads as FULLY executed (against `0.01228`), where `2a65692` reads it partial against `0.0123` |
+| H9 | zero rate | `protective None`, fee `0`, `entry_held 0.0123` | every site above reads `0.0123`, as today (pinned) |
+| H10 | a BNB-fee fill | fee `0.00015000` BNB | base fee `0`; held `0.0123`; residue `0.0123 - 0.01228 = 0.00002`; the position is untouched otherwise (3(e) blocks the symbol) |
+
+**H4(b) is the one figure that departs from section 122's T4**, whose remainder was `0.00001` of a position of `0.01229`; it is the same `-27.11784` because the dust close books the exact remainder of the entry cost.
+
+### 4. Schema 11, and the existing tests that change
+
+`PositionRecord.entry_dust: Money = Field(ge=0)`, required, in `_dump_position` after `protective_quantity`; `_SCHEMA_11_POSITION_KEYS = ("entry_dust",)`; `SCHEMA_VERSION = 11`; `_READABLE_SCHEMAS` gains `10`. **Existing assertions that change, each to be quoted old in the commit that changes it**: the schema pin (`10` becomes `11`, twice), the unreadable-version test (`11` becomes `12`), the readable-versions test (renamed `..._one_through_eleven`), the round-trip expected dump and the requested-fields set (each gains `entry_dust`), and the `Money`-field list of `Position` (gains `entry_dust` and `entry_held`). **Fixtures that change without an assertion changing**: every `PositionRecord(...)` construction gains `entry_dust=0`, and each older-version builder strips the new key. **Ruled-overturn authority for commit T**, R-OI-1 (2) naming the placement: the three driver tests of F10 (`test_the_driver_refreshes_the_commission_rates_once_per_call_before_its_pass`, `test_a_book_that_raises_cannot_stop_the_reconciliation_pass`, `test_a_driver_without_a_book_refreshes_nothing`) and the root test's `system.reconciler._commission_rates is book` assertion encode the driver-hosted refresh and are replaced by the timer's tests.
+
+### 5. Mutations, predicted by fixture before any test exists
+
+Counts are re-derived at each commit's green baseline and bind (`M5e-051`). Abstentions are named.
+
+| Commit | Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|---|
+| T | `t1-no-critical` | the 24-hour alarm is never logged | the alarm test = **1** | the WARNING test |
+| T | `t2-critical-repeats` | the alarm logs on every refresh after 24 hours | the once-only test = **1** | the first-alarm test |
+| T | `t3-counts-from-the-attempt` | staleness is measured from the last ATTEMPT | the alarm test = **1** | the success test |
+| T | `t4-no-timer` | the root never starts the loop | the root's timer test = **1** | the book's own tests |
+| T | `t5-driver-refreshes` | the driver calls the book again | the structural test = **1** | the book's tests |
+| B | `b1-fee-ignored` | held is `executed` | H1, H4 (derivation), H7 = **3** | H9, H10 |
+| B | `b2-any-fee-counts` | a fee of any asset subtracts | H10 = **1** | H1, H4 |
+| B | `b3-no-floor` | held is not floored to the step | H1, H4 = **2** | H9 |
+| B | `b4-negative-residue` | `max(0, ...)` removed | the held-below-protective derivation = **1** | H4 |
+| B | `b5-dust-not-dumped` | the record dump writes `0` | the round trip, H7 = **2** | the loader cases |
+| B | `b6-v10-accepts-the-key` | the loader stops refusing a version-10 record with `entry_dust` | the refusal test = **1** | the round trip |
+| B | `b7-boot-no-held` | the boot does not re-derive `entry_held` | H7 = **1** | the store tests |
+| C | `c1` to `c8` | one SELL site (2, 3, 4, 5, 7, 9, 11, 4829) reads `position.quantity` again | the fixture that drives that site at H4 = **1 to 2 each** | H9 at every site (zero rate is identical by construction) |
+| C | `c9-10-boot-fills-whole` | the boot compares a protective fill with `quantity` | the boot's netted-fill case = **1** | the working-leg case |
+| C | `c10-forced-close-sells-bought` | a pending-settlement close sells `quantity` | H6 = **1** | the settled close |
+| C | `c11-free-base-unbounded` | the balance read drops its bounds | the bounds test = **1** | H6's quantity |
+| D | `d1-no-cancel` | the correction places without cancelling | H2 = **1** | H3 |
+| D | `d2-one-attempt` | only one attempt is made | H2 (needs attempt 2) = **1** | H3 |
+| D | `d3-no-fallback-sell` | a failed correction leaves the oversized legs | H3 = **1** | H2 |
+| D | `d4-same-generation` | the re-place reuses generation 0's ids | H2's id assertion = **1** | H3 |
+| D | `d5-place-for-residue` | a residue triggers a placement | H4 = **1** | H2 |
+
+### 6. Arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over `docs/NEXT_MILESTONE.md`, `CLAUDE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md`, `docs/M5_NUMBERS.md` and `docs/M5O_CHARTER_DRAFT.md`, filtered for the sites 3(d) is expected to edit. **The conditions I expect to FIRE, each to be annotated in the commit that fires it**: the two `store.save` / `PersistedState` conditions (commit B, schema 11); the `ReconciliationDriver.__call__` condition (commit T, which edits that method; its text is read at that commit); `OrderExecutor._open_position`'s entry-fill-and-debit condition (commit B, which adds held to the position it builds); the `_persist_pending` / `_persist_ledger` condition (commit B, the record conversion writes `entry_dust`); `_settle` and `_defer_settlement` (commit C or D if either is edited). **Reaffirmed by content**: `CLAUDE.md`'s *"whoever next edits `build_placement` to place protective legs outside one OTOCO/OCO/OTO order list"* (a re-placed protective order is one OCO list, or for an OTO a single stop with no sibling, so the sibling-expiry rule it protects is unaffected, and the OCO's venue behaviour is UNMEASURED); the N2 `build_placement` conditions (the entry itself is still not netted); `reconcile_open_positions`' call cap; `ReconciliationBudget`; the `_EVENT_*` renames. The per-commit audit is re-run at each commit and reported there.
+
+### 7. Questions put to the owner
+
+1. **`Position.quantity` stays bought-less-sold and held is a second figure** (charter section 21 reading 4), where section 122 made `quantity` the sellable quantity. The choice keeps cost allocation, the entry-settlement check and the working-leg comparison on one basis, at the price of every SELL site reading a different property. Is that the intended reading of *"Every SELL site uses held"*?
+2. **`entry_dust` is the residue `held - protective`** (R-OI-1 (4)), so it is zero at H1, H2, H3 and H5. The sub-step base an account holds beyond what any order can sell (H5's `0.000008`) is NOT persisted anywhere at 3(d); 3(e)'s base reconciliation will see it as an unexplained balance. Does 3(e) own persisting it?
+3. **The OCO re-place is built against an unmeasured wire** (reading 6). A venue that refuses it takes the fallback at once (a `MARKET` sell of held), so the unmeasured step fails safe; but it is a path no capture has ever exercised.
+
+### 8. Findings recorded by this section
+
+- `M5o-344`: 3(d) is four commits, not three: R-OI-1 (2) makes step 3(b)'s driver-hosted refresh a defect, so the refresh moves to a timer task first, with the 24-hour alarm of (3). REASONED.
+- `M5o-345`: held is a second figure beside `Position.quantity` (`entry_held` in memory, `entry_dust` persisted), derived by one pure function and written by one method, and every SELL site reads `sellable_quantity`; at a zero rate it equals `quantity` at every site. REASONED.
+- `M5o-346`: H4(b) and H5 are worked by hand to the same `-27.11784` by two routes (a dust close of the remainder, and a complete protective fill against held), because the entry cost is allocated exactly in both. REASONED.
+- `M5o-347`: section 122's meaning of `entry_dust` (the sub-step remainder) is superseded by R-OI-1 (4)'s (the residue); the sub-step base is persisted nowhere at 3(d). REASONED.
+- `M5o-348`: twenty-eight mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
