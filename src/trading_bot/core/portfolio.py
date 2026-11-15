@@ -734,7 +734,8 @@ class Portfolio(BaseModel):
 
         :raises PositionNotHeldError: ``symbol`` is not held.
         :raises ValueError: the position already has a pending booking, or
-            ``booking.quantity`` differs from the position's quantity.
+            ``booking.quantity`` differs from the position's quantity (ANNOTATED AT M5o P172: from
+            its ``completeness_quantity``, which is the quantity at a zero fee).
         """
         position = self.positions.get(symbol)
         if position is None:
@@ -747,11 +748,15 @@ class Portfolio(BaseModel):
                 f"{symbol} already carries a pending booking for order "
                 f"{position.pending_booking.order_id}; nothing was written"
             )
-        if booking.quantity != position.quantity:
+        # M5o P172 (step 3(a), R-OI-1 (5)): *"booking waits under R-OG"*. A sale is complete when it
+        # cleared what the position could sell (`completeness_quantity`: held less sold, or the
+        # quantity a forced close with held unknown was sent for), which is below `quantity` for an
+        # entry whose commission came out of the base asset. Equal to `quantity` at a zero fee.
+        if booking.quantity != position.completeness_quantity:
             raise ValueError(
                 f"{symbol}'s sale cleared {booking.quantity} against a position of "
-                f"{position.quantity}; a partial sale cannot be recorded as a pending "
-                "booking, and nothing was written"
+                f"{position.completeness_quantity}; a partial sale cannot be recorded as a "
+                "pending booking, and nothing was written"
             )
         position.protection = ProtectionState.UNKNOWN
         position.pending_booking = booking

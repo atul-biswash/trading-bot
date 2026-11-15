@@ -320,7 +320,9 @@ def classify_bookability(
     # executed everything the account HELD of the position (`sellable_quantity`), not what was
     # bought: an entry whose commission came out of the base asset holds less than it bought, and
     # a correct sale of all of it would otherwise read PARTIAL. Equal at a zero fee.
-    held = position.sellable_quantity
+    # M5o P172 (step 3(a), R-OI-1 (5)): where held is unknown a forced close's own quantity is the
+    # figure a sale must reach (`completeness_quantity`); everywhere else it is `sellable_quantity`.
+    held = position.completeness_quantity
     if filled_quantity != held:
         # Interpolated rather than constant, because the two quantities ARE the
         # fact -- "partial" without them tells an operator nothing actionable.

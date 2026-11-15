@@ -386,6 +386,50 @@ class TestTheRemainderIsSoldInOneAttempt:
         assert portfolio.ledger.realised_pnl == expected
 
 
+class TestTheStopFillSumsEndToEnd:
+    """M5o P172 step 3(a), fixture A3 of ``docs/RUN_LEDGER.md`` section 134: H4(b), through the ledger.
+
+    Bought 0.0123 for 984.00, a base fee of 0.000005 so held is floor(0.012295) = 0.01229 and the
+    protective legs rest for 0.01228. The stop fills 0.01228 at 78000: gross 957.84, fee 0.95784
+    (FABRICATED, 0.1 percent), net 956.88216. The part's share of the cost is
+    984 x 0.01228 / 0.0123 = 982.4, so it realises **-25.51784**; what is left, 0.01229 - 0.01228 =
+    0.00001, is worth 0.78 against a minimum notional of 5, so it closes as dust and books the
+    exact remainder of the cost, **-1.6**. The trade is **-27.11784**.
+    """
+
+    async def test_a3_the_part_then_the_dust_book_the_hand_worked_sum(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """MUTATION: plan the remainder from `position.quantity` (survey `i6`, 0.00002 is still dust
+        and the dust's quantity is wrong); compare completeness with the bought quantity (`i7`)."""
+        portfolio = _held_after_a_part(
+            requested="0.01230000",
+            part="0.01228000",
+            part_order="777",
+            part_total="957.84000000",
+            part_fee="0.95784000",
+            entry_total="984.00000000",
+        )
+        position = portfolio.positions[SYMBOL]
+        position.record_held(D("0.01229000"), D("0"))
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("-25.51784")
+        assert position.sellable_quantity == D("0.00001")
+        venue = ScriptedVenue(legs=_legs(), sales=[])
+        executor = _executor(venue, portfolio, info=_info())
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            await executor(_bar(0))
+
+        assert venue.calls == []
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger.realised_pnl == D("-27.11784")
+        dust = _records(caplog, "close_dust_booked")
+        assert len(dust) == 1
+        assert vars(dust[0]).get("dust_quantity") == D("0.00001")
+        assert vars(dust[0]).get("realised") == D("-1.6")
+
+
 class TestTheRemainderIsWhatTheAccountHolds:
     """M5o P171 commit C (R-OI-1 (4)): *"remainder sale and dust close use held less sold"*.
 

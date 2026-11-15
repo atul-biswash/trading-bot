@@ -6178,6 +6178,109 @@ def _correcting_client(**kwargs: Any) -> FakeClient:
     return FakeClient(**kwargs)
 
 
+def _held_close_client(*, executed: str, total: str, fee: str, **kwargs: Any) -> FakeClient:
+    """A close whose legs are quiet and whose MARKET sell fills `executed` for `total` USDT.
+
+    FABRICATED fee (every captured fee is zero): 0.1 percent of `total`. The settlement read
+    answers the same fill, so the booking is the venue's own total less the fee, to the digit.
+    """
+    sale = sell_fill(executed=D(executed), total=D(total))
+    trade = sell_trade(quantity=D(executed), quote=D(total), fee=Fee(amount=D(fee), asset="USDT"))
+    leg_answers = kwargs.pop("leg_answers", {"SL": _leg("0"), "TP": _leg("0"), "CL": sale})
+    return _selling_client(
+        sell_answer=sale, trades_answers=[[trade]], leg_answers=leg_answers, **kwargs
+    )
+
+
+class TestTheHeldSumsEndToEnd:
+    """M5o P172 step 3(a): the realised sums of ``docs/RUN_LEDGER.md`` section 134, through the real
+    executor and the real ledger, worked by hand before the test. BTCUSDT bought 0.0123 for 984.00.
+    """
+
+    async def test_a1_an_exact_fee_closes_for_the_hand_worked_sum(self) -> None:
+        """H1: held 0.01228 = the protective quantity, a CLOSE at 82000.
+
+        Gross 0.01228 x 82000 = 1006.96, fee 1.00696, net 1005.95304, realised
+        1005.95304 - 984.00 = **+21.95304**. MUTATION: sell the bought quantity (survey `i1`);
+        book the gross (`i2`).
+        """
+        client = _held_close_client(executed="0.01228", total="1006.96", fee="1.00696")
+        executor, _, portfolio = build(
+            client=client, portfolio=_correctable(held="0.01228", protective="0.01228")
+        )
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [D("0.01228")]
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("21.95304")
+
+    async def test_a2_a_smaller_fee_sells_the_residue_with_the_position(self) -> None:
+        """H4(a): held 0.01229 over legs of 0.01228, a CLOSE at 81000 sells the whole 0.01229.
+
+        Gross 995.49, fee 0.99549, net 994.49451, realised 994.49451 - 984.00 =
+        **+10.49451**. MUTATION: sell only the protective quantity (survey `i3`).
+        """
+        client = _held_close_client(executed="0.01229", total="995.49", fee="0.99549")
+        executor, _, portfolio = build(
+            client=client, portfolio=_correctable(held="0.01229", protective="0.01228")
+        )
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [D("0.01229")]
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("10.49451")
+
+    async def test_a4_a_forced_close_with_held_unknown_sells_the_bounded_balance_and_books_nothing(
+        self,
+    ) -> None:
+        """R-OI-1 (5): the entry is pending settlement, free base 0.0122877, so the sale is
+        min(0.0123, floor(0.0122877)) = 0.01228, and **booking waits under R-OG**.
+
+        The sale (gross 970.12, fee 0.97012) is RECORDED on the position as a pending booking; the
+        ledger is untouched and no proceeds are credited, because the entry's cost is unknown.
+        MUTATION: book the sale against the requested limit (survey `i4`); credit the proceeds
+        (`i5`).
+        """
+        portfolio = _correctable(held="0.01227", protective="0.01228")
+        position = portfolio.positions[SYMBOL]
+        position.entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
+        position.entry_fill_price = None
+        position.entry_quote_total = None
+        position.entry_held = None
+        client = _held_close_client(
+            executed="0.01228",
+            total="970.12",
+            fee="0.97012",
+            balances=[Balance(asset="BTC", free=D("0.0122877"), locked=D("0"))],
+            leg_answers={
+                "SL": _leg("0"),
+                "TP": _leg("0"),
+                "W": ExchangeConnectionError("reset"),
+                "CL": sell_fill(executed=D("0.01228"), total=D("970.12")),
+            },
+        )
+        infos = _btc_info()
+        infos[SYMBOL] = infos[SYMBOL].model_copy(
+            update={"step_size": D("0.00001"), "min_qty": D("0.00001")}
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio, symbol_infos=infos)
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [D("0.01228")]
+        kept = portfolio.positions.get(SYMBOL)
+        assert kept is not None
+        booking = kept.pending_booking
+        assert booking is not None
+        assert (booking.quantity, booking.quote_total) == (D("0.01228"), D("970.12"))
+        assert portfolio.ledger is None
+        assert portfolio.free_quote == D("10000")
+
+
 class TestTheSettlementCorrection:
     """M5o P171 commit D (R-OI-1 (6)); fixtures H1 to H5 of ``docs/RUN_LEDGER.md`` section 132.
 

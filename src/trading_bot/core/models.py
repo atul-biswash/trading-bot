@@ -1283,11 +1283,37 @@ class Position(BaseModel):
     #: can compare the venue's balance with held plus this. Zero when the legs rest for the whole
     #: entry, which is every position at a zero rate.
     entry_dust: Money = Decimal(0)
+    #: **M5o P172 (step 3(a), R-OI-1 (5)): WHAT A FORCED CLOSE SENT WHILE HELD WAS UNKNOWN.** A
+    #: close whose entry is still pending settlement sells ``min(bought, floor(free base))``; that
+    #: figure is the quantity the sale was TO FILL, and a sale that filled it is complete even
+    #: though it is below :attr:`quantity`. ``None`` otherwise. **MEMORY ONLY**, written by
+    #: :meth:`record_sale_intent` and cleared when the entry settles and held becomes known, at
+    #: which point :attr:`sellable_quantity` is the figure again.
+    sale_intent: Money | None = None
     stop_loss: Money | None = None
     take_profit: Money | None = None
     trailing_stop: Money | None = None
     highest_price: Money | None = None  # for trailing-stop bookkeeping (long)
     lowest_price: Money | None = None  # for trailing-stop bookkeeping (short)
+
+    @property
+    def completeness_quantity(self) -> Decimal:
+        """What a sale must have executed to be COMPLETE: :attr:`sale_intent`, else held less sold.
+
+        **THE ONE FIGURE ``classify_bookability`` COMPARES A FILL WITH.** Where held is unknown a
+        forced close's own quantity stands in for it, so a sale of everything the venue let it
+        sell is a COMPLETE sale and waits for the entry as a pending booking (R-OG), instead of
+        reading PARTIAL against the bought quantity and stalling. Once the entry settles the
+        intent is cleared and this is :attr:`sellable_quantity`. Equal to it at every position
+        that never forced a close.
+        """
+        if self.sale_intent is not None and self.entry_held is None:
+            return self.sale_intent
+        return self.sellable_quantity
+
+    def record_sale_intent(self, quantity: Decimal) -> None:
+        """Note the quantity a forced close with held unknown is about to send. The one writer."""
+        self.sale_intent = quantity
 
     @property
     def sellable_quantity(self) -> Decimal:
@@ -1310,6 +1336,8 @@ class Position(BaseModel):
         """
         self.entry_held = held
         self.entry_dust = residue
+        # Held is known now, so a forced close's stand-in for it is spent (M5o P172).
+        self.sale_intent = None
 
     @property
     def is_open(self) -> bool:

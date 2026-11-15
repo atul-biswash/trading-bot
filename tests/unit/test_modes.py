@@ -5927,6 +5927,65 @@ class TestTheBootResolvesRestoredRecords:
             assert client.calls.count("create_order") == 1
             assert SYMBOL not in system.portfolio.positions
 
+    async def test_a6_a_crash_after_the_cancel_sells_what_is_held_not_what_was_bought(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P172 step 3(a), fixture A6 of section 134: the process died AFTER the correction's
+        cancel and BEFORE a placement landed, so the record's legs are CANCELED and unexecuted.
+
+        The record's entry paid a base fee of 0.0000231 on 0.0231, so held is floor(0.0230769) =
+        0.023 at this world's step of 0.001. The boot restores the position as cancelled
+        protection with the base free (`RestoreAndClose`) and the first candle sells **0.023**, the
+        held quantity, never the 0.0231 bought. Booked: gross 1334.00, fee 1.334, net 1332.666
+        against the entry's 1388.312772, realised **-55.646772**. FABRICATED fee. MUTATION: restore
+        with held unset (survey `i10`, the sale is 0.0231); compare the close record with the bought
+        quantity (`i11`).
+        """
+        sold: list[Decimal] = []
+        fee = store.FeeRecord(amount=D("0.00002310"), asset="BTC")
+        record = _record().model_copy(update={"entry_fees": (fee,)})
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(record,)))
+        client = _RestoreCloseClient()
+        held = D("0.02300000")
+        client._sell = client._sell.model_copy(
+            update={
+                "quantity": held,
+                "filled_quantity": held,
+                "filled_quote_quantity": D("1334.00000000"),
+            }
+        )
+        client._my_trades = [
+            Trade(
+                trade_id="sell-t1",
+                order_id=_SELL_ID,
+                symbol=SYMBOL,
+                side=OrderSide.SELL,
+                quantity=held,
+                price=D("58000"),
+                quote_quantity=D("1334.00000000"),
+                fee=Fee(amount=D("1.33400000"), asset="USDT"),
+                filled_at=NOW,
+            )
+        ]
+        original = client.create_order
+
+        async def recording(request: OrderRequest) -> Order:
+            sold.append(request.quantity)
+            return await original(request)
+
+        client.create_order = recording  # type: ignore[method-assign]
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            closers = [h for h in system.provider._handlers if isinstance(h, _BootCloser)]  # type: ignore[attr-defined]
+            assert len(closers) == 1
+            await closers[0](candle())
+
+            assert sold == [held]
+            assert SYMBOL not in system.portfolio.positions
+            assert system.portfolio.ledger is not None
+            assert system.portfolio.ledger.realised_pnl == D("-55.646772")
+
     async def test_r3_sells_once_when_the_venue_answers_the_measured_list_cancel(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

@@ -2959,6 +2959,86 @@ def _owed_position(symbol: str = "BTCUSDT", *, attempts: int = 0) -> Position:
     return position
 
 
+async def test_a5_a_forced_close_that_sold_less_than_bought_books_once_its_entry_settles(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """M5o P172 step 3(a), fixture A5 of section 134, in this module's numbers.
+
+    The position bought 0.001 for 46.99 and a forced close with held unknown sold 0.00099 (the
+    free base, floored to the lot step) for 46.53, recorded as a pending booking. The entry then
+    settles with a base fee of 0.000005, so held is floor(0.000995) = 0.00099: the sale equals held
+    and the booking completes, **once**. Realised 46.53 - 46.99 = **-0.46**, the ledger 1.0 - 0.46
+    = 0.54, the proceeds credited once (9953.00 + 46.53 = 9999.53). **THIS TEST HOLDS THE SUM AND
+    NOT THE HELD FIGURE, DECLARED**: `complete_pending_booking` has no quantity check, so no
+    mutation of held moves it; its mutations are the booking's own (credit twice, book from the
+    requested entry price), which the neighbouring test in this module already kills.
+    """
+    position = _pending_entry()
+    position.entry_debit_estimate = None
+    position.record_sale_intent(Decimal("0.00099000"))
+    position.pending_booking = PendingBooking(
+        order_id="777",
+        quantity=Decimal("0.00099000"),
+        quote_total=Decimal("46.53000000"),
+        total_source="venue",
+        settlement=SaleSettlement(
+            fee=Fee(amount=Decimal("0.00000000"), asset="USDT"), filled_at=NOW, fill_count=1
+        ),
+    )
+    portfolio = _ledgered(position)
+    portfolio.lot_steps = {"BTCUSDT": Decimal("0.00001000")}
+    based = _entry_trade().model_copy(
+        update={"fee": Fee(amount=Decimal("0.00000500"), asset="BTC")}
+    )
+    client = _entry_client(trades=[based])
+
+    with caplog.at_level(logging.INFO):
+        await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    assert "BTCUSDT" not in portfolio.positions
+    assert portfolio.free_quote == Decimal("9999.53000000")
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("0.54000000")
+    lines = _entry_events(caplog, "close_booked")
+    assert len(lines) == 1
+    assert vars(lines[0]).get("realised") == Decimal("-0.46000000")
+
+
+async def test_a3_a_stop_fill_short_of_held_books_its_part_and_leaves_the_remainder() -> None:
+    """M5o P172 step 3(a), fixture A3 of section 134, the driver's half, in this module's numbers.
+
+    Bought 0.0123 for 984.00, held 0.01229, legs requested for 0.01228. The stop FILLS 0.01228
+    for 957.84 (the stub's settlement carries a zero fee, so the part realises
+    957.84 - 982.4 = **-24.56**; the fee's netting is pinned by the executor's half of A3). The fill
+    is complete against its own request and PARTIAL against held, so it books as a part: the position
+    keeps 0.00002 bought-less-sold, 0.00001 sellable. MUTATION: judge completeness against the bought
+    quantity (survey `i7`), which reads the fill as the whole position and closes it.
+    """
+    position = _booking_position()
+    position.quantity = Decimal("0.01230000")
+    position.entry_fill_price = Decimal("80000.00")
+    position.entry_quote_total = Decimal("984.00")
+    position.protective_quantity = Decimal("0.01228000")
+    position.record_held(Decimal("0.01229000"), Decimal("0"))
+    portfolio = _portfolio(position)
+    leg = _filled_leg(
+        "BTCUSDT",
+        filled_quantity=Decimal("0.01228000"),
+        filled_quote_quantity=Decimal("957.84000000"),
+    ).model_copy(update={"quantity": Decimal("0.01228000")})
+    client = _StubClient({"BTCUSDT": [leg]})
+
+    await _driver(portfolio, client, persist_ledger=_RecordingWriter())(_candle())
+
+    kept = portfolio.positions.get("BTCUSDT")
+    assert kept is not None
+    assert kept.exited_quantity == Decimal("0.01228000")
+    assert kept.quantity == Decimal("0.00002000")
+    assert kept.sellable_quantity == Decimal("0.00001000")
+    assert portfolio.ledger is not None
+    assert portfolio.ledger.realised_pnl == Decimal("-24.56000000")
+
+
 async def test_a_pending_booking_books_on_the_pass_its_entry_settles_and_not_before(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

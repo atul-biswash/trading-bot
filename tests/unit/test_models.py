@@ -315,6 +315,39 @@ def _open_position() -> Position:
     )
 
 
+class TestCompletenessQuantity:
+    """M5o P172 step 3(a), R-OI-1 (5): the figure a sale must reach to be COMPLETE."""
+
+    def test_it_is_the_sellable_quantity_for_a_position_that_forced_no_close(self) -> None:
+        """Equal to `sellable_quantity` at every ordinary position. MUTATION: answer `quantity`
+        always (survey `i5`)."""
+        position = _open_position()
+        position.record_held(Decimal("0.99"), Decimal("0"))
+
+        assert position.completeness_quantity == position.sellable_quantity == Decimal("0.99")
+
+    def test_a_forced_close_with_held_unknown_stands_in_for_it(self) -> None:
+        """Held unknown and a sale sent for 0.4: complete means 0.4, not the bought 1. MUTATION:
+        ignore the intent (survey `i6`) -- the sale then reads PARTIAL and stalls."""
+        position = _open_position()
+        position.record_sale_intent(Decimal("0.4"))
+
+        assert position.entry_held is None
+        assert position.completeness_quantity == Decimal("0.4")
+        assert position.sellable_quantity == Decimal("1")
+
+    def test_once_held_is_known_the_intent_is_spent(self) -> None:
+        """`record_held` clears it, and the figure is held again. MUTATION: leave the intent
+        standing after held is derived (survey `i7`)."""
+        position = _open_position()
+        position.record_sale_intent(Decimal("0.4"))
+
+        position.record_held(Decimal("0.99"), Decimal("0"))
+
+        assert position.sale_intent is None
+        assert position.completeness_quantity == Decimal("0.99")
+
+
 def test_protection_has_no_default_and_a_site_that_forgets_it_cannot_construct() -> None:
     """The tempting default is ``ABSENT_BY_DESIGN``, and it is the wrong one: it
     asserts "no protection is expected here", which switches the divergence
@@ -418,6 +451,8 @@ _POSITION_MONEY_FIELDS = [
     # M5o P171 (H4 step 3(d), R-OI-1 (4)): what the account held of the entry, and the residue.
     "entry_held",
     "entry_dust",
+    # M5o P172 (step 3(a), R-OI-1 (5)): the quantity a forced close with held unknown was sent for.
+    "sale_intent",
     "stop_loss",
     "take_profit",
     "trailing_stop",

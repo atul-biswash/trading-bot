@@ -2239,6 +2239,9 @@ class OrderExecutor:
                 self._refuse(signal, _REASON_CLOSE_HELD_UNKNOWN, candle)
                 return
             sell_quantity = readable
+            # The sale is COMPLETE when it fills what it was sent for (M5o P172, step 3(a)): held
+            # is unknown, so `quantity` is not the figure and a sale below it is not a partial.
+            position.record_sale_intent(sell_quantity)
 
         record = PendingClose(
             symbol=signal.symbol,
