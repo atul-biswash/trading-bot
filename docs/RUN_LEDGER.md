@@ -11383,3 +11383,88 @@ Commit C's first gate run was stopped when a test was added mid-run and re-run o
 - `M5o-366`: H4's two realised figures (`+10.49451`, `-27.11784`) and H1's `+21.95304` are not asserted end to end by any test; their parts are. UNMEASURED as a whole, and the section's own arithmetic stands as REASONED.
 - `M5o-367`: the forced close with held unknown asserts the sold quantity and the order of the balance read, not that booking waits. REASONED.
 - `M5o-368`: `CLAUDE.md`'s live-trading block still quotes `quantity=position.quantity,` and `if filled_quantity != position.quantity:` as the tree's exit sizing and completeness test; locked text this step may not edit, reported at `abd2e3a` (`M5o-357`) and left standing. MEASURED.
+
+## 134. M5o P172 H4, step 3(e): the end-to-end sums, the dust, the base reconciliation, the fee block and the allowance -- design and predictions, before any code (P172 C2)
+
+Written at HEAD `7e84fb6`, before any `src/`, `tests/` or `scripts/` file is edited for this step. The rulings are R-OI (5) to (7) (`docs/M5O_CHARTER_DRAFT.md` section 20) and R-OI-2 (section 22). Every figure is worked by hand on INVENTED non-zero rates (every commission any capture holds is zero, section 120) and is a prediction until a test reproduces it. BTCUSDT: step `0.00001`, tick `0.01`, `minQty 0.00001`, `minNotional 5`; bought `0.0123` for `984.00` USDT at `80000`; a sale's own fee is 0.1 percent of its USDT.
+
+### 1. The design, in the order it is built
+
+- **(a) The end-to-end tests, a test-only commit unless one finds a defect.** Each of the six is driven through the real executor, driver, portfolio and (for the last) boot, against a scripted client, and asserts the ledger. **Where one fails because the tree is wrong, the test lands with its fix as its own commit and the finding says so**; section 133 items 2 and 6 name the two places I expect it (`M5o-358`'s PARTIAL read of a short forced close, and the boot's handling of a position with no legs).
+- **(b) Sub-step fee dust, on the CLOSED record.** R-OI-2 (2) says *"persisted as dust on the closed record"* and does not say which record. **Read: the existing `dust_closes` list**, which is the store's closed-dust record (R-OH-1 (5): *"the only durable record that base was left behind"*, never pruned, and *"H4's reconciliation of the account's base against the bot's records reads the list"*). `HeldFigures` gains `substep` (`executed - base_fee - held`, the floor's loss, zero when no base fee was taken); `Position` gains `entry_substep`, memory only and re-derived at every boot like `entry_held` (one writer, `record_held`); `Portfolio` appends one `DustClose` (reason `entry_fee_sub_step`, `realised 0`) in each of its three position-deleting methods when the position's `entry_substep > 0`, and the root persists them into `dust_closes`. **No schema bump is needed**: `DustCloseRecord` already has every field. The prompt's loader clause is met by tests: a schema-11 file loads with its dust list unchanged, and a schema-13 file is refused, both through `store.load`. (If (d) bumps the schema for the fee block, the bump carries both.)
+- **(c) Base reconciliation (R-OI (5)).** A new pure module `execution/base_reconciliation.py` and a class `BaseReconciler` that holds a per-asset consecutive-mismatch count. **Expected base per asset** = the sum of `sellable_quantity` and `entry_substep` over the open positions in that asset, plus every persisted closed dust of the asset, plus the boot's snapshot of base the bot never adopted (`Portfolio` already holds it for equity). **Compared with `balance.total`** (free plus locked, because a protective leg locks base). It runs on the root's timer task, hourly, and **after each exit** through a one-line `on_exit` callback that the executor and the driver call beside the booking, which only SETS an event (no I/O on a dispatch path, R-OI-1 (2)'s principle). **WARNING on each mismatched check, CRITICAL on the third consecutive one for that asset (once, re-armed by a match), and never an action**: the class holds no write method and the test client refuses every write. **Skipped, not mismatched**: an asset with any position whose held is unknown (`entry_held is None`), whose symbol has a record in flight (an exit mid-flight has moved the balance before the books), or that is held or owes a booking. The skip is logged at INFO with its reason, so a quiet hour is distinguishable from a skipped one.
+- **(d) The third-asset fee block (R-OI (6)).** `Portfolio.fee_blocks: dict[str, str]` (symbol to the asset), written at the three places a position's entry fees become known (`open_position`, `complete_entry_settlement`, `restore_position`) by one method that blocks the symbol when any entry fee's asset is neither base nor quote, logging ONE `CRITICAL` per newly blocked symbol. **The refusal is the risk manager's**, a new `RefusalStage.FEE_ASSET_BLOCKED` written at its one site, ahead of the limits (a block is a fact about the symbol, like `ALREADY_IN_POSITION`); `CLOSE` never reads it, so an exit stays allowed. **Persisted** at schema 12 as `fee_blocks` (symbol, asset, blocked_at), carried by every save, restored by the boot before it restores any record, and **released only by the operator**: `scripts/release_position.py` gains `--release-fee-block`, which removes one symbol's block under the same instance lock and typed-symbol confirmation. The trade's net P&L is already marked UNMEASURED by `unmeasured_entry_fee_assets` (R-OC, section 130); nothing there changes. **Detection is on ENTRY fills**, where the owner's *"the authority on fee mode is the settled fill's fee asset"* has its evidence; an EXIT fill in a third asset is already held by R2 and is left to it (question 3).
+- **(e) Affordability includes rate x cost (R-OI (7)).** `RiskManager` takes an optional `commission_rate: Callable[[str], Decimal]` (the book's `rate_for`), and the affordability check requires `free_quote >= cost x (1 + rate)`. An unavailable rate reads as zero there, because the executor refuses `no_commission_rate` at placement and a second refusal would name the same cause twice. **At rate zero, or with no provider, the check is the one it is.** This discharges `M5o-259`'s edge for a quote-asset fee.
+
+### 2. Fixtures, worked by hand
+
+| # | Fixture | Figures | Predicted outcome |
+|---|---|---|---|
+| A1 | H1, exact fee, strategy CLOSE at 82000 | held `0.01228`; gross `1006.96`, fee `1.00696`, net `1005.95304` | realised **`+21.95304`** |
+| A2 | H4(a), smaller fee, CLOSE at 81000 | held `0.01229`, residue `0.00001`; gross `995.49`, fee `0.99549`, net `994.49451` | realised **`+10.49451`** |
+| A3 | H4(b), the stop fills `0.01228` at 78000 against held `0.01229` | gross `957.84`, fee `0.95784`, net `956.88216`; share `984 x 0.01228 / 0.0123 = 982.4` | the part books **`-25.51784`**; the remainder `0.00001` is dust (notional `0.78` under `5`) and books **`-1.6`**; total **`-27.11784`** |
+| A4 | forced close, held unknown (entry `PENDING_SETTLEMENT`), free base `0.0122877` | sells `min(0.0123, 0.01228) = 0.01228` | the position stays with a pending booking; **nothing booked**, ledger untouched, `free_quote` unmoved |
+| A5 | A4 sold at 79000, then the entry settles (executed `0.0123`, base fee `0.0000123`, so held `floor(0.0122877) = 0.01228`) | sold `0.01228` equals held; gross `970.12`, fee `0.97012`, net `969.14988` | the pending booking books once its two legs are measured: realised **`-14.85012`** |
+| A6 | crash after the cancel: a record with entry fees, the list `CANCELED`, base free = held | `RestoreAndClose` of held | one sale of held on the first candle, booked |
+| B1 | closed dust: bought `0.0123`, base fee `0.000025`, held floor `0.012275 = 0.01227` | sub-step `0.000005` | a close writes `DustClose(entry_fee_sub_step, 0.000005, realised 0)` |
+| B2 | the schema | a schema-11 file loads with its `dust_closes`; a schema-13 file is refused | |
+| C1 | exact match | BTC total `0.01227` + dust `0.000005` against expected the same | no log line above INFO |
+| C2 | a transient mismatch | one check off by `0.001`, the next exact | one WARNING, no CRITICAL, streak reset |
+| C3 | a persistent mismatch | three consecutive checks off | two WARNINGs then **one** CRITICAL on the third; a fourth is a WARNING, never a second CRITICAL |
+| C4 | dust explains it | balance = held + persisted closed dust | no mismatch |
+| C5 | an open position mid-exit | a close record in flight | the asset is skipped, INFO, never a mismatch |
+| C6 | never an action | every write method on the client raises | none is called |
+| D1 | a BNB fee on an entry | fee asset `BNB` | the symbol blocked, ONE `CRITICAL`, the next BUY refused `FEE_ASSET_BLOCKED` |
+| D2 | restart | save, load, boot | the block is restored and still refuses |
+| D3 | the other pair | ETHUSDT | unaffected, enters |
+| D4 | an exit on the blocked symbol | a strategy CLOSE | allowed and sent |
+| E1 | free balance exactly at cost, rate `0.001` | cost `984`, free `984` | `UNAFFORDABLE`; at rate `0` it is approved |
+| E2 | free balance at cost plus allowance | `984 x 1.001 = 984.984` | approved |
+
+**A5 is worked after the build, not here.** Section 133 item 2 said a short forced close reads PARTIAL against `sellable_quantity` while the entry is unsettled; whether the pending booking then completes once the entry settles and held is derived is exactly what the test finds out, and a defect there is `M5o-358` becoming a finding with a fix.
+
+### 3. Mutations, predicted by fixture before any test exists
+
+Counts are re-derived at each commit's green baseline and bind (`M5e-051`). A prediction made now is invalidated by writing the tests; the lists below are the sites, not the final sets.
+
+| Commit | Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|---|
+| b | `e1-substep-not-derived` | `derive_held` returns `substep 0` | B1, the portfolio's close test = **2 to 3** | the held tests |
+| b | `e2-close-writes-no-dust` | `close_position` appends nothing | B1 = **1** | `close_dust`'s |
+| b | `e3-close-dust-writes-none` / `e4-restored-exit-writes-none` | the other two deleting methods append nothing | one test each | the others |
+| b | `e5-dust-persisted-as-zero` | the root writes quantity 0 | the root round trip = **1** | the portfolio's |
+| c | `f1-streak-never-resets` | a match leaves the count | C2 = **1** | C3 |
+| c | `f2-critical-at-two` / `f3-critical-at-four` | the threshold is 2 or 4 | C3 = **1** each | C2 |
+| c | `f4-critical-repeats` | CRITICAL on every check after the third | C3's fourth check = **1** | |
+| c | `f5-locked-excluded` | `free` instead of `total` | a locked-base fixture = **1** | |
+| c | `f6-dust-not-counted` | closed dust excluded | C4 = **1** | |
+| c | `f7-mid-exit-compared` | the in-flight skip removed | C5 = **1** | |
+| c | `f8-exit-callback-dropped` | the executor does not call `on_exit` | the callback test = **1** | the driver's |
+| d | `g1-no-block` | a third-asset fee blocks nothing | D1, D2 = **2 to 3** | D3, D4 |
+| d | `g2-base-asset-blocks` | a base-asset fee blocks | the base-fee entry test = **1** | |
+| d | `g3-block-not-persisted` | the root omits `fee_blocks` | D2 = **1** | D1 |
+| d | `g4-all-symbols-blocked` | the block keys on nothing | D3 = **1** | |
+| d | `g5-close-refused` | a CLOSE reads the block | D4 = **1** | |
+| d | `g6-block-lost-at-boot` | the boot does not restore | D2 = **1** | |
+| e | `h1-no-allowance` | cost alone | E1 = **1** | E2 |
+| e | `h2-allowance-always` | the allowance at rate zero too | E1's zero-rate arm = **1** | |
+
+### 4. The arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over the six documents, filtered for the sites 3(e) edits. **Expected to FIRE, each annotated in the commit that fires it**: `NEXT_MILESTONE`'s *"whoever next edits the affordability check in `RiskManager.evaluate` or `Portfolio.open_position`"* (commit e, which edits the check, and (d) which edits `open_position`), and the `store.save` / `PersistedState` conditions again (commit d, schema 12). The per-commit audit is re-run and reported at each.
+
+### 5. Questions put to the owner
+
+1. **"The closed record" is read as `dust_closes`**, with a `reason` that says it is the entry-fee sub-step and `realised 0`. A record of its own kind (a column, not a reason string) would need a schema bump and is the alternative.
+2. **Expected base includes the boot's unmanaged holdings**, so a manual holding never reads as a mismatch. Without it the check would CRITICAL on every account that held base before the bot.
+3. **The block is detected on ENTRY fills only.** An exit fill in a third asset is held by R2 (`close_settlement_held`) and does not also block the symbol. Should it?
+4. **The release is a flag on `release_position.py`**, not a new tool, so one operator procedure and one lock cover both.
+5. **An unavailable commission rate reads as zero in the affordability check** and is refused at placement as `no_commission_rate`; the alternative is a refusal in the manager.
+6. **"After each exit" is a callback the executor and the driver call**, setting an event the timer task reads, so the check runs on the task and never on a dispatch path.
+
+### 6. Findings recorded by this section
+
+- `M5o-370`: 3(e) is five code commits and a test commit, in the order the prompt gives (a) to (e), each gated and surveyed; (a) may carry a fix. REASONED.
+- `M5o-371`: the closed record for sub-step dust is read as the existing `dust_closes` list, so no schema bump is needed for (b); (d) alone bumps to 12. REASONED.
+- `M5o-372`: expected base is `sellable_quantity` plus sub-step plus persisted closed dust plus unmanaged holdings, and `entry_dust` (the residue) is NOT added, because it is part of held and adding it would count it twice. REASONED.
+- `M5o-373`: nineteen mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
