@@ -22,6 +22,7 @@ from trading_bot.core.models import (
     Balance,
     Candle,
     CommissionRate,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderRequest,
@@ -323,6 +324,25 @@ class ExchangeClient(ABC):
         The stop-only shape, for a configuration with no take-profit. Same
         write semantics, same recovery and the same per-call bounds as
         :meth:`create_otoco_order_list`.
+        """
+        ...
+
+    @abstractmethod
+    async def create_oco_order_list(
+        self,
+        request: OcoOrderListRequest,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> OrderList:
+        """Place a two-leg OCO list: a below stop and an above target, no entry leg. **A WRITE.**
+
+        **Declared with its caller (finding GG): the executor's settlement correction (M5o P171,
+        R-OI-1 (6)).** An entry whose base commission left the account holding less than its
+        protective legs rest for is re-protected for what is HELD, after the original list is
+        cancelled. Same write semantics, retry classification and per-call bounds as
+        :meth:`create_otoco_order_list`. **THE WIRE IS UNMEASURED**: no capture holds an OCO
+        placement, so a venue refusal is an expected, handled answer and not a defect.
         """
         ...
 

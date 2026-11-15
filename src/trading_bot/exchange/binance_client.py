@@ -31,6 +31,7 @@ from trading_bot.core.models import (
     Balance,
     Candle,
     CommissionRate,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderRequest,
@@ -43,8 +44,10 @@ from trading_bot.core.models import (
 from trading_bot.exchange.base import BaseExchangeClient, SleepFn
 from trading_bot.exchange.ids import parse_client_order_id
 from trading_bot.exchange.models import (
+    enforce_oco_filters,
     enforce_oto_filters,
     enforce_otoco_filters,
+    oco_request_to_params,
     order_request_to_params,
     oto_request_to_params,
     otoco_request_to_params,
@@ -98,6 +101,10 @@ class _AsyncBinanceAPI(Protocol):
     async def cancel_order(self, **params: Any) -> dict[str, Any]: ...
     async def v3_post_order_list_otoco(self, **params: Any) -> dict[str, Any]: ...
     async def v3_post_order_list_oto(self, **params: Any) -> dict[str, Any]: ...
+
+    #: ``POST /api/v3/orderList/oco``, signed (M5o P171). Present in python-binance 1.0.37's
+    #: ``AsyncClient``; **no capture holds a placement through it**, so its use is UNMEASURED.
+    async def v3_post_order_list_oco(self, **params: Any) -> dict[str, Any]: ...
     async def v3_get_order_list(self, **params: Any) -> dict[str, Any]: ...
 
     #: The one list-level WRITE this protocol carries. Signed, MEASURED from
@@ -479,6 +486,38 @@ class BinanceClient(BaseExchangeClient):
         params = await self._prepare_oto(request)
         raw = await self._call(
             self._client.v3_post_order_list_oto,
+            idempotent=False,
+            attempts=attempts,
+            **self._with_call_timeout(params, timeout_s),
+        )
+        return to_order_list(raw)
+
+    async def create_oco_order_list(
+        self,
+        request: OcoOrderListRequest,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> OrderList:
+        """Place a two-leg OCO list: a below stop and an above target. **UNMEASURED ON THE WIRE.**
+
+        M5o P171 (R-OI-1 (6)), for the settlement correction. ``idempotent=False`` for the reason
+        :meth:`create_otoco_order_list` gives: a connection timeout may have landed, so only
+        ``RateLimitError`` is retried and the caller resolves an unknown outcome by query. The
+        bounds, the filter lookup (cache only, refusing on a miss) and the response mapping are
+        the OTOCO's. The one difference that matters: **nothing has ever sent this**, so a venue
+        refusal is an answer the caller handles with its fallback, not an exception it is
+        entitled to be surprised by.
+        """
+        prepared = (
+            enforce_oco_filters(request, self._cached_symbol_info(request.symbol))
+            if self._enforce_filters
+            else request
+        )
+        params = oco_request_to_params(prepared)
+        params["recvWindow"] = self._recv_window
+        raw = await self._call(
+            self._client.v3_post_order_list_oco,
             idempotent=False,
             attempts=attempts,
             **self._with_call_timeout(params, timeout_s),

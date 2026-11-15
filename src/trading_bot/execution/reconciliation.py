@@ -52,6 +52,7 @@ from trading_bot.exchange.ids import (
     client_order_id,
     parse_client_order_id,
 )
+from trading_bot.execution.correction import list_generation
 
 _log = logging.getLogger(__name__)
 
@@ -68,17 +69,13 @@ __all__ = [
 _EVENT_DEFERRED = "reconciliation_deferred"
 _DEFERRED_REASON_CALL_CAP = "call_cap"
 
-#: The generation every position is reconciled at, because there is nowhere to
-#: read one from: ``Position`` carries no generation field and nothing in
-#: ``src/`` has ever produced a generation above zero.
-#:
-#: Named rather than inlined so the assumption is greppable. It is WRONG the
-#: moment a re-placement happens -- section 7's "re-place once at the next
-#: generation" -- and the consequence is recorded as ``M5e-031``: a leg resting
-#: under an earlier generation is filtered out, reads as absent, and yields an
-#: unresolved entry naming an identifier that was never sent. The first
-#: re-placement arms it.
-_NO_GENERATION_SOURCE = 0
+#: **REMOVED AT M5o P171 (R-OI-1 (6)); this block recorded the assumption it removes.** It read
+#: *"The generation every position is reconciled at, because there is nowhere to read one from:
+#: ``Position`` carries no generation field and nothing in ``src/`` has ever produced a generation
+#: above zero... It is WRONG the moment a re-placement happens... The first re-placement arms it."*
+#: The settlement correction is that first re-placement, so the pass reads the generation from the
+#: position's own list id (``execution.correction.list_generation``, the owner's Q9 at M5l P78):
+#: a leg resting under generation 1 is found under generation 1, and one never re-placed reads 0.
 
 
 class _Frozen(BaseModel):
@@ -700,7 +697,7 @@ async def reconcile_open_positions(
         assessment = classify_protection(
             symbol=position.symbol,
             entry_bar_time=position.entry_bar_time,
-            generation=_NO_GENERATION_SOURCE,
+            generation=list_generation(position),
             # M5o P170 (H4, R-OI (2)): the legs were REQUESTED for the netted quantity when the
             # position carries one, so that is what a resting leg is compared with; a leg
             # resting for the whole quantity against it is oversized and `DIVERGED`.

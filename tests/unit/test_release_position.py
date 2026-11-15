@@ -203,6 +203,9 @@ class ReadOnlyClient(ExchangeClient):
     async def create_otoco_order_list(self, *args: Any, **kwargs: Any) -> Any:
         return self._write("create_otoco_order_list")
 
+    async def create_oco_order_list(self, *args: Any, **kwargs: Any) -> Any:
+        return self._write("create_oco_order_list")
+
     async def get_klines(self, *args: Any, **kwargs: Any) -> Any:
         return self._unused("get_klines")
 

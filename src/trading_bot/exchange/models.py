@@ -68,6 +68,7 @@ from trading_bot.core.models import (
     Fee,
     MarketLotSize,
     Money,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderListEntry,
@@ -1021,6 +1022,47 @@ def oto_request_to_params(request: OtoOrderListRequest) -> dict[str, Any]:
     # fmt: on
 
 
+def oco_request_to_params(request: OcoOrderListRequest) -> dict[str, Any]:
+    """Translate an OCO request into keyword args for ``v3_post_order_list_oco``.
+
+    **UNMEASURED, and the only mapper in this module that is.** M5o P171 (R-OI-1 (6)). The
+    OTOCO and OTO mappers above were each checked against a venue acceptance (``docs/QC_PROTECTIVE_
+    ORDERS.md`` section 3, ``docs/RUN_LEDGER.md`` section 125); nothing has ever sent this shape.
+    The keys are the documented ``POST /api/v3/orderList/oco`` set for a SELL pair whose legs are
+    stop-market, so each leg carries one price and none a time in force, which is what keeps the
+    four ``-1106`` fields of the OTOCO out of it too.
+
+    **Ten keys.** ``side`` and ``quantity`` are the pair's own (an OCO has no working leg), and the
+    above and below legs keep the ``TAKE_PROFIT`` and ``STOP_LOSS`` ids at the request's
+    generation, so a correction's legs are named by the same scheme as the entry's. A venue that
+    refuses this set is not a defect in the caller: it takes its fallback, a ``MARKET`` sell of
+    what is held.
+    """
+    seeds = (request.symbol, request.entry_bar_time)
+    generation = request.generation
+    # fmt: off
+    return {
+        "symbol":              request.symbol,
+        "listClientOrderId":   list_client_order_id(*seeds, generation=generation),
+
+        "side":                OrderSide.SELL.value,
+        "quantity":            format_decimal(request.quantity),
+
+        "aboveType":           OrderType.TAKE_PROFIT.value,
+        "aboveStopPrice":      format_decimal(request.take_profit),
+        "aboveClientOrderId":  client_order_id(
+            *seeds, OrderListLeg.TAKE_PROFIT, generation=generation
+        ),
+
+        "belowType":           OrderType.STOP_LOSS.value,
+        "belowStopPrice":      format_decimal(request.stop_price),
+        "belowClientOrderId":  client_order_id(
+            *seeds, OrderListLeg.STOP_LOSS, generation=generation
+        ),
+    }
+    # fmt: on
+
+
 # --------------------------------------------------------------------------
 # Error translation
 # --------------------------------------------------------------------------
@@ -1453,6 +1495,23 @@ def enforce_otoco_filters(
         request.symbol, request.protective_quantity, sized, request.stop_price, info
     )
     return request.model_copy(update={"quantity": sized, "protective_quantity": sized_protective})
+
+
+def enforce_oco_filters(request: OcoOrderListRequest, info: SymbolInfo) -> OcoOrderListRequest:
+    """Filter-check both OCO legs, returning the request with a sized quantity.
+
+    The pair shares one quantity, rounded DOWN to the step once and checked against the lot filters
+    and the minimum notional at the lower (stop) price; both triggers are REJECTED off-tick, never
+    rounded, for the reason :func:`_enforce_order_list_legs` gives. A held quantity arrives already
+    step-aligned, so rounding is a no-op in production and a guard otherwise.
+    """
+    sized = _enforce_order_list_legs(
+        request.symbol,
+        request.quantity,
+        [("below", request.stop_price), ("above", request.take_profit)],
+        info,
+    )
+    return request.model_copy(update={"quantity": sized})
 
 
 def enforce_oto_filters(request: OtoOrderListRequest, info: SymbolInfo) -> OtoOrderListRequest:

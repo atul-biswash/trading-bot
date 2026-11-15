@@ -3599,8 +3599,17 @@ async def test_the_entry_read_addresses_the_derived_id_with_the_generation_the_l
     position.order_list_id = "tb1-BTCUSDT-1786791600000-3-L"
     portfolio = _ledgered(position)
     entry = _entry_order().model_copy(update={"client_order_id": WORKING_GEN_3})
+    # M5o P171 (R-OI-1 (6)): the pass reconciles a position at the generation its list id carries,
+    # so the leg resting under that list is named at generation 3 too. The book held a
+    # generation-0 leg here while the pass read every position at generation 0, which was the
+    # premise `_NO_GENERATION_SOURCE` recorded; no assertion below changes.
+    resting = _order("BTCUSDT", OrderListLeg.STOP_LOSS).model_copy(
+        update={
+            "client_order_id": client_order_id("BTCUSDT", BAR, OrderListLeg.STOP_LOSS, generation=3)
+        }
+    )
     client = _StubClient(
-        {"BTCUSDT": [_order("BTCUSDT", OrderListLeg.STOP_LOSS)]},
+        {"BTCUSDT": [resting]},
         {WORKING_GEN_3: entry},
         trades={ENTRY_ORDER_ID: [_entry_trade()]},
     )

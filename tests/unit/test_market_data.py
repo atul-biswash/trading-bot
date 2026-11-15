@@ -29,6 +29,7 @@ from trading_bot.core.models import (
     Balance,
     Candle,
     CommissionRate,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderRequest,
@@ -224,6 +225,15 @@ class FakeExchangeClient(ExchangeClient):
     async def create_oto_order_list(  # pragma: no cover
         self,
         request: OtoOrderListRequest,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> OrderList:
+        raise NotImplementedError
+
+    async def create_oco_order_list(  # pragma: no cover
+        self,
+        request: OcoOrderListRequest,
         *,
         timeout_s: float | None = None,
         attempts: int | None = None,

@@ -49,6 +49,7 @@ from trading_bot.core.models import (
     Candle,
     ExitSettlement,
     Fee,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderRequest,
@@ -63,7 +64,9 @@ from trading_bot.core.models import (
     Trade,
 )
 from trading_bot.core.portfolio import Portfolio
+from trading_bot.exchange.ids import list_client_order_id
 from trading_bot.execution.bookability import SETTLEMENT_RETRY_LIMIT
+from trading_bot.execution.correction import CORRECTION_ATTEMPT_LIMIT
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.executor import (
     OrderExecutor,
@@ -237,6 +240,7 @@ class FakeClient:
         sell_answer: Order | Exception | None = None,
         trades_answers: list[list[Trade] | Exception] | None = None,
         balances: list[Balance] | Exception | None = None,
+        oco_answers: list[OrderList | Exception] | None = None,
     ) -> None:
         #: What `get_my_trades` answers, in order; the LAST answer repeats.
         #: ``None`` answers one fill mirroring the CLOSE ANSWER it is paired with
@@ -286,6 +290,12 @@ class FakeClient:
         self.order_error = order_error
         self.otoco: list[OtocoOrderListRequest] = []
         self.oto: list[OtoOrderListRequest] = []
+        #: The settlement correction's OCO placements (M5o P171, R-OI-1 (6)), and what each one
+        #: answers: ``oco_answers[i]`` for the i-th call (an exception is raised), the LAST
+        #: repeating. ``None`` answers every call with a placed list under venue id 8888.
+        self.oco: list[OcoOrderListRequest] = []
+        self.oco_bounds: list[tuple[float | None, int | None]] = []
+        self.oco_answers: list[OrderList | Exception] | None = oco_answers
         self.bounds: list[tuple[float | None, int | None]] = []
         self.order_queries: list[str] = []
         #: Every venue round trip this fake served, in order.
@@ -353,6 +363,25 @@ class FakeClient:
             raise self.place_error
         self.otoco.append(request)
         return placed_list()
+
+    async def create_oco_order_list(
+        self,
+        request: OcoOrderListRequest,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> OrderList:
+        """The correction's OCO placement: recorded, counted, and answered from a script."""
+        self.venue_calls.append("place_oco")
+        self.oco.append(request)
+        self.oco_bounds.append((timeout_s, attempts))
+        if self.oco_answers is None:
+            return placed_list("tb1-oco", venue_id="8888")
+        index = min(len(self.oco) - 1, len(self.oco_answers) - 1)
+        answer = self.oco_answers[index]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     async def cancel_order_list(
         self,
@@ -6106,6 +6135,278 @@ class TestAnUnbookableVerdictAtSiteBIsHeld:
         assert position is not None and not position.settlement_hold
         assert position.pending_booking is not None
         assert SYMBOL not in executor._pending
+
+
+def _correctable(
+    *,
+    held: str = "0.01227",
+    protective: str = "0.01228",
+    take_profit: str | None = "84000",
+    generation: int = 0,
+) -> Portfolio:
+    """A position bought at 0.0123 (984.00 USDT at 80000) whose legs rest for `protective`.
+
+    Section 132's H-fixtures: step 0.00001, so held 0.01227 against legs resting for 0.01228 is
+    H2/H3's state, held 0.01229 is H4's (a residue) and held 0.01228 is H1/H5's (covered). The
+    list id is generation 0 unless asked, so the legs' client ids are the ones `_leg` answers for.
+    """
+    position = Position(
+        symbol=SYMBOL,
+        side=PositionSide.LONG,
+        quantity=D("0.0123"),
+        entry_price=D("80000"),
+        entry_fill_price=D("80000"),
+        entry_quote_total=D("984.00"),
+        entry_bar_time=BAR,
+        protection=ProtectionState.ACTIVE,
+        order_list_id=list_client_order_id(SYMBOL, BAR, generation=generation),
+        venue_order_list_id=int(VENUE_LIST_ID),
+        stop_loss=D("78000"),
+        take_profit=D(take_profit) if take_profit is not None else None,
+        protective_quantity=D(protective),
+    )
+    position.record_held(D(held), D("0"))
+    return Portfolio(free_quote=D("10000"), positions={SYMBOL: position})
+
+
+def _correcting_client(**kwargs: Any) -> FakeClient:
+    """Legs that read CANCELED and unexecuted after the cancel, so the re-read plans SELL."""
+    kwargs.setdefault(
+        "leg_answers",
+        {"SL": _leg("0", OrderStatus.CANCELED), "TP": _leg("0", OrderStatus.CANCELED)},
+    )
+    return FakeClient(**kwargs)
+
+
+class TestTheSettlementCorrection:
+    """M5o P171 commit D (R-OI-1 (6)); fixtures H1 to H5 of ``docs/RUN_LEDGER.md`` section 132.
+
+    **THE OCO WIRE IS UNMEASURED**, so every placement here is against a scripted client: what is
+    pinned is what this code asks of the port and what it does with each answer.
+    """
+
+    @staticmethod
+    def _refused() -> ExchangeConnectionError:
+        return ExchangeConnectionError("the venue did not answer")
+
+    async def test_h2_a_larger_fee_cancels_then_replaces_at_held_and_the_second_attempt_lands(
+        self,
+    ) -> None:
+        """H2: cancel the list, attempt 1 fails, attempt 2 lands at generation 1 for 0.01227.
+
+        MUTATION: place without cancelling (survey `d1`); make one attempt (`d2`); reuse generation
+        0's ids (`d4`); size the OCO at the old protective quantity (`d7`).
+        """
+        landed = placed_list(list_client_order_id(SYMBOL, BAR, generation=1), venue_id="9999")
+        client = _correcting_client(oco_answers=[self._refused(), landed])
+        executor, _, portfolio = build(client=client, portfolio=_correctable())
+
+        await executor(candle())
+
+        assert client.venue_calls == [
+            "cancel_order_list",
+            "get_order",
+            "get_order",
+            "place_oco",
+            "place_oco",
+        ]
+        assert client.cancelled == [(SYMBOL, int(VENUE_LIST_ID))]
+        assert [(r.generation, r.quantity) for r in client.oco] == [(1, D("0.01227"))] * 2
+        position = portfolio.positions[SYMBOL]
+        assert position.order_list_id == list_client_order_id(SYMBOL, BAR, generation=1)
+        assert position.venue_order_list_id == 9999
+        assert position.protective_quantity == D("0.01227")
+        assert position.entry_dust == 0
+        assert position.entry_held == D("0.01227")
+        assert position.protection is ProtectionState.UNKNOWN
+        assert client.sold == []
+
+    async def test_a_corrected_position_is_persisted(self) -> None:
+        """The new list id, quantity and residue reach disk: a restart restores the NEW legs.
+
+        MUTATION: skip the persist after recording (survey `d10`).
+        """
+        writer = RecordingWriter()
+        client = _correcting_client()
+        executor, _, _ = build(client=client, portfolio=_correctable(), persist=writer)
+
+        await executor(candle())
+
+        assert len(writer.calls) == 1
+
+    async def test_every_placement_is_bounded_by_the_dispatch_budget(self) -> None:
+        """MUTATION: place with no bounds (survey `d11`)."""
+        client = _correcting_client()
+        executor, _, _ = build(client=client, portfolio=_correctable())
+
+        await executor(candle())
+
+        assert len(client.oco_bounds) == 1
+        timeout_s, attempts = client.oco_bounds[0]
+        assert timeout_s is not None and 0 < timeout_s <= 9.0
+        assert attempts is not None and attempts >= 1
+
+    async def test_h3_when_every_attempt_fails_what_is_held_is_sold_at_market_and_booked(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """H3: three failed placements, then a MARKET sell of 0.01227 at 79000, booked.
+
+        Gross 969.33, fee 0.96933 USDT, net 968.36067 against the entry's 984.00: realised
+        **-15.63933**. FABRICATED fee (every captured fee is zero). MUTATION: leave the oversized
+        legs when the placements fail (survey `d3`); sell the bought quantity (`d12`).
+        """
+        sale = sell_fill(executed=D("0.01227"), total=D("969.33"))
+        trade = sell_trade(
+            quantity=D("0.01227"),
+            quote=D("969.33"),
+            fee=Fee(amount=D("0.96933"), asset="USDT"),
+        )
+        client = _correcting_client(
+            oco_answers=[self._refused()],
+            sell_answer=sale,
+            trades_answers=[[trade]],
+            leg_answers={
+                "SL": _leg("0", OrderStatus.CANCELED),
+                "TP": _leg("0", OrderStatus.CANCELED),
+                "CL": sale,
+            },
+        )
+        executor, _, portfolio = build(client=client, portfolio=_correctable())
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor(candle())
+
+        assert len(client.oco) == CORRECTION_ATTEMPT_LIMIT
+        assert [r.generation for r in client.oco] == [1, 1, 1]
+        assert [request.quantity for request in client.sold] == [D("0.01227")]
+        assert SYMBOL not in portfolio.positions
+        assert portfolio.ledger is not None
+        assert portfolio.ledger.realised_pnl == D("-15.63933")
+        assert len(_records(caplog, "protection_correction_fallback_sale")) == 1
+
+    async def test_h4_a_smaller_fee_leaves_a_residue_and_places_nothing(self) -> None:
+        """Held 0.01229 over legs of 0.01228: *"nothing is placed for it"*, not even a read.
+
+        MUTATION: correct on any difference (survey `d5`).
+        """
+        client = _correcting_client()
+        executor, _, portfolio = build(client=client, portfolio=_correctable(held="0.01229"))
+
+        await executor(candle())
+
+        assert client.venue_calls == []
+        assert portfolio.positions[SYMBOL].order_list_id == CLIENT_LIST_ID
+
+    async def test_h1_an_exact_fee_leaves_the_legs_as_placed(self) -> None:
+        """Held equal to the protective quantity: no correction."""
+        client = _correcting_client()
+        executor, _, _ = build(client=client, portfolio=_correctable(held="0.01228"))
+
+        await executor(candle())
+
+        assert client.venue_calls == []
+
+    async def test_a_zero_rate_position_is_never_corrected(self) -> None:
+        """No netting (`protective_quantity None`) means the legs rest for the whole entry."""
+        client = _correcting_client()
+        portfolio = _correctable()
+        portfolio.positions[SYMBOL].protective_quantity = None
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        await executor(candle())
+
+        assert client.venue_calls == []
+
+    async def test_a_cancel_that_fails_leaves_the_legs_and_says_so_once(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The cancel fails: nothing is placed or sold, the legs stay, and it is retried each bar
+        under ONE `CRITICAL`. MUTATION: place after a failed cancel (survey `d13`); repeat the
+        alarm every bar (`d14`)."""
+        client = _correcting_client(cancel_answer=self._refused())
+        executor, _, portfolio = build(client=client, portfolio=_correctable())
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor(candle())
+            await executor(candle(close_time=BAR + timedelta(minutes=1)))
+
+        assert len(client.cancelled) == 2
+        assert client.oco == [] and client.sold == []
+        assert portfolio.positions[SYMBOL].order_list_id == CLIENT_LIST_ID
+        assert len(_records(caplog, "protection_correction_cancel_failed")) == 1
+
+    async def test_a_leg_that_filled_during_the_cancel_is_never_sold_against(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """`-2011` (already terminal) and a stop that FILLED: plan ALREADY_CLOSED, so nothing is
+        placed or sold; the reconciler books the fill. MUTATION: skip the re-read (survey `d15`)."""
+        client = _correcting_client(
+            cancel_answer=OrderNotFoundError("Unknown order sent."),
+            leg_answers={"SL": _leg("0.01228", OrderStatus.FILLED), "TP": _leg("0")},
+        )
+        executor, _, portfolio = build(client=client, portfolio=_correctable())
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor(candle())
+
+        assert client.oco == [] and client.sold == []
+        assert portfolio.positions[SYMBOL].protection is ProtectionState.UNKNOWN
+        assert len(_records(caplog, "protection_correction_abandoned")) == 1
+
+    async def test_a_stop_only_position_has_no_oco_and_sells_what_is_held(self) -> None:
+        """No take-profit: the entry was an OTO, there is no OCO to place, and the ruling's
+        fallback is the sale. MUTATION: place an OCO with no target (survey `d16`)."""
+        sale = sell_fill(executed=D("0.01227"), total=D("969.33"))
+        client = _correcting_client(
+            sell_answer=sale,
+            trades_answers=[
+                [
+                    sell_trade(
+                        quantity=D("0.01227"),
+                        quote=D("969.33"),
+                        fee=Fee(amount=D("0.96933"), asset="USDT"),
+                    )
+                ]
+            ],
+            leg_answers={"SL": _leg("0", OrderStatus.CANCELED), "CL": sale},
+        )
+        executor, _, portfolio = build(client=client, portfolio=_correctable(take_profit=None))
+
+        await executor(candle())
+
+        assert client.oco == []
+        assert [request.quantity for request in client.sold] == [D("0.01227")]
+        assert SYMBOL not in portfolio.positions
+
+    async def test_a_close_reads_a_corrected_positions_legs_under_its_own_generation(self) -> None:
+        """After a correction the legs are named at generation 1, so the close's point queries ask
+        for THOSE ids: a read of generation 0's cancelled legs would plan against the wrong orders.
+
+        MUTATION: read the legs at generation 0 as `_CLOSE_GENERATION` did (survey `d6b`).
+        """
+        client = _selling_client()
+        executor, _, _ = build(client=client, portfolio=_correctable(generation=1, held="0.01228"))
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert len(client.order_queries) == 4
+        assert [query.rsplit("-", 2)[-2:] for query in client.order_queries] == [
+            ["1", "SL"],
+            ["1", "TP"],
+            ["1", "SL"],
+            ["1", "TP"],
+        ]
+
+    async def test_a_position_still_pending_settlement_is_not_corrected(self) -> None:
+        """Held is unknown there, so the forced-close rule owns it (R-OI-1 (5)), not this."""
+        client = _correcting_client()
+        portfolio = _correctable()
+        portfolio.positions[SYMBOL].entry_settlement = EntrySettlementState.PENDING_SETTLEMENT
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        await executor(candle())
+
+        assert client.venue_calls == []
 
 
 class TestTheSaleIsWhatTheAccountHolds:

@@ -32,7 +32,7 @@ from trading_bot.core.exceptions import (
 )
 from trading_bot.core.models import Order, Position
 from trading_bot.core.portfolio import Portfolio
-from trading_bot.exchange.ids import OrderListLeg, client_order_id
+from trading_bot.exchange.ids import OrderListLeg, client_order_id, list_client_order_id
 from trading_bot.execution.reconciliation import (
     ProtectionAssessment,
     UnresolvedLeg,
@@ -387,6 +387,49 @@ async def test_a_leg_resting_for_the_whole_quantity_against_a_netted_request_is_
     """
     assert await _protection_after_a_pass(requested=NETTED, resting=QTY) is (
         ProtectionState.DIVERGED
+    )
+
+
+async def _protection_of_a_corrected_list(*, listed_at: int, resting_at: int) -> object:
+    """A position whose list id says generation `listed_at`, against a leg resting at `resting_at`."""
+    position = _position("BTCUSDT", stamp=None)
+    position.order_list_id = list_client_order_id("BTCUSDT", BAR, generation=listed_at)
+    leg = _order(
+        "BTCUSDT",
+        OrderListLeg.STOP_LOSS,
+        cid=client_order_id("BTCUSDT", BAR, OrderListLeg.STOP_LOSS, generation=resting_at),
+    )
+    await reconcile_open_positions(
+        portfolio=_portfolio(position),
+        client=_StubClient({"BTCUSDT": [leg]}),
+        now=NOW,
+        dedup_interval=DEDUP,
+        max_calls=3,
+        timeout_s=None,
+        attempts=None,
+    )
+    return position.protection
+
+
+async def test_a_corrected_list_is_reconciled_under_its_own_generation() -> None:
+    """M5o P171 (R-OI-1 (6)): after a re-place the position's list id says generation 1, and the
+    legs resting under generation 1 are ITS legs, so protection reads ACTIVE.
+
+    MUTATION: reconcile every position at generation 0 as before (survey `d6`): the generation-1
+    leg is then filtered out as another generation's and the position reads UNKNOWN.
+    """
+    assert await _protection_of_a_corrected_list(listed_at=1, resting_at=1) is (
+        ProtectionState.ACTIVE
+    )
+    assert await _protection_of_a_corrected_list(listed_at=0, resting_at=0) is (
+        ProtectionState.ACTIVE
+    )
+
+
+async def test_a_leg_of_the_superseded_generation_does_not_protect_a_corrected_list() -> None:
+    """The cancelled generation-0 legs are not the corrected position's protection."""
+    assert await _protection_of_a_corrected_list(listed_at=1, resting_at=0) is (
+        ProtectionState.UNKNOWN
     )
 
 

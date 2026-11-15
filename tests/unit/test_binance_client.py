@@ -29,7 +29,13 @@ from trading_bot.core.exceptions import (
     SymbolInfoNotPrimedError,
 )
 from trading_bot.core.interfaces import ExchangeClient
-from trading_bot.core.models import OrderRequest, OtocoOrderListRequest, OtoOrderListRequest, Trade
+from trading_bot.core.models import (
+    OcoOrderListRequest,
+    OrderRequest,
+    OtocoOrderListRequest,
+    OtoOrderListRequest,
+    Trade,
+)
 from trading_bot.exchange import models as m
 from trading_bot.exchange.binance_client import BinanceClient
 from trading_bot.exchange.ids import OrderListLeg, parse_client_order_id
@@ -1075,6 +1081,7 @@ def _list_client(**mock_kwargs: object) -> AsyncMock:
     client.get_symbol_info.return_value = SYMBOL
     client.v3_post_order_list_otoco.return_value = ORDER_LIST_PLACED
     client.v3_post_order_list_oto.return_value = ORDER_LIST_PLACED
+    client.v3_post_order_list_oco.return_value = ORDER_LIST_PLACED
     for name, value in mock_kwargs.items():
         getattr(client, name).side_effect = value
     return client
@@ -1109,6 +1116,80 @@ async def test_creating_an_oto_list_posts_the_plain_pending_prefix() -> None:
     assert sent["pendingStopPrice"] == "44117.09"
     assert not any(k.startswith(("pendingAbove", "pendingBelow")) for k in sent)
     assert len(sent) == 14  # section 3's thirteen, plus recvWindow
+
+
+def _oco_request(**overrides: object) -> OcoOrderListRequest:
+    kwargs: dict[str, object] = {
+        "symbol": "BTCUSDT",
+        "quantity": Decimal("0.001"),
+        "stop_price": Decimal("44117.09"),
+        "take_profit": Decimal("50419.53"),
+        "entry_bar_time": LIST_BAR,
+        "generation": 1,
+    }
+    kwargs.update(overrides)
+    return OcoOrderListRequest(**kwargs)  # type: ignore[arg-type]
+
+
+async def test_creating_an_oco_list_posts_the_documented_set_to_its_own_endpoint() -> None:
+    """M5o P171 (R-OI-1 (6)). **UNMEASURED ON THE WIRE**: this pins what the adapter sends, the
+    ten documented keys plus ``recvWindow``, and that nothing reaches another list endpoint.
+
+    FAILS ON: sending to the OTOCO endpoint; dropping a key; sending the working-leg keys.
+    """
+    client = _list_client()
+    bc = await _make_primed(client)
+
+    await bc.create_oco_order_list(_oco_request())
+
+    sent = client.v3_post_order_list_oco.await_args.kwargs
+    assert sent["side"] == "SELL"
+    assert Decimal(sent["quantity"]) == Decimal("0.001")
+    assert (sent["aboveType"], sent["aboveStopPrice"]) == ("TAKE_PROFIT", "50419.53")
+    assert (sent["belowType"], sent["belowStopPrice"]) == ("STOP_LOSS", "44117.09")
+    assert sent["listClientOrderId"].endswith("-1-L")
+    assert sent["recvWindow"] == 5000
+    assert len(sent) == 11
+    assert not any(key.startswith(("working", "pending")) for key in sent)
+    assert client.v3_post_order_list_otoco.await_count == 0
+    assert client.v3_post_order_list_oto.await_count == 0
+
+
+async def test_an_oco_placement_is_not_retried_on_a_connection_error() -> None:
+    """A WRITE: a connection timeout may have landed, so it is never resent (only a 429 is).
+
+    FAILS ON: passing `idempotent=True`, which would send it twice.
+    """
+    client = _list_client(v3_post_order_list_oco=[ConnectionError("reset"), ORDER_LIST_PLACED])
+    bc = await _make_primed(client)
+
+    with pytest.raises(ExchangeConnectionError):
+        await bc.create_oco_order_list(_oco_request())
+
+    assert client.v3_post_order_list_oco.await_count == 1
+
+
+async def test_an_oco_placement_carries_its_bounds_to_the_transport() -> None:
+    """The per-call timeout rides ``requests_params``; ``attempts`` bounds the retry loop.
+
+    FAILS ON: accepting `timeout_s` and dropping it.
+    """
+    client = _list_client()
+    bc = await _make_primed(client)
+
+    await bc.create_oco_order_list(_oco_request(), timeout_s=2.5, attempts=1)
+
+    assert client.v3_post_order_list_oco.await_args.kwargs["requests_params"] == {"timeout": 2.5}
+
+
+async def test_an_oco_placement_refuses_on_a_cold_symbol_cache_before_any_wire_call() -> None:
+    client = _list_client()
+    bc = _make(client)
+
+    with pytest.raises(SymbolInfoNotPrimedError):
+        await bc.create_oco_order_list(_oco_request())
+
+    assert client.v3_post_order_list_oco.await_count == 0
 
 
 async def test_each_shape_posts_only_to_its_own_endpoint() -> None:

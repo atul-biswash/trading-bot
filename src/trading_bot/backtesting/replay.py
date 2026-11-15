@@ -52,6 +52,7 @@ from trading_bot.core.models import (
     Balance,
     Candle,
     CommissionRate,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OtocoOrderListRequest,
@@ -203,6 +204,11 @@ class ReplayClient(ExchangeClient):
         self, request: OtoOrderListRequest, *args: Any, **kwargs: Any
     ) -> OrderList:
         raise _unsupported("create_oto_order_list")
+
+    async def create_oco_order_list(
+        self, request: OcoOrderListRequest, *args: Any, **kwargs: Any
+    ) -> OrderList:
+        raise _unsupported("create_oco_order_list")
 
     async def cancel_order_list(self, *args: Any, **kwargs: Any) -> OrderList:
         raise _unsupported("cancel_order_list")

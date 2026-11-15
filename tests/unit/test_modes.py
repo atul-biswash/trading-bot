@@ -83,6 +83,7 @@ from trading_bot.core.models import (
     CommissionRate,
     DustClose,
     Fee,
+    OcoOrderListRequest,
     Order,
     OrderList,
     OrderListEntry,
@@ -535,6 +536,15 @@ class FakeRootClient(ExchangeClient):
     async def create_oto_order_list(  # pragma: no cover
         self,
         request: OtoOrderListRequest,
+        *,
+        timeout_s: float | None = None,
+        attempts: int | None = None,
+    ) -> OrderList:
+        raise NotImplementedError
+
+    async def create_oco_order_list(  # pragma: no cover
+        self,
+        request: OcoOrderListRequest,
         *,
         timeout_s: float | None = None,
         attempts: int | None = None,
@@ -1517,6 +1527,9 @@ class _WriteForbiddenClient(FakeRootClient):
 
     async def create_oto_order_list(self, *args: Any, **kwargs: Any) -> Any:
         self._forbid("create_oto_order_list")
+
+    async def create_oco_order_list(self, *args: Any, **kwargs: Any) -> Any:
+        self._forbid("create_oco_order_list")
 
     async def cancel_order_list(self, *args: Any, **kwargs: Any) -> Any:
         self._forbid("cancel_order_list")

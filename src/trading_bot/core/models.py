@@ -482,6 +482,55 @@ class OtoOrderListRequest(_Frozen):
         return self
 
 
+class OcoOrderListRequest(_Frozen):
+    """A protective pair on its own: below stop, above target, no entry leg (M5o P171, R-OI-1 (6)).
+
+    *"Held below protective: cancel the OCO and place a new one sized to held with the next
+    generation's client ids."* An entry whose base commission took the account below the quantity
+    its protective legs rest for must be re-protected for what is HELD, and the entry has already
+    filled, so there is no working leg to attach to: a plain OCO.
+
+    **THE WIRE IS UNMEASURED.** The P170 probe authorised one venue write, the OTOCO, and nothing
+    has ever placed this shape. :func:`~trading_bot.exchange.models.oco_request_to_params` is
+    written against the documented ``POST /api/v3/orderList/oco`` parameter set and tested against
+    scripted clients. A venue that refuses it fails safe: the caller's fallback is a ``MARKET``
+    sell of what is held.
+
+    Identity is the same ``(symbol, entry_bar_time, generation, leg)`` seed as the OTOCO's, with
+    the working leg unused: the legs keep their ``STOP_LOSS`` and ``TAKE_PROFIT`` names at the
+    next generation, so one id scheme names every protective order a position ever had.
+    """
+
+    symbol: str
+    #: What the legs rest for: the held quantity, already step-aligned by its derivation.
+    quantity: Money
+    #: The below leg's trigger.
+    stop_price: Money
+    #: The above leg's trigger; an OCO has both, and a stop-only position re-places a single stop.
+    take_profit: Money
+    entry_bar_time: datetime
+    #: The generation these legs are named under: at least 1, because generation 0 is the list the
+    #: entry placed and a re-place under it would collide with that list's cancelled legs.
+    generation: int = Field(1, ge=1)
+
+    @model_validator(mode="after")
+    def _check_invariants(self) -> OcoOrderListRequest:
+        if self.quantity <= 0:
+            raise ValueError(f"quantity must be > 0, got {self.quantity}")
+        if self.stop_price <= 0:
+            raise ValueError(f"stop_price must be > 0, got {self.stop_price}")
+        if self.take_profit <= self.stop_price:
+            raise ValueError(
+                f"take_profit {self.take_profit} is not above stop_price {self.stop_price}; "
+                "a long's target is the ABOVE leg and its stop the BELOW leg"
+            )
+        if self.entry_bar_time.tzinfo is None or self.entry_bar_time.utcoffset() is None:
+            raise ValueError(
+                f"entry_bar_time must be timezone-aware, got naive {self.entry_bar_time!r}"
+            )
+        return self
+
+
 def _check_order_list_entry(quantity: Money, entry_limit: Money, entry_bar_time: datetime) -> None:
     """The working-leg invariants both order-list shapes share.
 

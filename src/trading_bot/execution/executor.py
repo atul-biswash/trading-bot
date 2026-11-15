@@ -39,6 +39,7 @@ from trading_bot.core.enums import (
     OrderType,
     PositionSide,
     ProtectionState,
+    SignalAction,
 )
 from trading_bot.core.exceptions import (
     ClientRefusalError,
@@ -62,12 +63,14 @@ from trading_bot.core.models import (
     PendingBooking,
     Position,
     SaleSettlement,
+    Signal,
 )
 from trading_bot.core.portfolio import held_exit, settle_exit
 from trading_bot.exchange.ids import (
     OrderListLeg,
     client_order_id,
     close_client_order_id,
+    list_client_order_id,
     parse_list_client_order_id,
 )
 from trading_bot.execution.bookability import (
@@ -91,6 +94,12 @@ from trading_bot.execution.booking_line import (
     settlement_fields,
 )
 from trading_bot.execution.close_plan import CloseAction, LegReport, plan_close
+from trading_bot.execution.correction import (
+    CORRECTION_ATTEMPT_LIMIT,
+    list_generation,
+    needs_correction,
+    plan_correction,
+)
 from trading_bot.execution.dispatch_budget import CallBounds, DispatchBudget
 from trading_bot.execution.placement import build_placement, netted_protective_quantity
 from trading_bot.execution.remainder import REMAINDER_ATTEMPT_LIMIT, RemainderKind, plan_remainder
@@ -120,7 +129,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from trading_bot.core.assessment import RiskAssessment
     from trading_bot.core.interfaces import ExchangeClient
-    from trading_bot.core.models import Candle, OrderList, Signal, SymbolInfo
+    from trading_bot.core.models import Candle, OcoOrderListRequest, OrderList, SymbolInfo
     from trading_bot.core.portfolio import Portfolio
     from trading_bot.execution.bookability import TotalSource
     from trading_bot.execution.commission import CommissionRateBook
@@ -279,6 +288,15 @@ _EVENT_CLOSE_CANCEL_FAILED = "close_cancel_failed"
 #: event, because the plan's `close_planned` already said SELL and a reader
 #: needs to see that the second look changed the answer.
 _EVENT_CLOSE_ABANDONED = "close_abandoned_after_cancel"
+#: M5o P171 (R-OI-1 (6)): the settlement correction. One event per step, so an operator reading
+#: the log sees the cancel, each placement attempt and the end (placed, or the fallback sale).
+_EVENT_CORRECTION_STARTED = "protection_correction_started"
+_EVENT_CORRECTION_CANCEL_FAILED = "protection_correction_cancel_failed"
+_EVENT_CORRECTION_ABANDONED = "protection_correction_abandoned"
+_EVENT_CORRECTION_ATTEMPT_FAILED = "protection_correction_attempt_failed"
+_EVENT_CORRECTION_PLACED = "protection_corrected"
+_EVENT_CORRECTION_FALLBACK = "protection_correction_fallback_sale"
+_EVENT_CORRECTION_NO_STOP_ONLY = "protection_correction_stop_only_sold"
 _EVENT_CLOSE_BOOKED = "close_booked"
 _EVENT_CLOSE_BOOK_FAILED = "close_book_failed"
 #: P-3c (the owner's P94): a bookability verdict that was not BOOKABLE reached the
@@ -400,10 +418,15 @@ _CLOSE_REFUSALS: Final[dict[CloseAction, str]] = {
     CloseAction.HALT: _REASON_CLOSE_HALTED,
 }
 
-#: The generation the confirm step derives leg ids at. Zero, and NOT read off
-#: the position -- `Position` carries no generation. The same constant
-#: `reconcile_open_positions` uses under the same name-in-spirit, for the same
-#: stated reason: nothing in this tree computes a non-zero generation yet.
+#: The generation the CLOSE's own ids are derived at (the first sale and its close record). Zero.
+#:
+#: **ANNOTATED AT M5o P171 (R-OI-1 (6)): THIS READ *"The generation the confirm step derives leg
+#: ids at. Zero, and NOT read off the position -- `Position` carries no generation... nothing in
+#: this tree computes a non-zero generation yet."* AS FAR AS THE CONFIRM STEP GOES, IT IS NO LONGER
+#: TRUE.** The settlement correction re-places a position's legs at the next generation, so the
+#: confirm step reads the position's list generation (`correction.list_generation`, parsed from its
+#: list id, the owner's Q9 at M5l P78). **What survives:** the close's own sale and record ids are a
+#: different family from the legs' and stay at generation 0 for the first sale.
 _CLOSE_GENERATION: Final = 0
 
 #: How many of the symbol's OWN candles a close whose sell FILLED may wait for
@@ -1025,6 +1048,10 @@ class OrderExecutor:
         #: until the feed resumes or the process restarts -- while retries go
         #: on during other symbols' candles.
         self._settlement_deferrals: dict[str, int] = {}
+        #: M5o P171 (R-OI-1 (6)): the symbols whose correction could not CANCEL their legs and
+        #: have said so once at ``CRITICAL``. Memory only: a correction retried every bar must not
+        #: repeat its alarm every bar, and a restart is a fresh episode.
+        self._correction_alarmed: set[str] = set()
 
     def pending_records(self) -> tuple[Pending, ...]:
         """The records this executor holds right now, as a tuple copy. R-OG-2 (b).
@@ -1069,8 +1096,11 @@ class OrderExecutor:
         """
         if not self._pending:
             # Nothing to resolve; the only work a bar can still owe is the remainder of a
-            # position that has sold a part (R-OH (2)), which needs no record to be due.
-            await self._complete_exits(candle, started_at=utc_now())
+            # position that has sold a part (R-OH (2)), which needs no record to be due, and the
+            # settlement correction of a position whose legs rest for more than it holds.
+            started = utc_now()
+            await self._correct_protections(candle, started_at=started)
+            await self._complete_exits(candle, started_at=started)
             return
         # THE RETENTION COUNT ADVANCES ON THE SYMBOL'S OWN CANDLE, and ahead of
         # the budget's `break` below, so a bar with no budget still counts.
@@ -1316,7 +1346,9 @@ class OrderExecutor:
                 },
             )
         # R-OH (2): AFTER every record has been resolved, so a sale that resolved this bar is
-        # booked before the remainder is considered, and out of the same budget.
+        # booked before the remainder is considered, and out of the same budget. The correction
+        # runs first: a position whose legs are oversized has nothing to complete yet.
+        await self._correct_protections(candle, started_at=started_at)
         await self._complete_exits(candle, started_at=started_at)
 
     # -- dispatch, on the signal chain --------------------------------------
@@ -3424,6 +3456,260 @@ class OrderExecutor:
         self._persist_quietly(tuple(self._pending.values()), symbol)
         return True
 
+    async def _correct_protections(self, candle: Candle, *, started_at: datetime) -> None:
+        """R-OI-1 (6): re-protect a position whose legs rest for more than it holds. Never raises.
+
+        **ON THE SYMBOL'S OWN CANDLE, ONE POSITION**, like :meth:`_complete_exits`, and from the
+        position's state alone: a position opened at dispatch, one whose pending entry settled
+        late and one restored at boot all carry ``entry_held`` and ``protective_quantity``, so one
+        check on the next bar covers every way held can come to be below what the legs rest for.
+        A symbol with a record in flight is left to that record.
+        """
+        position = self._portfolio.positions.get(candle.symbol)
+        if position is None or candle.symbol in self._pending or not needs_correction(position):
+            return
+        try:
+            await self._correct_protection(position, candle, started_at=started_at)
+        except Exception as exc:  # a candle handler: never raises
+            self._log_failure("correct-protection", candle.symbol, exc)
+
+    async def _correct_protection(
+        self, position: Position, candle: Candle, *, started_at: datetime
+    ) -> None:
+        """Cancel the oversized list, place an OCO for what is held, else sell what is held.
+
+        In order, and each step refuses to begin rather than abandoning a write in flight: the
+        cancel (ONE call, ``-2011`` meaning already terminal); a re-read of the legs, which must
+        plan ``SELL`` (a leg that filled while cancelling is the reconciler's to book, never sold
+        against); up to :data:`CORRECTION_ATTEMPT_LIMIT` placements of an OCO at the NEXT
+        generation, which a timed-out one retries under the same ids (a duplicate is refused by
+        the venue, measured for a live list at section 8 of ``docs/QC_PROTECTIVE_ORDERS.md``); and,
+        if none lands, the ruling's fallback, the ``MARKET`` sell of held through the close
+        sequence's own sell-and-book. A stop-only position has no OCO to place and goes straight
+        to that sale (``execution/correction.py``'s module docstring says why).
+
+        **NOTHING IS PROTECTED BETWEEN THE CANCEL AND A LANDED PLACEMENT**, and the window is this
+        bar's. A crash inside it leaves a position with no legs and a boot that restores it as
+        cancelled protection with the base free, which sells it (``RestoreAndClose``).
+        """
+        symbol = position.symbol
+        venue_list_id = position.venue_order_list_id
+        if venue_list_id is None:  # pragma: no cover - needs_correction proved it
+            return
+        plan = plan_correction(position)
+        signal = Signal(
+            symbol=symbol,
+            action=SignalAction.CLOSE,
+            price=candle.close,
+            timestamp=candle.close_time,
+        )
+        _log.warning(
+            "Correcting %s's protection: its legs rest for %s and the account holds %s",
+            symbol,
+            position.protective_quantity,
+            plan.held,
+            extra={
+                "event": _EVENT_CORRECTION_STARTED,
+                "symbol": symbol,
+                "protective_quantity": position.protective_quantity,
+                "held": plan.held,
+                "generation": plan.generation,
+                "stop_only": plan.oco is None,
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+
+        bounds = self._budget.bounds_for_next_call(started_at=started_at, now=utc_now())
+        if bounds is None:
+            return  # refused to BEGIN; the position is untouched and the next bar retries
+        try:
+            await self._client.cancel_order_list(
+                symbol, venue_list_id, timeout_s=bounds.timeout_s, attempts=bounds.attempts
+            )
+        except OrderNotFoundError:
+            pass  # already terminal; the re-read below says whether that was a cancel or a fill
+        except Exception as exc:
+            if symbol not in self._correction_alarmed:
+                self._correction_alarmed.add(symbol)
+                _log.critical(
+                    "Cancel failed while correcting %s's protection; its oversized legs stay",
+                    symbol,
+                    extra={
+                        "event": _EVENT_CORRECTION_CANCEL_FAILED,
+                        "symbol": symbol,
+                        "venue_order_list_id": venue_list_id,
+                        "error_type": type(exc).__name__,
+                        "error": str(exc),
+                        "candle_time": candle.close_time.isoformat(),
+                    },
+                )
+            return
+        self._correction_alarmed.discard(symbol)
+
+        legs, _failures = await self._confirm_protective_legs(position, started_at=started_at)
+        confirmed = plan_close(legs, booked=position.booked_exit_order_ids)
+        if confirmed.action is not CloseAction.SELL:
+            # A leg filled (or the venue's answer is unknown) while the cancel went through: the
+            # position may already be closed, so nothing is placed or sold. The legs are gone
+            # either way, which is the naked state, and the reconciler books a filled leg.
+            position.protection = ProtectionState.UNKNOWN
+            _log.warning(
+                "Protection correction abandoned for %s: %s",
+                symbol,
+                confirmed.action.value,
+                extra={
+                    "event": _EVENT_CORRECTION_ABANDONED,
+                    "symbol": symbol,
+                    "decision": confirmed.action.value,
+                    "detail": confirmed.reason,
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+            return
+
+        if plan.oco is not None:
+            for attempt in range(1, CORRECTION_ATTEMPT_LIMIT + 1):
+                placed = await self._place_correction(
+                    position, plan.oco, attempt, candle, started_at=started_at
+                )
+                if placed is not None:
+                    self._record_correction(position, plan.generation, plan.held, placed, candle)
+                    return
+        else:
+            _log.warning(
+                "%s has no take-profit, so there is no OCO to place; selling what is held",
+                symbol,
+                extra={
+                    "event": _EVENT_CORRECTION_NO_STOP_ONLY,
+                    "symbol": symbol,
+                    "held": plan.held,
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+        await self._correction_fallback_sale(signal, position, candle, plan.held, started_at)
+
+    async def _place_correction(
+        self,
+        position: Position,
+        request: OcoOrderListRequest,
+        attempt: int,
+        candle: Candle,
+        *,
+        started_at: datetime,
+    ) -> OrderList | None:
+        """One bounded placement of the OCO; the list when it landed, ``None`` when it did not."""
+        symbol = position.symbol
+        bounds = self._budget.bounds_for_next_call(started_at=started_at, now=utc_now())
+        if bounds is None:
+            return None  # a budget may refuse to BEGIN; the fallback below is still owed
+        try:
+            return await self._client.create_oco_order_list(
+                request, timeout_s=bounds.timeout_s, attempts=bounds.attempts
+            )
+        except Exception as exc:
+            _log.warning(
+                "OCO placement attempt %d of %d failed for %s",
+                attempt,
+                CORRECTION_ATTEMPT_LIMIT,
+                symbol,
+                extra={
+                    "event": _EVENT_CORRECTION_ATTEMPT_FAILED,
+                    "symbol": symbol,
+                    "attempt": attempt,
+                    "generation": request.generation,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                    "candle_time": candle.close_time.isoformat(),
+                },
+            )
+            return None
+
+    def _record_correction(
+        self,
+        position: Position,
+        generation: int,
+        held: Decimal,
+        placed: OrderList,
+        candle: Candle,
+    ) -> None:
+        """The new legs are the position's: its list identity, quantity and residue, then persisted.
+
+        The venue's numeric list id is what a later close cancels by, and a non-numeric one (which
+        no payload measured has ever carried) leaves ``None``, so a close refuses by name rather
+        than cancelling a list it cannot address. ``protection`` goes to ``UNKNOWN``: the reconciler
+        confirms the new legs rest, as it does for every placement, and until then committed risk
+        is not priced off them.
+        """
+        symbol = position.symbol
+        position.order_list_id = list_client_order_id(
+            symbol, position.entry_bar_time, generation=generation
+        )
+        position.venue_order_list_id = _venue_list_id(placed)
+        position.protective_quantity = held
+        position.record_held(held, Decimal(0))
+        position.protection = ProtectionState.UNKNOWN
+        _log.warning(
+            "Protection corrected for %s: legs now rest for %s under generation %d",
+            symbol,
+            held,
+            generation,
+            extra={
+                "event": _EVENT_CORRECTION_PLACED,
+                "symbol": symbol,
+                "quantity": held,
+                "generation": generation,
+                "list_client_order_id": position.order_list_id,
+                "venue_order_list_id": position.venue_order_list_id,
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+        self._persist_quietly(tuple(self._pending.values()), symbol)
+
+    async def _correction_fallback_sale(
+        self,
+        signal: Signal,
+        position: Position,
+        candle: Candle,
+        held: Decimal,
+        started_at: datetime,
+    ) -> None:
+        """R-OI-1 (6)'s fallback: *"complete the exit by a MARKET sell of held"*, booked as any close.
+
+        The legs are already cancelled and re-read as unexecuted, so what is left of the close
+        sequence is the durable record (before the sell, as every close writes it), the sell and
+        the booking, which :meth:`_sell_and_book` owns. A record that cannot be written refuses
+        the sale with nothing sent, exactly as a CLOSE does; the position is then unprotected
+        and says so.
+        """
+        symbol = position.symbol
+        record = PendingClose(
+            symbol=symbol,
+            entry_bar_time=position.entry_bar_time,
+            generation=_CLOSE_GENERATION,
+            quantity=held,
+        )
+        if self._persist_pending is not None:
+            try:
+                self._persist_pending((*self._pending.values(), record))
+            except Exception as exc:
+                self._log_failure("persist-correction-sale", symbol, exc)
+                position.protection = ProtectionState.UNKNOWN
+                return
+        self._pending[symbol] = record
+        position.protection = ProtectionState.UNKNOWN
+        _log.warning(
+            "No protection could be placed for %s; selling %s at market",
+            symbol,
+            held,
+            extra={
+                "event": _EVENT_CORRECTION_FALLBACK,
+                "symbol": symbol,
+                "quantity": held,
+                "candle_time": candle.close_time.isoformat(),
+            },
+        )
+        await self._sell_and_book(signal, position, candle, started_at=started_at)
+
     async def _complete_exits(self, candle: Candle, *, started_at: datetime) -> None:
         """R-OH (2): on a symbol's own candle, sell the remainder of its position if a part was sold. Never raises.
 
@@ -4881,6 +5167,13 @@ class OrderExecutor:
         `reconcile_open_positions` uses, for the same reason: nothing in this
         tree computes a non-zero generation yet, and the first re-placement is
         what arms it.
+
+        **ANNOTATED AT M5o P171 (R-OI-1 (6)): THE PARAGRAPH ABOVE IS NO LONGER TRUE, AND THE
+        RE-PLACEMENT IT NAMED HAS LANDED.** The settlement correction places a position's legs at
+        the next generation, so the generation is read from the position's own list id
+        (``list_generation``, parsed, the owner's Q9 at M5l P78) and is 0 only for a list never
+        re-placed. **What survives:** the ids are derived and never remembered, and ``Position``
+        still carries no generation field of its own.
         """
         requested = [
             (OrderListLeg.STOP_LOSS, position.stop_loss),
@@ -4927,7 +5220,10 @@ class OrderExecutor:
                         position.symbol,
                         position.entry_bar_time,
                         leg,
-                        generation=_CLOSE_GENERATION,
+                        # M5o P171 (R-OI-1 (6)): the legs' generation is the LIST's, parsed from
+                        # the position's own list id, so a corrected position's legs (generation
+                        # 1) are read under their own ids. Zero for every list never re-placed.
+                        generation=list_generation(position),
                     ),
                     timeout_s=bounds.timeout_s,
                     attempts=bounds.attempts,
