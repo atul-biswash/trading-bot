@@ -2061,6 +2061,22 @@ data.
   > quantity. `settle_exit` sums the exit order's fees; nothing nets an entry
   > fee out of base.
 
+  > **ANNOTATED AT M5o P172, BY THE OWNER'S R-OI-2 (3): THE TWO CODE
+  > QUOTATIONS IN THE PARAGRAPH ABOVE ARE SUPERSEDED BY H4's HELD QUANTITY
+  > (`abd2e3a`).** *"The exit is sized `quantity=position.quantity,` twice over"*
+  > and *"the completeness test reads `if filled_quantity != position.quantity:`"*
+  > are no longer what the tree says: the exit intent, the close record and the
+  > `MARKET` sell are sized from `Position.sellable_quantity` (held less sold),
+  > and completeness reads `if filled_quantity != held:` with `held` the same
+  > property. **The classifier's `quantity=position.quantity,` quotation is NOT
+  > covered by the ruling** and is left standing; the pass now compares a
+  > resting leg with `Position.protective_quantity` when it has one
+  > (`2a65692`). **What survives, and the ruling says
+  > so: the block's lifting conditions are unchanged.** Live trading stays
+  > blocked until entry-fee deduction and base-quantity netting are implemented,
+  > and R-OI-2 (1) adds a requirement before any stop-only strategy runs live:
+  > re-protecting a lone stop.
+
   **REASONED, not measured.** If the venue deducts a BUY's commission from the
   base asset received, the account holds the ordered quantity minus that
   commission while every protective leg and every exit is sized from the
