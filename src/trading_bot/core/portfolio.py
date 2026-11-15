@@ -53,6 +53,7 @@ from trading_bot.core.exceptions import (
 )
 from trading_bot.core.held import derive_held
 from trading_bot.core.models import (
+    DustClose,
     EntrySettlement,
     ExitSettlement,
     Fee,
@@ -76,6 +77,10 @@ _PERCENT = Decimal(100)
 #: entry cost (R-OH-1 (1)) is quantised to it, so the allocation adds no digits the ledger
 #: does not already carry.
 _COST_QUANTUM = Decimal("1E-8")
+
+#: The ``DustClose.reason`` of the base an entry's commission left under the lot step (M5o P172,
+#: R-OI-2 (2)). A reason and not a column: the store's closed-dust record already has every field.
+ENTRY_FEE_SUB_STEP_REASON = "entry_fee_sub_step"
 
 
 @dataclass(frozen=True, slots=True)
@@ -437,6 +442,13 @@ class Portfolio(BaseModel):
     #: which is every symbol of a portfolio built without a root (a test), and then ``held`` is the
     #: executed quantity less the base fee exactly.
     lot_steps: dict[str, Money] = Field(default_factory=dict)
+    #: **M5o P172 (step 3(b), R-OI-2 (2)): THE SUB-STEP BASE OF EVERY POSITION THIS PORTFOLIO HAS
+    #: CLOSED SINCE IT WAS BUILT**, one :class:`~trading_bot.core.models.DustClose` per closed
+    #: position whose entry fee left base under the lot step. Appended, never pruned and never
+    #: read back by the domain: the composition root copies it into the store's ``dust_closes``
+    #: (which the boot's own list already carries from before), where the base reconciliation
+    #: reads it. Empty for a portfolio built at a zero fee, which is every portfolio before H4.
+    closed_dust: list[DustClose] = Field(default_factory=list)
     #: Realised P&L and the day it covers, as ONE value. ``None`` until the
     #: first accrual -- **absent, not zero**, and the two are different facts:
     #: absent means nothing has ever been booked, where a ``Ledger`` carrying
@@ -615,7 +627,40 @@ class Portfolio(BaseModel):
             step=self.lot_steps.get(position.symbol, Decimal(0)),
             protective_quantity=position.protective_quantity,
         )
-        position.record_held(figures.held, figures.residue)
+        position.record_held(figures.held, figures.residue, figures.substep)
+
+    def derive_held_for(self, position: Position) -> None:
+        """Derive ``position``'s held figures when it is NOT inserted: the boot's detached basis.
+
+        **M5o P172 (step 3(b)).** The boot judges an exit that filled while the bot was down against
+        a position it builds from the record and does not insert, so :meth:`restore_position` never
+        ran for it and its held was ``None``: a stop that sold everything the account held read
+        PARTIAL against the bought quantity and refused the boot (found by the sub-step dust test).
+        The same single derivation, for the caller that cannot be inserted.
+        """
+        self._derive_held(position)
+
+    def _note_closed_dust(self, position: Position, *, now: datetime) -> None:
+        """Record the base an entry's fee left under the lot step, as the position leaves. R-OI-2 (2).
+
+        *"The sub-step base an entry fee leaves is persisted as dust on the closed record."* The
+        position is about to be deleted and the store keeps no trade history, so this is the only
+        trace that the account still holds that base. Called LAST in each deleting method, with
+        the deletion, so a refused booking leaves no dust behind it. ``realised`` is zero: the
+        base is not sold and the cost it carries is already in the entry's.
+        """
+        if position.entry_substep <= 0:
+            return
+        self.closed_dust.append(
+            DustClose(
+                symbol=position.symbol,
+                entry_bar_time=position.entry_bar_time,
+                quantity=position.entry_substep,
+                reason=ENTRY_FEE_SUB_STEP_REASON,
+                realised=Decimal(0),
+                closed_at=now,
+            )
+        )
 
     def restore_position(self, position: Position) -> None:
         """Insert a position restored at boot: UNKNOWN, and with NO debit.
@@ -821,6 +866,7 @@ class Portfolio(BaseModel):
         _require_aware("now", now)
         pnl = self._realised_from_total(position, quote_total) - booking.fee.amount
         self.record_realised_pnl(pnl, now=now)
+        self._note_closed_dust(position, now=now)
         del self.positions[symbol]
         return pnl
 
@@ -1088,6 +1134,7 @@ class Portfolio(BaseModel):
         self.record_realised_pnl(pnl, now=now)
         # LAST, because it is the only irreversible step: nothing revisits a
         # symbol that has left `positions`.
+        self._note_closed_dust(position, now=now)
         del self.positions[symbol]
 
         return pnl
@@ -1295,6 +1342,7 @@ class Portfolio(BaseModel):
         self._complete_parts(position, now=now)
         pnl = self._realised_from_total(position, Decimal(0))
         self.record_realised_pnl(pnl, now=now)
+        self._note_closed_dust(position, now=now)
         del self.positions[symbol]
         return pnl
 
@@ -1350,6 +1398,10 @@ class Portfolio(BaseModel):
         self._complete_parts(position, now=filled_at)  # R-OH-2 (1), on the detached basis
         pnl = self._realised_from_total(position, exit_quote_total) - fee.amount
         self.record_realised_pnl(pnl, now=filled_at)
+        # The position was never restored (the venue closed it while the bot was down), so its
+        # held has not been derived; derive it now so the sub-step its fee left is recorded.
+        self._derive_held(position)
+        self._note_closed_dust(position, now=filled_at)
         return pnl
 
     def part_cost_share(self, position: Position, quantity: Decimal) -> Decimal:

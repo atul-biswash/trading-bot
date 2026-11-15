@@ -3649,7 +3649,7 @@ class OrderExecutor:
         )
         position.venue_order_list_id = _venue_list_id(placed)
         position.protective_quantity = held
-        position.record_held(held, Decimal(0))
+        position.record_held(held, Decimal(0), position.entry_substep)
         position.protection = ProtectionState.UNKNOWN
         _log.warning(
             "Protection corrected for %s: legs now rest for %s under generation %d",

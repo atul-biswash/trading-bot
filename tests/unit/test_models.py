@@ -451,6 +451,8 @@ _POSITION_MONEY_FIELDS = [
     # M5o P171 (H4 step 3(d), R-OI-1 (4)): what the account held of the entry, and the residue.
     "entry_held",
     "entry_dust",
+    # M5o P172 (step 3(b), R-OI-2 (2)): the base the lot step left behind when the fee was taken.
+    "entry_substep",
     # M5o P172 (step 3(a), R-OI-1 (5)): the quantity a forced close with held unknown was sent for.
     "sale_intent",
     "stop_loss",

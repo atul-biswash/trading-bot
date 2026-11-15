@@ -5728,6 +5728,49 @@ class TestTheBootResolvesRestoredRecords:
         assert after is not None
         assert after.positions == ()
 
+    async def test_b3_the_sub_step_dust_of_a_boot_booked_exit_reaches_the_store_once(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P172 step 3(b), R-OI-2 (2), through the root: an exit that filled while down books at
+        boot, and the base its entry fee left under the lot step is written to `dust_closes`.
+
+        The record's entry paid 0.0000231 BTC on 0.0231, so held is floor(0.0230769) = 0.023 at this
+        world's step of 0.001 and the sub-step is **0.0000769**. A later save through the driver's
+        ledger writer must NOT write it a second time (the boot's own save already did, and the
+        closures are seeded from it). MUTATION: drop `_closed_dust_records` from the boot's save
+        (survey `j11`); drop the `held=` de-duplication from the closure (`j12`).
+        """
+        fee = store.FeeRecord(amount=D("0.00002310"), asset="BTC")
+        record = _record().model_copy(update={"entry_fees": (fee,)})
+        held = D("0.02300000")
+        legs = [
+            _leg(_W, OrderStatus.FILLED, _QTY),
+            _leg(_SL, OrderStatus.FILLED, held, quote=_EXIT_TOTAL),
+            _leg(_TP, OrderStatus.EXPIRED),
+        ]
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        store.save(store.PersistedState(positions=(record,)))
+        client = _ResolvingRootClient(
+            legs=legs,
+            order_lists=[_our_list(status="ALL_DONE")],
+            my_trades=[_exit_trade().model_copy(update={"quantity": held})],
+        )
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert SYMBOL not in system.portfolio.positions
+            assert [d.quantity for d in system.portfolio.closed_dust] == [D("0.00007690")]
+            after_boot = store.load()
+            assert after_boot is not None
+            assert [(d.symbol, d.quantity, d.reason) for d in after_boot.dust_closes] == [
+                (SYMBOL, D("0.00007690"), "entry_fee_sub_step")
+            ]
+            ledger = system.portfolio.ledger
+            assert ledger is not None
+            system.reconciler._persist_ledger(ledger)  # type: ignore[attr-defined]
+            after_save = store.load()
+            assert after_save is not None
+            assert len(after_save.dust_closes) == 1
+
     async def test_disagreeing_totals_warn_once_and_book_the_venues(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:

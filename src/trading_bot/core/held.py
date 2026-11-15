@@ -66,6 +66,11 @@ class HeldFigures(NamedTuple):
     residue: Decimal
     #: The sum of the fees charged in the BASE asset; the figure subtracted.
     base_fee: Decimal
+    #: **M5o P172 (R-OI-2 (2)): THE BASE THE LOT STEP LEAVES BEHIND**, ``(executed - base fee) -
+    #: held``: what the floor to the step dropped. The account holds it and no order can sell it,
+    #: so it is DUST from the moment the fee is taken. Zero when no base fee was taken (held is then
+    #: not floored), and always below one ``step``.
+    substep: Decimal = Decimal(0)
 
 
 def derive_held(
@@ -101,4 +106,9 @@ def derive_held(
         else (after_fee / step).to_integral_value(ROUND_DOWN) * step
     )
     covered = held if protective_quantity is None else protective_quantity
-    return HeldFigures(held=held, residue=max(_ZERO, held - covered), base_fee=base_fee)
+    return HeldFigures(
+        held=held,
+        residue=max(_ZERO, held - covered),
+        base_fee=base_fee,
+        substep=after_fee - held,
+    )

@@ -852,6 +852,38 @@ def _from_booking_record(record: store.PendingBookingRecord) -> PendingBooking:
     )
 
 
+def _closed_dust_records(
+    portfolio: Portfolio, *, held: Sequence[store.DustCloseRecord] = ()
+) -> tuple[store.DustCloseRecord, ...]:
+    """The sub-step base this process's closes left, in the store's shape. M5o P172, R-OI-2 (2).
+
+    ``Portfolio.closed_dust`` is appended by the ledger's own deleting methods and never pruned,
+    so the file each save writes carries every one of them beside the executor's remainder dust
+    and the list the file already held at boot. LIVE from the portfolio like the ledger, because
+    a close goes through no writer of the root's.
+
+    **``held`` is the list the caller already carries, and a record in it is not returned.** The
+    boot's own save writes the sub-step dust of the exits it booked, and the closures are then
+    seeded from that save, so the same record reaches them twice: once in the seed and once here.
+    Equality is exact (a frozen model), and no two closes share a symbol, a bar and an instant.
+    """
+    return tuple(
+        record
+        for dust in portfolio.closed_dust
+        if (
+            record := store.DustCloseRecord(
+                symbol=dust.symbol,
+                entry_bar_time=dust.entry_bar_time,
+                quantity=dust.quantity,
+                reason=dust.reason,
+                realised=dust.realised,
+                closed_at=dust.closed_at,
+            )
+        )
+        not in held
+    )
+
+
 def _position_records(
     positions: Iterable[Position], *, reported: set[str]
 ) -> tuple[store.PositionRecord, ...]:
@@ -2384,6 +2416,7 @@ async def _settle_boot_exit(
     *,
     quote_asset: str,
     deadline_s: float,
+    portfolio: Portfolio,
     sell_id: str | None = None,
 ) -> _Booking | _Hold | str:
     """Settle one ``BookExit``: a booking, a hold, or the reason the boot refuses.
@@ -2424,6 +2457,9 @@ async def _settle_boot_exit(
             held=held_exit(trades, order_id=decision.order_id, error=exc),
         )
     basis = _restored_position(source, decision)
+    # M5o P172 (step 3(b)): the basis is detached, so its held is derived here, or an exit that sold
+    # everything the account held reads PARTIAL against the bought quantity and refuses the boot.
+    portfolio.derive_held_for(basis)
     verdict = classify_bookability(
         position=basis,
         filled_quantity=leg.filled_quantity,
@@ -2726,6 +2762,7 @@ async def _resolve_restored(
                 by_order_id[decision.order_id],
                 quote_asset=portfolio.quote_asset,
                 deadline_s=deadline_s,
+                portfolio=portfolio,
                 sell_id=(close_sell_id(closing[source.symbol]) if decision.leg is None else None),
             )
             if isinstance(outcome, _Booking):
@@ -3061,7 +3098,9 @@ async def _resolve_restored(
         orphan_sales=() if restored is None else restored.orphan_sales,
         # R-OH-1 (5): the dust closes ride every save too, or a save would erase them.
         # R-OH-2 (2): and the boot's own, so the file that deletes the position holds its dust.
-        dust_closes=(() if restored is None else restored.dust_closes) + tuple(boot_dust),
+        dust_closes=(() if restored is None else restored.dust_closes)
+        + tuple(boot_dust)
+        + _closed_dust_records(portfolio),
     )
     store.save(state)
     _log.info(
@@ -3666,7 +3705,8 @@ async def live_system(
                         },
                         lifetime_realised=portfolio.lifetime_realised,
                         orphan_sales=tuple(orphan_records),
-                        dust_closes=tuple(dust_records),
+                        dust_closes=tuple(dust_records)
+                        + _closed_dust_records(portfolio, held=dust_records),
                     )
                     store.save(persisted)
 
@@ -3788,7 +3828,8 @@ async def live_system(
                         },
                         lifetime_realised=portfolio.lifetime_realised,
                         orphan_sales=tuple(orphan_records),
-                        dust_closes=tuple(dust_records),
+                        dust_closes=tuple(dust_records)
+                        + _closed_dust_records(portfolio, held=dust_records),
                     )
                     store.save(persisted)
 

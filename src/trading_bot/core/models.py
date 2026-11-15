@@ -1283,6 +1283,12 @@ class Position(BaseModel):
     #: can compare the venue's balance with held plus this. Zero when the legs rest for the whole
     #: entry, which is every position at a zero rate.
     entry_dust: Money = Decimal(0)
+    #: **M5o P172 (step 3(b), R-OI-2 (2)): THE BASE THE LOT STEP LEFT BEHIND when the entry's
+    #: commission was taken in the base asset** (:attr:`~trading_bot.core.held.HeldFigures.substep`).
+    #: Held on the account, sellable by no order. **MEMORY ONLY**, re-derived at every boot from the
+    #: persisted ``entry_fees``; it is persisted as DUST on the closed record when the position
+    #: closes (``Portfolio.closed_dust``), which is where the ruling puts it.
+    entry_substep: Money = Decimal(0)
     #: **M5o P172 (step 3(a), R-OI-1 (5)): WHAT A FORCED CLOSE SENT WHILE HELD WAS UNKNOWN.** A
     #: close whose entry is still pending settlement sells ``min(bought, floor(free base))``; that
     #: figure is the quantity the sale was TO FILL, and a sale that filled it is complete even
@@ -1328,14 +1334,15 @@ class Position(BaseModel):
             return self.quantity
         return max(Decimal(0), self.entry_held - self.exited_quantity)
 
-    def record_held(self, held: Decimal, residue: Decimal) -> None:
-        """Set :attr:`entry_held` and :attr:`entry_dust` together. The ONE writer of both.
+    def record_held(self, held: Decimal, residue: Decimal, substep: Decimal = Decimal(0)) -> None:
+        """Set :attr:`entry_held`, :attr:`entry_dust` and :attr:`entry_substep` together.
 
-        Two figures from one derivation, so a method rather than two assignments a caller could
-        make apart.
+        The ONE writer of all three: figures from one derivation, so a method rather than
+        assignments a caller could make apart. ``substep`` is zero unless a base fee was taken.
         """
         self.entry_held = held
         self.entry_dust = residue
+        self.entry_substep = substep
         # Held is known now, so a forced close's stand-in for it is spent (M5o P172).
         self.sale_intent = None
 
