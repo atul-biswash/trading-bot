@@ -83,6 +83,7 @@ from trading_bot.core.models import (
     CommissionRate,
     DustClose,
     Fee,
+    FeeBlock,
     OcoOrderListRequest,
     Order,
     OrderList,
@@ -787,6 +788,23 @@ def _case_unmanaged_holding() -> Case:
     return signal, manager.evaluate(signal, portfolio=portfolio), pairs
 
 
+def _case_fee_asset_blocked() -> Case:
+    """A symbol whose entry was charged commission in a third asset (M5o P172, R-OI (6)).
+
+    `positions` is empty for the reason the neighbouring cases give: the block is a fact about the
+    symbol and nothing else may fire ahead of it.
+    """
+    pairs = default_pairs()
+    manager, _ = build_manager(pairs=pairs)
+    portfolio = Portfolio(
+        free_quote=D("10000"),
+        positions={},
+        fee_blocks={SYMBOL: FeeBlock(asset="BNB", entry_bar_time=NOW)},
+    )
+    signal = buy()
+    return signal, manager.evaluate(signal, portfolio=portfolio), pairs
+
+
 def _case_live_order_list() -> Case:
     """An order list of OURS still working at the venue on the signal's symbol.
 
@@ -890,6 +908,7 @@ _STAGE_CASES = [
     (RefusalStage.LIMIT_REFUSED, _case_limit_refused),
     (RefusalStage.LIVE_ORDER_LIST, _case_live_order_list),
     (RefusalStage.UNMANAGED_HOLDING, _case_unmanaged_holding),
+    (RefusalStage.FEE_ASSET_BLOCKED, _case_fee_asset_blocked),
     (RefusalStage.ATR_UNAVAILABLE, _case_atr_unavailable),
     (RefusalStage.STOP_UNPLACEABLE, _case_stop_unplaceable),
     (RefusalStage.SIZE_NOT_TRADEABLE, _case_size_not_tradeable),
@@ -5500,6 +5519,55 @@ class TestTheBootResolvesRestoredRecords:
             assert position.entry_fill_price == _RESTORE_FILL
             assert system.portfolio.free_quote == D("5000")
 
+    async def test_d2_a_fee_block_the_file_holds_survives_the_boot_and_every_save(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P172 step 3(e), R-OI (6): *"persisted across restarts until released by the
+        operator"*. The block the file holds is restored into the portfolio, and a save through the
+        root writes it back. MUTATION: the boot does not restore it (survey `m13`); a closure
+        omits `fee_blocks` (`m14`)."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        block = store.FeeBlockRecord(symbol=SYMBOL, asset="BNB", entry_bar_time=_LIST_BAR)
+        store.save(store.PersistedState(fee_blocks=(block,)))
+        client = FakeRootClient(commission_takers={SYMBOL: D("0.00090000")})
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.portfolio.fee_blocks == {
+                SYMBOL: FeeBlock(asset="BNB", entry_bar_time=_LIST_BAR)
+            }
+            assert not system.portfolio.is_fee_blocked(_OTHER)
+            system.save_state()  # type: ignore[misc]
+
+        after = store.load()
+        assert after is not None
+        assert after.fee_blocks == (block,)
+
+    async def test_d1_a_restored_position_that_paid_in_bnb_blocks_its_symbol_and_saves_it(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A record whose entry carried a BNB fee restores its position AND blocks its symbol,
+        with one CRITICAL, and the block is in the file after the next save. MUTATION: the boot's
+        restore does not note the fee (survey `m7`)."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        record = _record().model_copy(
+            update={"entry_fees": (store.FeeRecord(amount=D("0.00015000"), asset="BNB"),)}
+        )
+        store.save(store.PersistedState(positions=(record,)))
+        client = _ResolvingRootClient(legs=_LIVE_LEGS, order_lists=[_our_list()])
+
+        with caplog.at_level(logging.DEBUG, logger="trading_bot.core.portfolio"):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                assert SYMBOL in system.portfolio.positions
+                assert system.portfolio.is_fee_blocked(SYMBOL)
+                assert not system.portfolio.is_fee_blocked(_OTHER)
+                system.save_state()  # type: ignore[misc]
+
+        lines = [r for r in caplog.records if vars(r).get("event") == "fee_asset_blocked"]
+        assert len(lines) == 1
+        after = store.load()
+        assert after is not None
+        assert [(b.symbol, b.asset) for b in after.fee_blocks] == [(SYMBOL, "BNB")]
+
     async def test_a_restored_position_rederives_its_held_quantity_and_keeps_its_residue(
         self, tmp_path: Path
     ) -> None:
@@ -7008,7 +7076,8 @@ class TestTheBootScansForOrphanSales:
         payload = _json.loads(path.read_text(encoding="utf-8"))
         # ... and `dust_closes`, which arrived at schema 7 (M5o P167): a schema-4 file carrying it
         # is refused as corrupt, which is not the case this test is about.
-        for key in ("saved_at", "orphan_sales", "dust_closes"):
+        # ... and `fee_blocks`, which arrived at schema 12 (M5o P172).
+        for key in ("saved_at", "orphan_sales", "dust_closes", "fee_blocks"):
             payload.pop(key)
         payload["schema"] = 4
         path.write_text(_json.dumps(payload), encoding="utf-8", newline="")

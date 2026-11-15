@@ -343,6 +343,7 @@ class TestNormalising:
         _write()
         payload = _payload()
         payload["schema"] = 1
+        payload.pop("fee_blocks", None)  # a schema-12 key (M5o P172)
         del payload["positions"]
         # A schema-1 file predates `saved_at` and `orphan_sales` (schema 5), and one that
         # carries them is refused as a different thing (corrupt, not "another schema").

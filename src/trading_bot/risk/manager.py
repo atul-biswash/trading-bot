@@ -452,6 +452,21 @@ class RiskManager(RiskManagerPort):
                 decision=decision,
             )
 
+        # M5o P172 (step 3(e), R-OI (6)): *"the first third-asset fee blocks new entries on that
+        # symbol"*. A fact about ONE symbol that leaves every limit computable, so it sits here
+        # with the other per-symbol facts and not beside the inabilities to compute. It is on the
+        # ENTRY path only: the `CLOSE` branch returned above and never reads it, so an exit on a
+        # blocked symbol is still sent.
+        if portfolio.is_fee_blocked(symbol):
+            block = portfolio.fee_blocks[symbol]
+            return refuse(
+                f"{symbol}: an entry was charged commission in {block.asset}, which is neither "
+                "its base nor its quote asset, so entries here are blocked until an operator "
+                f"releases it (python scripts/release_position.py --release-fee-block {symbol})",
+                stage=RefusalStage.FEE_ASSET_BLOCKED,
+                decision=decision,
+            )
+
         # AFTER the limits, not before, and the position is the argument. An
         # unmanaged holding leaves the ledger INTACT -- nothing is uncomputable,
         # one symbol is simply not ours to trade -- so it does not belong beside

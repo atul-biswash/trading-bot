@@ -278,6 +278,9 @@ def _as_version(path: Path, version: int, *, drop_key: bool, extra_key: bool = F
     """Rewrite the saved file as an older (or newer) schema, optionally without or with the key."""
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["schema"] = version
+    if version <= 11:
+        # Schema 12 (M5o P172, R-OI (6)) added the file's `fee_blocks`; no older build wrote it.
+        payload.pop("fee_blocks", None)
     for entry in (*payload["pending"], *payload["positions"]):
         if version <= 10:
             # Schema 11 (M5o P171) added `entry_dust`; no schema-10 or older build wrote it.
@@ -299,7 +302,8 @@ class TestSchemaTen:
 
         assert loaded is not None
         # **OVERTURNED BY M5o P171 (R-OI-1 (1)), quoted.** Old: `loaded.schema_version == 10`.
-        assert loaded.schema_version == 11
+        # **OVERTURNED AGAIN BY M5o P172 (R-OI (6)), quoted.** Old: `== 11`.
+        assert loaded.schema_version == 12
         assert loaded.positions[0].protective_quantity == NETTED
         assert loaded.pending[0].protective_quantity == NETTED  # type: ignore[union-attr]
 
@@ -357,12 +361,14 @@ class TestSchemaTen:
         with pytest.raises(s.StoreCorruptError, match="protective_quantity"):
             s.load(path)
 
-    def test_version_twelve_is_refused(self, tmp_path: Path) -> None:
+    def test_version_thirteen_is_refused(self, tmp_path: Path) -> None:
         """**OVERTURNED BY M5o P171 (R-OI-1 (1)), quoted.** Old: version eleven, `match="schema 11"`
-        (and the test was named `..._version_eleven_...`); schema 11 is current now."""
+        (and the test was named `..._version_eleven_...`); schema 11 is current now.
+        **OVERTURNED AGAIN BY M5o P172 (R-OI (6)), quoted.** Old: version twelve, `match="schema
+        12"` and `..._version_twelve_...`; schema 12 is current now."""
         path = tmp_path / "state.json"
         s.save(s.PersistedState(positions=(_position(None),)), path)
-        _as_version(path, 12, drop_key=False)
+        _as_version(path, 13, drop_key=False)
 
-        with pytest.raises(s.StoreCorruptError, match="schema 12"):
+        with pytest.raises(s.StoreCorruptError, match="schema 13"):
             s.load(path)

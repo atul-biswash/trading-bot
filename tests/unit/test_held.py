@@ -385,7 +385,8 @@ class TestSchemaEleven:
         loaded = s.load(path)
 
         assert loaded is not None
-        assert loaded.schema_version == 11
+        # **OVERTURNED BY M5o P172 (R-OI (6)), quoted.** Old: `loaded.schema_version == 11`.
+        assert loaded.schema_version == 12
         assert loaded.positions[0].entry_dust == D("0.00001000")
         assert json.loads(path.read_text(encoding="utf-8"))["positions"][0]["entry_dust"] == (
             "0.00001000"
@@ -396,6 +397,7 @@ class TestSchemaEleven:
         s.save(s.PersistedState(positions=(_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 10
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172, R-OI (6))
         for entry in payload["positions"]:
             entry.pop("entry_dust")
         path.write_text(json.dumps(payload), encoding="utf-8")
@@ -411,6 +413,7 @@ class TestSchemaEleven:
         s.save(s.PersistedState(positions=(_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 10
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172, R-OI (6))
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         with pytest.raises(s.StoreCorruptError, match="arrived at schema 11"):

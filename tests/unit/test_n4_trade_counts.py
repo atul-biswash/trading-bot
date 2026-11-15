@@ -57,6 +57,11 @@ STAGES = [
     "limit_refused",
     "live_order_list",
     "unmanaged_holding",
+    # **A MEMBER ADDED BY M5o P172 (step 3(e), R-OI (6)), under the ruled-overturn authority.** The
+    # list is the script's output schema, which prints every `RefusalStage` by name in the enum's
+    # order; the old list read `unmanaged_holding` then `atr_unavailable`. The new stage is written
+    # by the risk manager at its one site, so it is in the enum and so in this census.
+    "fee_asset_blocked",
     "atr_unavailable",
     "stop_unplaceable",
     "size_not_tradeable",

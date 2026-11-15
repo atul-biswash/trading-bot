@@ -647,3 +647,99 @@ class TestTheMessagesNameTheTool:
         assert f"{COMMAND} <SYMBOL>" == modes._RELEASE_COMMAND
         assert modes._RELEASE_COMMAND in modes._RELEASE_HINT
         assert modes._RELEASE_COMMAND in modes._BOOT_HOLD_RESOLUTION
+
+
+class TestReleasingAFeeBlock:
+    """M5o P172 step 3(e), R-OI (6): the operator's one way to lift a third-asset fee block.
+
+    The block is a record of its own kind and `--release-fee-block` removes ONLY it, under the same
+    instance lock and typed-symbol confirmation as a position release.
+    """
+
+    @staticmethod
+    def _blocked(*, with_position: bool = False) -> store.PersistedState:
+        block = store.FeeBlockRecord(symbol=SYMBOL, asset="BNB", entry_bar_time=BAR)
+        other = store.FeeBlockRecord(symbol=OTHER, asset="BNB", entry_bar_time=BAR)
+        positions: tuple[store.PositionRecord, ...] = ()
+        if with_position:
+            positions = (
+                record(SYMBOL).model_copy(
+                    update={"entry_fees": (store.FeeRecord(amount=D("0.0001"), asset="BNB"),)}
+                ),
+            )
+        return store.PersistedState(
+            fee_blocks=(block, other),
+            positions=positions,
+            ledger=store.LedgerRecord(
+                realised_pnl=D("-12.50000000"), pnl_date=date(2026, 9, 20), trades_count=2
+            ),
+            dust_closes=(_dust(SYMBOL),),
+        )
+
+    def test_it_removes_only_the_named_symbols_block_and_logs_the_release(self) -> None:
+        """MUTATION: remove every block (survey `m15`); touch a record or the ledger (`m16`)."""
+        _write(self._blocked())
+        before = json.loads(STORE.read_text(encoding="utf-8"))
+
+        rc = main(
+            ["--symbol", SYMBOL, "--release-fee-block"],
+            input_fn=_confirm(SYMBOL),
+            clock=lambda: NOW,
+        )
+
+        assert rc == 0
+        after = json.loads(STORE.read_text(encoding="utf-8"))
+        assert [b["symbol"] for b in after["fee_blocks"]] == [OTHER]
+        assert {**after, "fee_blocks": before["fee_blocks"]} == before
+        line = release_position.RELEASE_LOG_PATH.read_text(encoding="utf-8")
+        assert f"released fee block symbol={SYMBOL} asset=BNB" in line
+
+    def test_a_symbol_without_a_block_is_refused_with_nothing_written(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        before = _write(self._blocked())
+
+        rc = main(["--symbol", KEPT, "--release-fee-block"], input_fn=_never_asked)
+
+        assert rc == 1
+        assert _sha() == before
+        assert "holds no fee block" in capsys.readouterr().out
+
+    def test_a_confirmation_mismatch_aborts_with_nothing_written(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """MUTATION: skip the typed confirmation (survey `m17`)."""
+        before = _write(self._blocked())
+
+        rc = main(["--symbol", SYMBOL, "--release-fee-block"], input_fn=_confirm("btcusdt"))
+
+        assert rc == 1
+        assert _sha() == before
+        assert "not typed exactly" in capsys.readouterr().out
+
+    def test_an_open_position_that_carries_the_fee_is_named_in_a_note(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The next boot would block the symbol again, so the operator is told."""
+        _write(self._blocked(with_position=True))
+
+        rc = main(
+            ["--symbol", SYMBOL, "--release-fee-block"],
+            input_fn=_confirm(SYMBOL),
+            clock=lambda: NOW,
+        )
+
+        assert rc == 0
+        assert "blocks it again" in capsys.readouterr().out
+
+    def test_a_held_instance_lock_refuses_and_changes_nothing(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        before = _write(self._blocked())
+
+        with acquire(DEFAULT_LOCK_PATH):
+            rc = main(["--symbol", SYMBOL, "--release-fee-block"], input_fn=_never_asked)
+
+        assert rc == 1
+        assert _sha() == before
+        assert "instance lock" in capsys.readouterr().out

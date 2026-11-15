@@ -235,6 +235,12 @@ class RefusalStage(str, Enum):
     LIMIT_REFUSED = "limit_refused"
     LIVE_ORDER_LIST = "live_order_list"
     UNMANAGED_HOLDING = "unmanaged_holding"
+    #: **M5o P172 (step 3(e), R-OI (6)): AN ENTRY WAS CHARGED ITS COMMISSION IN AN ASSET THAT IS
+    #: NEITHER BASE NOR QUOTE (BNB).** Refuses new entries on that symbol until the operator
+    #: releases the block. A fact about one symbol that leaves every limit computable, so it sits
+    #: beside :attr:`UNMANAGED_HOLDING` and not beside the inabilities to compute; an exit is never
+    #: refused by it.
+    FEE_ASSET_BLOCKED = "fee_asset_blocked"
     ATR_UNAVAILABLE = "atr_unavailable"
     STOP_UNPLACEABLE = "stop_unplaceable"
     SIZE_NOT_TRADEABLE = "size_not_tradeable"

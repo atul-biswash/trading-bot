@@ -256,6 +256,7 @@ class TestTheDustSurvivesTheStore:
         s.save(s.PersistedState(dust_closes=(_dust_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 10
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172, R-OI (6))
         path.write_text(json.dumps(payload), encoding="utf-8")
 
         loaded = s.load(path)

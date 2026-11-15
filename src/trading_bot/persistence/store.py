@@ -174,6 +174,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "DayRecord",
     "DustCloseRecord",
+    "FeeBlockRecord",
     "FeeRecord",
     "LedgerRecord",
     "OrphanSaleRecord",
@@ -288,14 +289,21 @@ DEFAULT_STORE_PATH = Path("data/state.json")
 #: version 1 to 10 record (every position before the key had no residue recorded), and refuses a
 #: version 1 to 10 record already carrying the key. R-OI-1 (1): *"Schema 10 carries
 #: protective_quantity only; entry_dust arrives at schema 11 with its writer."*
-SCHEMA_VERSION = 11
+#:
+#: **ANNOTATED AT M5o P172 (step 3(e), R-OI (6)): THE SCHEMA IS NOW 12.** The file gains the
+#: top-level ``fee_blocks`` (symbol, fee asset and the bar of the entry that was charged it): a
+#: symbol whose entry was charged commission in a third asset has its new entries blocked *"until
+#: the owner resolves the account setting"*, and a block a restart forgot would resolve nothing.
+#: :func:`load` reads 1 to 12, supplies no blocks for a version 1 to 11 file, and refuses a version
+#: 1 to 11 file already carrying the key. **What survives:** every clause above, with 12 for 11.
+SCHEMA_VERSION = 12
 
 #: Every version :func:`load` accepts. **A TUPLE, NOT A SET**: membership is
 #: then tested by ``==``, so a payload whose ``schema`` is an unhashable JSON
 #: value is refused as corrupt rather than raising ``TypeError`` past the
 #: refusal. Tied to :data:`SCHEMA_VERSION`, so a later bump is read by the
 #: build that makes it.
-_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, SCHEMA_VERSION)
+_READABLE_SCHEMAS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION)
 
 _TEMP_SUFFIX = ".tmp"
 
@@ -486,6 +494,19 @@ class DustCloseRecord(_Frozen):
     reason: str
     realised: Money
     closed_at: datetime
+
+
+class FeeBlockRecord(_Frozen):
+    """A symbol blocked from new entries by a third-asset commission. M5o P172, R-OI (6).
+
+    Held until the OPERATOR releases it (``scripts/release_position.py --release-fee-block``), so
+    it is never pruned by the bot. ``asset`` is the fee's asset and ``entry_bar_time`` the bar of
+    the entry whose settlement carried it.
+    """
+
+    symbol: str
+    asset: str = Field(min_length=1)
+    entry_bar_time: datetime
 
 
 class PositionRecord(_Frozen):
@@ -818,6 +839,9 @@ class PersistedState(_Frozen):
     #: pruned: H4's base reconciliation needs all of them. Empty is every file written before
     #: schema 7, and the expected state of a bot that has never left dust.
     dust_closes: tuple[DustCloseRecord, ...] = ()
+    #: **Symbols blocked from new entries by a third-asset commission** (M5o P172, R-OI (6)),
+    #: persisted so a restart cannot clear one. Empty is every file written before schema 12.
+    fee_blocks: tuple[FeeBlockRecord, ...] = ()
 
     @model_validator(mode="after")
     def _reject_duplicate_symbols(self) -> PersistedState:
@@ -1089,6 +1113,19 @@ _SCHEMA_10_POSITION_KEYS = ("protective_quantity",)
 _SCHEMA_11_POSITION_KEYS = ("entry_dust",)
 #: The top-level key schema 7 added to the file.
 _SCHEMA_7_FILE_KEYS = ("dust_closes",)
+#: The top-level key schema 12 added to the file.
+_SCHEMA_12_FILE_KEYS = ("fee_blocks",)
+
+
+def _dump_fee_block(record: FeeBlockRecord) -> dict[str, Any]:
+    """One fee block, field by named field."""
+    return {
+        "symbol": record.symbol,
+        "asset": record.asset,
+        "entry_bar_time": record.entry_bar_time.isoformat(),
+    }
+
+
 #: The top-level keys schema 5 added to the file.
 _SCHEMA_5_FILE_KEYS = ("saved_at", "orphan_sales")
 #: The flat figures a version-4 booking carried and a version-5 booking nests.
@@ -1333,6 +1370,7 @@ def _serialise(state: PersistedState) -> str:
         "saved_at": None if state.saved_at is None else state.saved_at.isoformat(),
         "orphan_sales": [_dump_orphan(record) for record in state.orphan_sales],
         "dust_closes": [_dump_dust(record) for record in state.dust_closes],
+        "fee_blocks": [_dump_fee_block(record) for record in state.fee_blocks],
     }
     return json.dumps(payload, indent=2, sort_keys=True) + "\n"
 
@@ -1387,8 +1425,17 @@ def load(path: Path = DEFAULT_STORE_PATH) -> PersistedState | None:
                     f"a schema-{version} file carries {carried_file_keys}; that key arrived "
                     "at schema 7, so no build writes that shape"
                 )
+        if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+            # The key that arrived at schema 12: a shape no older build writes.
+            carried_file_keys = [key for key in _SCHEMA_12_FILE_KEYS if key in payload]
+            if carried_file_keys:
+                raise ValueError(
+                    f"a schema-{version} file carries {carried_file_keys}; that key arrived "
+                    "at schema 12, so no build writes that shape"
+                )
         return PersistedState(
             schema_version=SCHEMA_VERSION,
+            fee_blocks=tuple(FeeBlockRecord(**entry) for entry in payload.get("fee_blocks", [])),
             dust_closes=tuple(DustCloseRecord(**entry) for entry in payload.get("dust_closes", [])),
             saved_at=payload.get("saved_at"),
             orphan_sales=tuple(

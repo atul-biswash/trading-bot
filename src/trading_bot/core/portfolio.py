@@ -36,6 +36,7 @@ read; passing them in keeps equity a pure calculation over numbers.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -58,6 +59,7 @@ from trading_bot.core.models import (
     EntrySettlement,
     ExitSettlement,
     Fee,
+    FeeBlock,
     HeldExit,
     Money,
     PendingBooking,
@@ -72,6 +74,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 #: Divisor for the whole-percent config fields (``5.0`` means 5%).
 _PERCENT = Decimal(100)
+
+#: The one logger of this module: a third-asset fee is said at CRITICAL by the domain object that
+#: learns it (M5o P172), because three different callers settle entries and none must forget to.
+_log = logging.getLogger(__name__)
 
 #: The ledger's quantum: every figure the venue reports and every figure
 #: ``scripts/normalize_ledger_exponents.py`` writes is at exponent -8. A part's share of the
@@ -456,6 +462,11 @@ class Portfolio(BaseModel):
     #: called from inside a booking, so it must neither await, nor perform I/O, nor raise (one that
     #: raises is swallowed, because the booking has already happened and cannot be undone).
     exit_listeners: list[Callable[[], None]] = Field(default_factory=list, exclude=True)
+    #: **M5o P172 (step 3(e), R-OI (6)): SYMBOLS WHOSE ENTRIES ARE BLOCKED BY A THIRD-ASSET FEE.**
+    #: Written by :meth:`_note_third_asset_fee`, PERSISTED by the root (schema 12) and restored at
+    #: boot before any record, and removed only by the operator's release tool. Read by the risk
+    #: manager, which refuses a BUY on a blocked symbol; a ``CLOSE`` never reads it.
+    fee_blocks: dict[str, FeeBlock] = Field(default_factory=dict)
     #: Realised P&L and the day it covers, as ONE value. ``None`` until the
     #: first accrual -- **absent, not zero**, and the two are different facts:
     #: absent means nothing has ever been booked, where a ``Ledger`` carrying
@@ -635,6 +646,42 @@ class Portfolio(BaseModel):
             protective_quantity=position.protective_quantity,
         )
         position.record_held(figures.held, figures.residue, figures.substep)
+        self._note_third_asset_fee(position)
+
+    def is_fee_blocked(self, symbol: str) -> bool:
+        """Whether new entries on ``symbol`` are blocked by a third-asset fee. R-OI (6)."""
+        return symbol in self.fee_blocks
+
+    def _note_third_asset_fee(self, position: Position) -> None:
+        """Block ``position``'s symbol when its entry was charged in an asset that is neither base
+        nor quote, and say so ONCE. M5o P172 (step 3(e), R-OI (6)).
+
+        *"The first third-asset fee blocks new entries on that symbol with one CRITICAL"*. Called
+        from the one derivation every settled entry passes through (opened, restored, settled late,
+        and the boot's detached basis), so no path that learns the fee can forget it. Idempotent:
+        a symbol already blocked (restored from the store, or by an earlier fill) logs nothing
+        more, which is what makes the CRITICAL one and not one per boot. The trade's own net P&L is
+        marked UNMEASURED by :meth:`unmeasured_entry_fee_assets` and is not touched here.
+        """
+        assets = self.unmeasured_entry_fee_assets(position)
+        if not assets or position.symbol in self.fee_blocks:
+            return
+        self.fee_blocks[position.symbol] = FeeBlock(
+            asset=assets[0], entry_bar_time=position.entry_bar_time
+        )
+        _log.critical(
+            "%s's entry was charged commission in %s, which is neither its base nor its quote "
+            "asset: new entries on it are BLOCKED until an operator releases the block",
+            position.symbol,
+            ", ".join(assets),
+            extra={
+                "event": "fee_asset_blocked",
+                "symbol": position.symbol,
+                "fee_assets": ",".join(assets),
+                "entry_bar_time": position.entry_bar_time.isoformat(),
+                "release": f"python scripts/release_position.py --release-fee-block {position.symbol}",
+            },
+        )
 
     def derive_held_for(self, position: Position) -> None:
         """Derive ``position``'s held figures when it is NOT inserted: the boot's detached basis.

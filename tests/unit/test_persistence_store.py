@@ -699,8 +699,11 @@ class TestThePendingClose:
         # **OVERTURNED AGAIN BY M5o P171 (H4 step 3(d), R-OI-1 (1)), quoted.** Old: `["schema"] ==
         # 10` and `s.SCHEMA_VERSION == 10`, the version M5o P170 made current. R-OI-1 (1) names
         # schema 11 and a persisted `entry_dust`, which no schema-10 build writes.
-        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 11
-        assert s.SCHEMA_VERSION == 11
+        # **OVERTURNED AGAIN BY M5o P172 (step 3(e), R-OI (6)), quoted.** Old: `["schema"] == 11`
+        # and `s.SCHEMA_VERSION == 11`, the version M5o P171 made current. R-OI (6) names a block
+        # *"persisted across restarts"*, which needs the file's `fee_blocks`: schema 12.
+        assert json.loads(path.read_text(encoding="utf-8"))["schema"] == 12
+        assert s.SCHEMA_VERSION == 12
 
     def test_a_file_written_before_the_tag_still_loads_as_a_placement(self, tmp_path: Path) -> None:
         """**THE COMPATIBILITY CLAIM, on a payload shaped like the live file.**
@@ -1120,6 +1123,8 @@ def _as_an_older_file(payload: dict[str, Any], version: int) -> dict[str, Any]:
     sale's figures flat. The caller deletes anything older that it also needs to remove.
     """
     payload["schema"] = version
+    # Schema 12 (M5o P172, R-OI (6)) added the file's `fee_blocks`; no older build wrote it.
+    payload.pop("fee_blocks", None)
     payload.pop("saved_at", None)
     payload.pop("orphan_sales", None)
     # Schema 7 (M5o P167) added the file's `dust_closes` and a position's `exited_cost`; no
@@ -1242,9 +1247,11 @@ class TestThePositionRecord:
         # moves to 11, as it has with every bump.
         # **OVERTURNED AGAIN BY M5o P171 (R-OI-1 (1)), quoted.** Old: `{"schema": 11, ...}` and
         # `match="declares schema 11"`; schema 11 is the current version now, so it moves to 12.
-        path.write_text('{"schema": 12, "pending": [], "ledger": null}', encoding="utf-8")
+        # **OVERTURNED AGAIN BY M5o P172 (R-OI (6)), quoted.** Old: `{"schema": 12, ...}` and
+        # `match="declares schema 12"`; schema 12 is the current version now, so it moves to 13.
+        path.write_text('{"schema": 13, "pending": [], "ledger": null}', encoding="utf-8")
 
-        with pytest.raises(s.StoreCorruptError, match="declares schema 12"):
+        with pytest.raises(s.StoreCorruptError, match="declares schema 13"):
             s.load(path)
 
     def test_two_position_records_for_one_symbol_are_refused(self) -> None:
@@ -1409,7 +1416,7 @@ class TestThePositionRecord:
         with pytest.raises(ValidationError):
             _position_record(settlement="settling")
 
-    def test_the_readable_versions_are_exactly_one_through_eleven(self) -> None:
+    def test_the_readable_versions_are_exactly_one_through_twelve(self) -> None:
         """THE LOADER REFUSES UNKNOWN VERSIONS (R-OD), pinned from both sides.
 
         Together with the version-12 refusal above this is the whole boundary:
@@ -1424,7 +1431,9 @@ class TestThePositionRecord:
         """
         # **OVERTURNED BY M5o P170 (H4, R-OI (2)), quoted.** Old: `== (1, 2, 3, 4, 5, 6, 7, 8, 9)`.
         # **OVERTURNED AGAIN BY M5o P171 (R-OI-1 (1)), quoted.** Old: `== (1, ..., 10)`.
-        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+        # **OVERTURNED AGAIN BY M5o P172 (R-OI (6)), quoted.** Old: `== (1, ..., 11)`, and this
+        # test was named `..._one_through_eleven` until schema 12 made that name false.
+        assert s._READABLE_SCHEMAS == (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
 
     def test_the_stored_values_are_the_enum_values(self) -> None:
         """The record stores strings and the domain holds an enum; they must agree.
@@ -1631,6 +1640,7 @@ class TestSchemaSix:
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 5  # a version-5 file keeps its schema-5 keys; only the schema-6 ones go
         payload.pop("dust_closes")  # a schema-7 key
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172)
         for entry in payload["positions"]:
             del entry["entry_dust"]  # a schema-11 key (M5o P171, H4 step 3(d))
             del entry["protective_quantity"]  # a schema-10 key (M5o P170, H4)
@@ -1661,6 +1671,7 @@ class TestSchemaSix:
         # The file and record keys that arrived at schema 7 are no part of this case: it is
         # a version-5 file carrying exactly the schema-6 keys.
         payload.pop("dust_closes")
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172)
         del payload["positions"][0]["exited_cost"]
         del payload["positions"][0]["pending_parts"]
         del payload["positions"][0]["entry_fees"]  # a schema-9 key (M5o P168, H3)
@@ -1791,6 +1802,7 @@ class TestSchemaSeven:
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 6
         payload.pop("dust_closes")
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172)
         for entry in payload["positions"]:
             entry.pop("exited_cost")
             entry.pop("pending_parts")  # a schema-8 key (M5o P168)
@@ -1898,6 +1910,7 @@ class TestSchemaEight:
         s.save(s.PersistedState(positions=(_position_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 7
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172)
         for entry in payload["positions"]:
             entry.pop("pending_parts")
             entry.pop("entry_fees")  # a schema-9 key (M5o P168, H3)
@@ -2024,6 +2037,7 @@ class TestSchemaNine:
         s.save(s.PersistedState(positions=(_position_record(),)), path)
         payload = json.loads(path.read_text(encoding="utf-8"))
         payload["schema"] = 8
+        payload.pop("fee_blocks")  # a schema-12 key (M5o P172)
         for entry in payload["positions"]:
             entry.pop("entry_fees")
             entry.pop("protective_quantity")  # a schema-10 key (M5o P170, H4)

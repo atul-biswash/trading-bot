@@ -46,6 +46,7 @@ from trading_bot.core.interfaces import RiskManager as RiskManagerPort
 from trading_bot.core.models import (
     Candle,
     Fee,
+    FeeBlock,
     Position,
     ProtectiveLevels,
     RiskDecision,
@@ -2394,6 +2395,50 @@ class TestEvaluate:
         assert assessment.intent is not None
         assert assessment.intent.quantity == D("0.749")
         assert position.quantity == D("0.75")
+
+    def test_a_buy_on_a_fee_blocked_symbol_is_refused_and_names_the_release(self) -> None:
+        """M5o P172 (R-OI (6)): the entry path refuses at its own stage, naming the cause and the
+        operator's remedy. MUTATION: do not read the block (survey `m11`)."""
+        manager, _ = build_manager()
+        portfolio = Portfolio(
+            free_quote=D("10000"),
+            fee_blocks={SYMBOL: FeeBlock(asset="BNB", entry_bar_time=NOW)},
+        )
+
+        assessment = manager.evaluate(buy("100.00"), portfolio=portfolio)
+
+        assert not assessment.approved
+        assert assessment.stage is RefusalStage.FEE_ASSET_BLOCKED
+        assert "BNB" in assessment.reason
+        assert f"--release-fee-block {SYMBOL}" in assessment.reason
+
+    def test_another_symbols_block_does_not_refuse_this_one(self) -> None:
+        """D3. MUTATION: any block refuses every symbol (survey `m5`)."""
+        manager, _ = build_manager()
+        portfolio = Portfolio(
+            free_quote=D("10000"),
+            fee_blocks={"ETHUSDT": FeeBlock(asset="BNB", entry_bar_time=NOW)},
+        )
+
+        assessment = manager.evaluate(buy("100.00"), portfolio=portfolio)
+
+        assert assessment.approved
+
+    def test_a_close_on_a_fee_blocked_symbol_is_approved(self) -> None:
+        """D4: an exit is never refused by the block. MUTATION: a CLOSE reads it (survey `m12`)."""
+        manager, _ = build_manager()
+        portfolio = Portfolio(
+            free_quote=D("0"),
+            positions={SYMBOL: long_position(quantity="0.75")},
+            fee_blocks={SYMBOL: FeeBlock(asset="BNB", entry_bar_time=NOW)},
+        )
+
+        signal = Signal(symbol=SYMBOL, action=SignalAction.CLOSE, price=D("123.45"), timestamp=NOW)
+        assessment = manager.evaluate(signal, portfolio=portfolio)
+
+        assert assessment.approved
+        assert assessment.intent is not None
+        assert assessment.intent.side is OrderSide.SELL
 
     def test_close_with_nothing_open_is_refused(self) -> None:
         manager, _ = build_manager()

@@ -181,6 +181,7 @@ from trading_bot.core.interfaces import (
 )
 from trading_bot.core.models import (
     Fee,
+    FeeBlock,
     PendingBooking,
     PendingPart,
     Position,
@@ -887,6 +888,20 @@ def _closed_dust_records(
             )
         )
         not in held
+    )
+
+
+def _fee_block_records(portfolio: Portfolio) -> tuple[store.FeeBlockRecord, ...]:
+    """The portfolio's third-asset fee blocks in the store's shape, in symbol order. M5o P172.
+
+    LIVE from the portfolio like the ledger, because a block is written by whichever path settles
+    an entry (the executor, the driver, the boot) and none of them goes through a writer of the
+    root's. A block this process never wrote and the file held at boot is restored into the
+    portfolio first, so it rides every save and no save can clear one.
+    """
+    return tuple(
+        store.FeeBlockRecord(symbol=symbol, asset=block.asset, entry_bar_time=block.entry_bar_time)
+        for symbol, block in sorted(portfolio.fee_blocks.items())
     )
 
 
@@ -3131,6 +3146,8 @@ async def _resolve_restored(
         dust_closes=(() if restored is None else restored.dust_closes)
         + tuple(boot_dust)
         + _closed_dust_records(portfolio),
+        # M5o P172 (R-OI (6)): the third-asset fee blocks ride every save, live from the portfolio.
+        fee_blocks=_fee_block_records(portfolio),
     )
     store.save(state)
     _log.info(
@@ -3447,6 +3464,14 @@ async def live_system(
         portfolio.lot_steps = {
             symbol: context.symbol_info.effective_step_size for symbol, context in pairs.items()
         }
+        # M5o P172 (step 3(e), R-OI (6)): the third-asset fee blocks the file holds, restored
+        # BEFORE any record so a restored position that reveals the same fee finds its symbol
+        # already blocked and says nothing a second time. Only the operator releases one.
+        if restored is not None:
+            portfolio.fee_blocks = {
+                block.symbol: FeeBlock(asset=block.asset, entry_bar_time=block.entry_bar_time)
+                for block in restored.fee_blocks
+            }
         # P-3k's BOOT RESOLUTION (C32a): RESOLVE THE RECORDS, before both
         # snapshots, so each can exclude what was restored. The order-list
         # read is the boot's only one; the live-list snapshot reuses it.
@@ -3738,6 +3763,7 @@ async def live_system(
                         orphan_sales=tuple(orphan_records),
                         dust_closes=tuple(dust_records)
                         + _closed_dust_records(portfolio, held=dust_records),
+                        fee_blocks=_fee_block_records(portfolio),
                     )
                     store.save(persisted)
 
@@ -3861,6 +3887,7 @@ async def live_system(
                         orphan_sales=tuple(orphan_records),
                         dust_closes=tuple(dust_records)
                         + _closed_dust_records(portfolio, held=dust_records),
+                        fee_blocks=_fee_block_records(portfolio),
                     )
                     store.save(persisted)
 

@@ -298,6 +298,11 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="read the venue (GET only) and print what the boot would decide",
     )
+    parser.add_argument(
+        "--release-fee-block",
+        action="store_true",
+        help="remove the symbol's third-asset fee block (M5o P172, R-OI (6)) and nothing else",
+    )
     return parser
 
 
@@ -315,10 +320,81 @@ def main(
 
     try:
         with acquire(DEFAULT_LOCK_PATH):
+            if args.release_fee_block:
+                return _release_fee_block(symbol, path, input_fn, clock)
             return _release(symbol, path, args.preview, input_fn, client_factory, clock)
     except InstanceLockedError as exc:
         print(f"REFUSED: the bot's instance lock is held, so nothing was changed.\n{exc}")
         return 1
+
+
+def _release_fee_block(
+    symbol: str, path: Path, input_fn: Callable[[str], str], clock: Callable[[], datetime]
+) -> int:
+    """Remove ONE symbol's third-asset fee block and nothing else. M5o P172 (R-OI (6)).
+
+    *"Blocks new entries on that symbol with one CRITICAL until the owner resolves the account
+    setting."* The block is the bot's refusal to enter a symbol whose commission was charged in
+    BNB (or any asset that is neither base nor quote); this is the operator's one way to lift it,
+    under the instance lock the bot also takes, with the typed-symbol confirmation of
+    :func:`_release`. **It touches no position, placement, close or ledger record.** A position
+    still open whose entry carried the fee re-blocks its symbol at the next boot, because the fee
+    is on the record; the tool says so when it finds one.
+    """
+    try:
+        state = store.load(path)
+    except store.StoreCorruptError as exc:
+        print(f"REFUSED: the store is corrupt, so nothing was changed.\n{exc}")
+        return 1
+    if state is None:
+        print(f"REFUSED: there is no store at {path}. Run this from the clone's root.")
+        return 1
+    blocks = [block for block in state.fee_blocks if block.symbol == symbol]
+    if not blocks:
+        print(f"REFUSED: the store at {path} holds no fee block for {symbol}. Nothing was changed.")
+        return 1
+    for block in blocks:
+        print(f"--- fee block {symbol}: commission charged in {block.asset} ---")
+        print(block.model_dump_json(indent=2))
+    still_open = [
+        record.symbol
+        for record in state.positions
+        if record.symbol == symbol
+        and record.entry_fees is not None
+        and any(fee.asset == blocks[0].asset for fee in record.entry_fees)
+    ]
+    if still_open:
+        print(
+            f"NOTE: {symbol} still has an open position whose entry carried that fee, so the "
+            "next boot blocks it again. Release it after the position has closed."
+        )
+    try:
+        answer = input_fn(f"Type the symbol {symbol} to release its fee block: ")
+    except EOFError:
+        answer = ""
+    if answer != symbol:
+        print("ABORTED: the symbol was not typed exactly. Nothing was changed.")
+        return 1
+    before = _sha256(path)
+    kept = tuple(block for block in state.fee_blocks if block.symbol != symbol)
+    store.save(state.model_copy(update={"fee_blocks": kept}), path, keep_saved_at=True)
+    after = _sha256(path)
+    line = (
+        f"{clock().isoformat()} released fee block symbol={symbol} asset={blocks[0].asset} "
+        f"store_sha256_before={before} store_sha256_after={after}"
+    )
+    try:
+        RELEASE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(RELEASE_LOG_PATH, "a", encoding="utf-8", newline="") as handle:
+            handle.write(line + "\n")
+    except OSError as exc:
+        print(
+            f"RELEASED the fee block for {symbol}, BUT the release log could not be written "
+            f"({exc}). Record this by hand: before={before} after={after}"
+        )
+        return 3
+    print(f"RELEASED the fee block for {symbol}.\n{line}")
+    return 0
 
 
 def _release(

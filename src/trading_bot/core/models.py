@@ -870,6 +870,21 @@ class OrphanSale(_Frozen):
     order_time: datetime
 
 
+class FeeBlock(_Frozen):
+    """A symbol whose entries are blocked because a fill was charged in a third asset. R-OI (6).
+
+    *"The authority on fee mode is the settled fill's fee asset: the first third-asset fee blocks
+    new entries on that symbol with one CRITICAL until the owner resolves the account setting."*
+    ``asset`` is the fee's asset (BNB when the account pays commission in it) and
+    ``entry_bar_time`` the bar of the entry whose settlement carried it, which is the best
+    restart-stable instant the domain has (``Portfolio`` never reads a clock). **PERSISTED**
+    (schema 12) and released only by the operator, so a restart cannot quietly clear it.
+    """
+
+    asset: str
+    entry_bar_time: datetime
+
+
 class DustClose(_Frozen):
     """A remainder the bot closed as DUST, handed to the composition root to be persisted. R-OH-1 (5).
 
