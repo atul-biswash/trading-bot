@@ -11301,3 +11301,85 @@ Counts are re-derived at each commit's green baseline and bind (`M5e-051`). Abst
 - `M5o-346`: H4(b) and H5 are worked by hand to the same `-27.11784` by two routes (a dust close of the remainder, and a complete protective fill against held), because the entry cost is allocated exactly in both. REASONED.
 - `M5o-347`: section 122's meaning of `entry_dust` (the sub-step remainder) is superseded by R-OI-1 (4)'s (the residue); the sub-step base is persisted nowhere at 3(d). REASONED.
 - `M5o-348`: twenty-eight mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
+
+## 133. M5o P171 H4, step 3(d): what was built, the surveys, and what the review should read (P171 C7)
+
+Written at HEAD `047ebb1`. A docs-only record of section 132's prediction against what the four code commits did. Every figure below is read from a gate log or a survey output in this session's scratchpad, not remembered. **No venue write was made; the OCO wire is UNMEASURED.**
+
+### 1. The commits
+
+| # | SHA | Subject | Gate (bare, testnet slots blanked) |
+|---|---|---|---|
+| T | `7919208` | the commission-rate refresh moves to a timer task, with a 24-hour alarm | 6095 to 6102 passed, 4 skipped |
+| B | `d591fd4` | the held quantity of an entry, derived once, and the residue persisted at schema 11 | 6136 passed, 4 skipped; mypy 139 files |
+| C | `abd2e3a` | every SELL site sells what the account holds | 6158 passed, 4 skipped; ruff format 285, mypy 139 |
+| D | `047ebb1` | a position whose legs rest for more than it holds is re-protected at held, or sold | 6212 passed, 4 skipped; ruff format 287, mypy 140 |
+
+Commit C's first gate run was stopped when a test was added mid-run and re-run on the final bytes (the gate must run on the bytes committed); commit D's first run failed one test (finding `M5o-362`), a second was stopped to correct docstrings the commit made false, and the third is the committed gate, so D started three gates and two finished.
+
+### 2. The sites, as built
+
+| # | Site | Reads now | Pinned by |
+|---|---|---|---|
+| 2 | `CLOSE` intent, `risk/manager.py` | `position.sellable_quantity` | `test_close_sells_the_held_quantity_when_a_base_fee_was_taken`; survey `c18` |
+| 3 | close record, `_execute_close` | `sellable_quantity`, or `min(bought, floor(free base))` while the entry is `PENDING_SETTLEMENT` | `TestTheSaleIsWhatTheAccountHolds`; `c22`, `c3`, `c4`, `c5`, `c8` |
+| 4 | close `MARKET` sell, `_sell_and_book` | the close record's quantity, else `sellable_quantity` | the same class; `c1` |
+| 5 | remainder sale | `plan_remainder(position.sellable_quantity)` | `TestTheRemainderIsWhatTheAccountHolds`; `c15` |
+| 7 | dust close | `dust = position.sellable_quantity` | the same class; `c16` |
+| 9 | completeness, `classify_bookability` | `filled == position.sellable_quantity` | `TestCompletenessIsExitedEqualToHeld`; `c9` |
+| 10 | boot fills, `restoration._decide` | a protective leg is whole at `_held_total` | `TestARecordWhoseEntryPaidABaseFee`; `c14` |
+| 11 | boot base needed, partial remainder | `_held_total - exited` | the same class; `c13`, `c14b` |
+| -- | boot close record | compared with `_held_total` | the same class; `c12` |
+| -- | leg report, `_confirm_protective_legs` | `position.protective_quantity` when set | `test_a_netted_leg_that_filled_in_full_plans_already_closed_not_halt`; `c17` |
+| -- | the legs' generation (reconciliation pass, close confirm) | `list_generation(position)`, parsed from the list id | `d6`, `d6b` |
+| -- | forced close, held unknown | bounded `get_balances` before the cancel | `c3` to `c8`, `c19`, `c20` |
+
+### 3. Fixtures H1 to H10, against section 132
+
+| # | Predicted | Built as | Status |
+|---|---|---|---|
+| H1 | no correction; SELLs equal `P` | `test_h1_an_exact_fee_leaves_the_legs_as_placed`; B's `test_h1_*` derivation | pinned. The `+21.95304` close figure is NOT asserted end to end |
+| H2 | cancel, re-place at `0.01227` with generation 1, attempt 2 lands | `test_h2_*`: calls, ids, quantity, list id, venue id, `protective_quantity`, `entry_dust 0` | pinned |
+| H3 | three failures, `MARKET` sell of `0.01227`, realised `-15.63933` | `test_h3_*`: exactly three attempts, one sale of `0.01227`, ledger `-15.63933` | pinned, figure included |
+| H4 | residue, nothing placed; `+10.49451` close; stop-fill partial then dust, `-27.11784` | `test_h4_*` (nothing placed); B's residue derivation | **the two realised figures are NOT asserted end to end**: the pieces are (the part books, the dust figure), the sum is not |
+| H5 | complete protective fill against held, `-27.11784` | B's `test_h5_*`; restoration `test_a_protective_leg_that_filled_what_was_held_is_the_whole_exit` | the derivation and the boot decision are pinned; the live reconciler booking and its figure are **not** |
+| H6 | held unknown sells `0.01228`; booking waits | `test_an_unknown_held_sells_the_free_base_floored_to_the_step_before_the_cancel` | the quantity and its order are pinned; **that booking waits is not asserted** (`M5o-358`) |
+| H7 | restart with residue and protective quantity persisted | B's boot test, fixture strengthened at the survey halt | pinned |
+| H8 | a netted leg reads as fully executed | `test_a_netted_leg_that_filled_in_full_plans_already_closed_not_halt` | pinned |
+| H9 | zero rate reads as before | `test_a_zero_rate_position_is_sold_at_exactly_what_it_bought`; `..._is_never_corrected`; B's `test_h9_*` | pinned |
+| H10 | a BNB fee takes nothing from base | B's `test_h10_*` | derivation only; no executor-level BNB fixture |
+
+### 4. Surveys (worktree, detached, import proof printed and read, baseline taken, every restore SHA-equal)
+
+- **T** (`7919208`): 7 mutations, 7 MATCH (baseline 407 passed).
+- **B** (`d591fd4`): the first survey **HALTED at `b12`** (predicted 6, observed 5, FEWER). Cause: the boot test's stored record carried the derived `entry_dust`, so a derivation that wrote only `entry_held` left it equal; fixed by a stale stored value (`M5o-353`). **Re-surveyed on `abd2e3a`'s tree, 15 mutations, no FEWER and no halt**: 8 MATCH, 7 MORE (`b1`, `b2`, `b3`, `b8`, `b13`, `b14`, and the added `b15`, whose predicted set was empty by declaration and which killed 8, all in tests of a zero fee on a quantity off the lot step). `b14` killed 18 against a predicted 2, the widest reach recorded; each extra kill is a test that reads `sellable_quantity` through the boot.
+- **C** (`abd2e3a`): 20 mutations. 19 MATCH, 1 MORE (`c2`, predicted 8, observed 10: two boot and open tests read `sellable_quantity` too). **The first run HALTED at `c3`** on an instrument defect, not a missing kill: a parametrised test is reported by its id, the prediction named the bare function, and the kill (`[below-one-step]`) arrived under its id. The spec was corrected to name parametrised ids and the survey re-run from `c1`.
+- **D** (`047ebb1`): 22 mutations (`d1` to `d22`, no `d16`, with `d6b`). 20 MATCH, 2 MORE (`d6`, one more reader of the generation in the driver's entry-read test; `d21`, one more test that asks a plan of a position needing none). **Two instrument halts first**: the labels `d4` carried a colon, which cannot name a snapshot file on Windows (the same fault the `b15` label hit), and `d5`'s parametrised ids were named by their labels where pytest names them `held1-...`. Neither was a missing kill. **No FEWER in any final survey.**
+- **Not mutated, declared**: `d16` (an OCO placed with no target) is not expressible as a mutation, because `plan.oco is None` makes the loop's argument `None` and the failure is a crash, not an assertion; the stop-only path is pinned by `test_a_stop_only_position_has_no_oco_and_sells_what_is_held` and by `d3`/`d12`. `d4` as the section named it (reuse generation 0) is unconstructable: `OcoOrderListRequest.generation` is `ge=1`, pinned by `test_generation_zero_is_refused`; the survey ran `+2` instead.
+
+### 5. The arming audit, per commit
+
+`scripts/check_arming_conditions.py` over `docs/NEXT_MILESTONE.md`, `CLAUDE.md`, `docs/QB_ESCALATION.md`, `docs/QC_PROTECTIVE_ORDERS.md`, `docs/M5_NUMBERS.md` and `docs/M5O_CHARTER_DRAFT.md`.
+
+| Commit | Condition naming an edited symbol | Outcome |
+|---|---|---|
+| T | `ReconciliationDriver.__call__` | read, annotated at that commit (about its CALLERS, unchanged) |
+| B | `store.save` / `PersistedState`; what `PersistedState` persists; `_persist_pending` / `_persist_ledger` | three annotations in `docs/NEXT_MILESTONE.md` |
+| C | "whoever next edits the abandoned-after-cancel branch in `_execute_close`" | REAFFIRMED: the method is edited above the cancel, the branch is not. The `_records` single-element-unpack and `Portfolio`-state conditions were read and are not met by the new tests |
+| D | "whoever next edits the call cap in `reconcile_open_positions`"; `CLAUDE.md`'s "whoever next edits `build_placement` to place protective legs outside one OTOCO/OCO/OTO order list" | both REAFFIRMED. **`M5e-031`'s condition, "the first re-placement arms it", fired and is discharged by this commit**: `_NO_GENERATION_SOURCE` is gone and the generation is parsed |
+
+### 6. What 3(d) changes in 3(e)'s scope
+
+1. **The sub-step base is persisted nowhere.** `entry_dust` is the residue over the protective quantity; the base a fee leaves beneath the lot step (`0.000008` at H5) is neither held nor persisted, so 3(e)'s base reconciliation will see it as an unexplained balance. Unruled: does 3(e) persist it?
+2. **A forced close that sold `S` below bought** (held unknown) is compared with `sellable_quantity`, which is `quantity` while the entry is unsettled, so its completeness reads PARTIAL and it books through the existing partial and pending paths (`M5o-358`). Not exercised end to end.
+3. **The third-asset block** (a BNB fee) is untouched: held equals executed, residue is the whole difference to the protective quantity, and nothing places or sells for it.
+4. **The affordability allowance** is untouched: the entry is still sized and debited for the ordered quantity.
+5. **Stop-only positions are sold, not re-protected** (`M5o-361`), so a take-profit-off configuration loses its trade when the fee exceeds the prediction. The owner's question is in `execution/correction.py`'s module docstring and commit `047ebb1`'s body.
+6. **A crash between the cancel and a landed placement** leaves no legs; the boot restores it as cancelled protection with the base free and sells it (`M5o-363`).
+
+### 7. Findings recorded by this section
+
+- `M5o-365`: the three final surveys (C, D and B's re-run) end with no FEWER; the four halts met on the way were two instrument defects (a Windows-invalid label, parametrised ids named by function) and one test defect (B's fixture, `M5o-353`). MEASURED.
+- `M5o-366`: H4's two realised figures (`+10.49451`, `-27.11784`) and H1's `+21.95304` are not asserted end to end by any test; their parts are. UNMEASURED as a whole, and the section's own arithmetic stands as REASONED.
+- `M5o-367`: the forced close with held unknown asserts the sold quantity and the order of the balance read, not that booking waits. REASONED.
+- `M5o-368`: `CLAUDE.md`'s live-trading block still quotes `quantity=position.quantity,` and `if filled_quantity != position.quantity:` as the tree's exit sizing and completeness test; locked text this step may not edit, reported at `abd2e3a` (`M5o-357`) and left standing. MEASURED.
