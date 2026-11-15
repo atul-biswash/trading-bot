@@ -2786,6 +2786,13 @@ indexed below.
 
 *Arming condition:* **whoever next edits `store.save` or `PersistedState` in `persistence/store.py`, or the instance lock's path handling in `utils/instance_lock.py`, which `scripts/release_position.py` and `scripts/normalize_ledger_exponents.py` reuse.**
 
+> **FIRED AT M5o P172 (H4 step 3(e), commit `59f97fb`) AND REAFFIRMED.** `PersistedState` gains `fee_blocks` and the schema moves
+> 11 to 12 (a symbol blocked by a third-asset commission is persisted until the operator releases it). `store.save` and the
+> instance lock are untouched. `scripts/release_position.py` gains `--release-fee-block`, which takes the SAME lock through the
+> same `acquire` and saves through `store.save(..., keep_saved_at=True)`; `scripts/normalize_ledger_exponents.py` is unchanged and
+> still compares the file's schema with `store.SCHEMA_VERSION`. Both are pinned by `TestReleasingAFeeBlock` and by the older-version
+> builders' new `fee_blocks` strip. **What survives:** the item entire.
+
 > **FIRED AGAIN AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED.** A position record gains `entry_dust` (the residue) and the
 > schema moves 10 to 11, the loader refusing any other version as before. `store.save` and the instance lock are untouched, and
 > neither tool is changed: both still save through `model_copy`, which carries the new field, and the normaliser still compares
@@ -2862,6 +2869,15 @@ P-3k is closed by the owner's ruling at P87, and three things it records stay tr
 > to `REMAINDER_ATTEMPT_LIMIT`, in memory only, so a restart is a retry.
 
 *Arming condition:* **whoever next changes what `PersistedState` in `persistence/store.py` persists, or `_snapshot_unmanaged_holdings` or `_snapshot_live_order_lists` in `engine/modes.py`, which are `live_system`'s boot reconciliation.**
+
+> **FIRED TWICE MORE AT M5o P172 (H4 step 3(e)), AND REAFFIRMED BOTH TIMES.** Commit `0f6f917` (the sub-step dust) changes what the
+> file's `dust_closes` holds without changing the record's shape: the sub-step base of every closed position, `reason`
+> `entry_fee_sub_step`, `realised` zero, written by `Portfolio` and merged into every save by `_closed_dust_records`. Its own message
+> said no condition fired and that was wrong; this is the correction (`M5o-386`). Commit `59f97fb` adds `fee_blocks` (schema 12). The
+> boot now also restores the blocks into the portfolio BEFORE any record, and **derives the held quantity of the boot's detached
+> basis** (`_settle_boot_exit` calls `Portfolio.derive_held_for`), which fixed a boot refusal for an exit that filled while the bot was
+> down against an entry whose commission came out of the base (`M5o-377`). Neither snapshot function is edited. **What survives:** the
+> item entire.
 
 > **FIRED AGAIN AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED.** The commit changes what `PersistedState` persists (a position
 > record gains `entry_dust`; schema 10 to 11). **What it changes at the boot that the bullets below do not describe:** the root sets
@@ -3219,6 +3235,11 @@ hand, and nothing on disk records that it was ever held or deferred.
 > is re-derived from the venue's fills at each boot.
 
 *Arming condition:* **whoever next edits `PendingCloseRecord` in `persistence/store.py` or `_persist_pending` in `engine/modes.py`.**
+
+> **FIRED AT M5o P172 (commits `0f6f917` and `59f97fb`) AND REAFFIRMED BY CONTENT.** `_persist_pending` now writes
+> `dust_closes=tuple(dust_records) + _closed_dust_records(portfolio, held=dust_records)` and `fee_blocks=_fee_block_records(portfolio)`,
+> both read LIVE from the portfolio. `PendingCloseRecord` is untouched. **What survives:** nothing on disk records WHY a position was
+> held, and a hold is still re-derived from the venue's fills at each boot. The condition stays armed.
 
 > **ANNOTATED AT M5o P167 (C3, R-OH-1): THIS CONDITION FIRED AND IS REAFFIRMED BY CONTENT.** `_persist_pending` (the closure in
 > `live_system`) now writes `dust_closes=tuple(dust_records)` beside `orphan_sales`, from a list the root seeds from the file and
@@ -3674,6 +3695,13 @@ gate by the owner's P87 ruling: marked for review before live trading.
 > base-asset entry fee out of the quantity, in `calculate_position_size` and `build_placement`, which the live-trading block
 > still waits on together with the fee capture (every commission in every capture is zero).
 >
+> **ANNOTATED AT M5o P172 (H4 step 3(e), commit `5a8ff95`, R-OI (7)): ITEM (2) JUST ABOVE IS DISCHARGED FOR A QUOTE-ASSET COMMISSION.**
+> *"The open debit can raise after the order filled if the free balance is within one entry fee of the cost"* (`M5o-259`) is closed by
+> the affordability check holding back `rate x cost`: a free balance within the commission of the cost is refused at `UNAFFORDABLE`
+> before the order is sent. **What survives:** the debit is still the cost alone (the allowance is a hold-back and not a charge);
+> an unavailable rate reads as zero there and is refused at placement as `no_commission_rate`; and a BASE-asset commission is netted
+> from the quantity, never from the balance. The arming condition fired and is discharged.
+>
 > **ANNOTATED AT M5o P170 (C2, R-OH-3, R-OI): ITEMS (2), (3) AND (4) JUST ABOVE ARE SUPERSEDED BY RULINGS, AND STAY STANDING AS
 > THE RECORD OF THE TREE AT P168.** The owner's R-OH-3 (`docs/M5O_CHARTER_DRAFT.md` section 19), verbatim: *"A part-sold record
 > whose remainder base is zero at boot is held for the operator with one CRITICAL, not classified Gone: the base left by a route
@@ -3785,6 +3813,12 @@ restored placements it does not write them back (`M5l-128`). The carry itself,
 *Arming condition:* **whoever next changes what `_persist_pending` or
 `_persist_ledger` writes in `engine/modes.py`.** A docstring correction is not
 that.
+
+> **FIRED AT M5o P172 (commits `0f6f917` and `59f97fb`) AND REAFFIRMED BY CONTENT.** Both closures gain what every save now carries
+> from the portfolio, live: the sub-step dust of the positions it has closed (skipping a record the closure's seed already holds,
+> because the boot's own save writes the boot-booked exits' dust) and the third-asset fee blocks. The carry itself,
+> `pending=persisted.pending`, is untouched. **What survives:** the item entire, and the live reads (ledger, history, positions,
+> orphan sales, dust) that every save carries.
 
 > **FIRED AT M5o P171 (H4 step 3(d), commit B) AND REAFFIRMED BY CONTENT.** The position record `_persist_pending` writes
 > through `_to_position_record` now carries `entry_dust` (the residue, schema 11), and the record conversion for a held

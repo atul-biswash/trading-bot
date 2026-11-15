@@ -11468,3 +11468,93 @@ Counts are re-derived at each commit's green baseline and bind (`M5e-051`). A pr
 - `M5o-371`: the closed record for sub-step dust is read as the existing `dust_closes` list, so no schema bump is needed for (b); (d) alone bumps to 12. REASONED.
 - `M5o-372`: expected base is `sellable_quantity` plus sub-step plus persisted closed dust plus unmanaged holdings, and `entry_dust` (the residue) is NOT added, because it is part of held and adding it would count it twice. REASONED.
 - `M5o-373`: nineteen mutations are predicted by fixture before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
+
+## 135. M5o P172 H4, step 3(e): what was built, the surveys, and what is still unmeasured at a venue (P172 C8)
+
+Written at HEAD `5a8ff95`, against section 134's predictions. A docs-only record. Every figure is read from a gate log or a survey output of this session. **No venue write was made in step 3(e) or in 3(d); the one OTOCO probe of P170 (section 125) remains the only write this milestone has made.**
+
+### 1. The commits
+
+| Step | SHA | Subject | Gate (bare, testnet slots blanked) |
+|---|---|---|---|
+| docs | `7e84fb6` | R-OI-2 recorded; CLAUDE.md's two code quotations annotated | exempt (R-DQ) |
+| docs | `ff8e96c` | section 134: the predictions, before any code | exempt |
+| (a) | `28ad7d3` | a forced close with held unknown books as a complete sale; the end-to-end sums | 6224 passed, 4 skipped |
+| (b) | `0f6f917` | the sub-step base on the closed record; the boot judges its exits against held | 6241 passed |
+| (c) | `659cc67` | the account's base against the books, hourly and after each exit | 6266 passed |
+| (d) | `59f97fb` | the third-asset fee block, schema 12 | 6293 passed |
+| (e) | `5a8ff95` | affordability holds back rate x cost | 6298 passed; ruff format 291, mypy 141 |
+
+### 2. Two defects the tests found, both fixed in the commit that found them
+
+- **(a), `M5o-374`.** A forced close with held unknown sold below the bought quantity and the booking guard HELD the position as a partial sale (`close_settlement_held`, a `CRITICAL`): `classify_bookability` and `Portfolio.record_pending_booking` both compared the sale with the BOUGHT quantity while the entry was unsettled. `Position.completeness_quantity` (the sale's own intent while held is `None`, else held less sold) is what both read now. Found by fixture A4. Section 133 had called it `M5o-358` (REASONED); it is now MEASURED.
+- **(b), `M5o-377`.** An exit that filled while the bot was down, against an entry whose commission came out of the base, REFUSED THE BOOT: `_settle_boot_exit` judged it against a detached position whose held was never derived, so a stop that sold everything the account held read PARTIAL. `Portfolio.derive_held_for` and one call in `_settle_boot_exit`. Found by the root-level dust test. It had existed since `abd2e3a`.
+
+### 3. The sums, as the tests reproduce them
+
+| # | Section 134 | Reproduced by | Result |
+|---|---|---|---|
+| A1 | `+21.95304` | `TestTheHeldSumsEndToEnd` | **`+21.95304`** |
+| A2 | `+10.49451` | the same | **`+10.49451`** |
+| A3 | `-25.51784` then `-1.6`, `-27.11784` | `TestTheStopFillSumsEndToEnd` (ledger and executor), and the driver's half in its own numbers | **`-27.11784`**; the driver half books its part at `-24.56` against a zero-fee stub |
+| A4 | the forced close sells `0.01228`, nothing booked | the same class | sold `0.01228`; a pending booking of `970.12`; ledger `None`; `free_quote` unmoved |
+| A5 | `-14.85012` | the driver module, in ITS numbers (`0.00099` for `46.53` against `46.99`) | **`-0.46`**, the ledger `0.54`, the proceeds credited once; **holds the sum and not the held figure, declared** |
+| A6 | the crash through boot sells held | `test_a6_*` in `test_modes.py` | sold **`0.023`** at the boot's step of `0.001`; realised **`-55.646772`** |
+
+The A5 figure differs from section 134's because the driver module's fixtures are not BTCUSDT at `0.0123`; the arithmetic is the same shape and was worked by hand before the test.
+
+### 4. Fixtures, step 3(e)
+
+| # | Fixture | Test | Status |
+|---|---|---|---|
+| B1 | a close writes the sub-step dust | `test_substep_dust.py` (14), `test_b3_*` at the root | pinned |
+| B2 | a schema-11 file loads; a schema-13 file is refused | `TestTheDustSurvivesTheStore`, `TestSchemaTwelve` | pinned |
+| C1 to C6 | match; transient; persistent; dust explains; mid-exit skipped; never an action | `test_base_reconciliation.py` (24) | pinned; the CRITICAL fires once on the third consecutive check and not again until a match |
+| D1 to D4 | BNB on an entry; the block survives a restart; the other pair unaffected; an exit still allowed | `test_fee_block.py` (15), three manager tests, two root tests, five release-tool tests | pinned |
+| E1, E2 | free at cost refused at a non-zero rate and allowed at zero; free at cost plus allowance allowed | four manager tests and one root test | pinned from both sides of the boundary |
+
+### 5. Surveys (detached worktree, import proof read, baseline taken, every restore SHA-equal)
+
+- **(a)** 10 mutations, 10 MATCH.
+- **(b)** 12 mutations, 11 MATCH, 1 MORE: `j4` (a zero-quantity dust record), predicted as a crash because `DustClose` refuses `quantity <= 0`, was counted a kill.
+- **(c)** 17 mutations, 13 MATCH, 4 MORE (`k1`, `k2`, `k11`, `k19`, each by one test that reads the figure through another route). **`k18` (leave the loop task running at teardown) was dropped: it cannot be measured, because the root's teardown awaits a task it never cancelled and the test hangs for ever by design.** The harness buffered its output, so a hang looked like a survey stalled at `k10`; the re-run used `PYTHONUNBUFFERED`. The first run's `k1` to `k10` (at `659cc67`) and the re-run's (at `59f97fb`) agree.
+- **(d)** 15 mutations, 14 MATCH, 1 MORE (`m9`). **Not run, declared:** a late-settlement mutation and a "CLOSE reads the block" mutation, because the first passes through the same function as `m7` and the second is a branch that returns before the block is consulted.
+- **(e)** 7 mutations, 7 MATCH.
+
+No final survey of step 3(e) reports a FEWER, and none halted on a missing kill. The halts on the way were `k18`'s hang and the instrument faults of section 133's kind (a parametrised id).
+
+### 6. Arming audit, per commit
+
+| Commit | Condition (`docs/NEXT_MILESTONE.md`) | Outcome |
+|---|---|---|
+| (a) | the abandoned-after-cancel branch in `_execute_close` | REAFFIRMED (the method is edited above the cancel) |
+| (b) | what `PersistedState` persists; `_persist_pending`; what the closures write | **FIRED and NOT annotated at the time** (its message said none fired). Annotated now, `M5o-386` |
+| (c) | none new | the closures' dust line was already annotated above |
+| (d) | `store.save`/`PersistedState`; what `PersistedState` persists; `_persist_pending`; the closures | FIRED, annotated now |
+| (e) | the affordability check in `RiskManager.evaluate` (`M5o-259`) | FIRED and DISCHARGED for a quote-asset commission |
+
+### 7. EVERY M5o BEHAVIOUR STILL UNMEASURED AGAINST A REAL VENUE (for H7's design)
+
+Every commission any capture holds is zero (section 120), so the whole fee surface is unmeasured with a non-zero amount. Grouped by what a measurement would have to observe:
+
+1. **A BUY's commission taken from the base asset.** That it happens, by how much (the rate endpoint's taker total against the settled fee), and what the account then holds. Everything in H4 rests on it: held, the protective quantity, the residue, the sub-step.
+2. **A protective leg or a sale larger than the base held.** What the venue answers (the code, the message), and whether a triggered stop is rejected, partly filled or accepted. The correction exists to avoid it and has never seen it.
+3. **`pendingQuantity` below `workingQuantity`: acceptance is MEASURED (section 125); activation is not.** Whether the pending legs activate at that quantity after the working leg FILLS.
+4. **The OCO placement (`POST /api/v3/orderList/oco`).** Its parameter set, its acceptance, the legs' statuses and ids on the response, whether a duplicate list client id is refused with `-2010` as an OTOCO's is, and whether one leg's fill expires its sibling (OBSERVED for an OTOCO only, `M5k-080`).
+5. **The cancel-then-re-place window.** What the venue reports for a list cancelled and not yet replaced, and a restart inside it (the boot's `RestoreAndClose`, `M5o-363`).
+6. **Free and locked base while a protective leg rests**, which the base reconciliation sums as `free + locked`. Whether a resting stop locks the base, and whether a balance reads exactly at the venue's eight decimals after a fill.
+7. **A commission in BNB, and the account's fee mode.** What a BNB-paid entry's `myTrades` carries (`commissionAsset`), whether the rate endpoint's `discount` changes the predicted rate, and what `unmeasured_entry_fee_assets` sees. The block's detection is tested against scripted fills only.
+8. **`MARKET_LOT_SIZE` against a triggered stop** (Q-C section 10), still open.
+9. **The bounded `get_balances`.** That `requests_params` and one attempt behave as `get_my_trades`'s do, and what a forced close with held unknown reads from a real account.
+10. **A partial protective fill of a netted leg at the venue** (U10's shape with a base fee): the remainder, the dust decision and the part's booking, on a real list.
+11. **A quote-asset commission on an entry** and the affordability allowance: what the venue charges beyond the order's cost, and whether the debit then fits.
+
+H7's design should treat items 1, 2 and 4 as the ones every other behaviour depends on, and 7 as the one the block is useless without.
+
+### 8. Findings recorded by this section
+
+- `M5o-391`: step 3(e) is five code commits and two docs commits; the first test found a defect (`M5o-374`) and the second code commit's root test found another (`M5o-377`). MEASURED.
+- `M5o-392`: the survey harness buffers its output, so a hung mutation looks like a stalled survey; a mutation that leaves a never-cancelled task for the root to await hangs the test and cannot be surveyed (`k18`). The harness should print a per-mutation start line, flushed. MEASURED.
+- `M5o-393`: survey (c) was run twice, at `659cc67` and at `59f97fb`; the first run's ten results and the second's agree. MEASURED.
+- `M5o-394`: several shell calls that wrote no file content were made across steps 3(d) and 3(e) (empty or read-only heredocs and no-op `sed -i` on `/dev/null`; the exact count was not kept, and `M5o-356`, `M5o-364`, `M5o-387` and `M5o-390` each record the ones noticed at the time), plus one refused by the permission classifier before it ran (`M5o-380`); none edited a file. MEASURED.
+- `M5o-395`: the list of what is unmeasured at a venue (section 7) is the input H7's design was waiting for. REASONED.
