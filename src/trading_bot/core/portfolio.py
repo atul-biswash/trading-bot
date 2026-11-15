@@ -36,6 +36,7 @@ read; passing them in keeps equity a pure calculation over numbers.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_CEILING, Decimal
@@ -449,6 +450,12 @@ class Portfolio(BaseModel):
     #: (which the boot's own list already carries from before), where the base reconciliation
     #: reads it. Empty for a portfolio built at a zero fee, which is every portfolio before H4.
     closed_dust: list[DustClose] = Field(default_factory=list)
+    #: **M5o P172 (step 3(e), R-OI (5)): WHO IS TOLD WHEN BASE LEAVES THE ACCOUNT.** Callables with no
+    #: arguments, called AFTER every irreversible step of a close or a part, so the hourly base
+    #: comparison also runs *"after each exit"*. A listener SETS A FLAG and does nothing else: it is
+    #: called from inside a booking, so it must neither await, nor perform I/O, nor raise (one that
+    #: raises is swallowed, because the booking has already happened and cannot be undone).
+    exit_listeners: list[Callable[[], None]] = Field(default_factory=list, exclude=True)
     #: Realised P&L and the day it covers, as ONE value. ``None`` until the
     #: first accrual -- **absent, not zero**, and the two are different facts:
     #: absent means nothing has ever been booked, where a ``Ledger`` carrying
@@ -649,6 +656,7 @@ class Portfolio(BaseModel):
         the deletion, so a refused booking leaves no dust behind it. ``realised`` is zero: the
         base is not sold and the cost it carries is already in the entry's.
         """
+        self._notify_exit()
         if position.entry_substep <= 0:
             return
         self.closed_dust.append(
@@ -661,6 +669,19 @@ class Portfolio(BaseModel):
                 closed_at=now,
             )
         )
+
+    def _notify_exit(self) -> None:
+        """Tell every :attr:`exit_listeners` that base left the account. Never raises.
+
+        Called from the four methods that remove a position (through :meth:`_note_closed_dust`)
+        and from :meth:`book_partial_exit`. A listener that raises is swallowed: the booking it
+        follows is irreversible and a failed flag-set must not turn a booked trade into an error.
+        """
+        for listener in self.exit_listeners:
+            try:
+                listener()
+            except Exception:  # pragma: no cover - a listener only sets a flag
+                continue
 
     def restore_position(self, position: Position) -> None:
         """Insert a position restored at boot: UNKNOWN, and with NO debit.
@@ -1246,6 +1267,7 @@ class Portfolio(BaseModel):
             if credit:
                 self.free_quote = self.free_quote + net
             position.record_pending_part(order_id=order_id, quantity=quantity, net_quote=net)
+            self._notify_exit()
             return PartialExitBooking(net=net, cost=None, realised=None)
         share = self.part_cost_share(position, quantity)
         realised = net - share
@@ -1255,6 +1277,7 @@ class Portfolio(BaseModel):
         position.record_partial_exit(
             order_id=order_id, quantity=quantity, net_quote=net, cost=share
         )
+        self._notify_exit()
         return PartialExitBooking(net=net, cost=share, realised=realised)
 
     def complete_pending_parts(

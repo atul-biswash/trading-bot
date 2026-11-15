@@ -8224,6 +8224,30 @@ class TestTheBootReadsTheCommissionRates:
             ("symbol", _OTHER, deadline, 1),
         ]
 
+    async def test_the_base_reconciliation_runs_on_a_timer_the_portfolio_can_wake(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P172 step 3(e), R-OI (5), at the root: a read-only comparison of every enabled
+        pair's BASE asset, on its own timer task, woken by the portfolio's exit listener.
+
+        MUTATION: build it and never start the task (survey `k15`); never register the listener
+        (`k16`); check the quote asset's balance too (`k17`); leave the task running at teardown
+        (`k18`)."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        client = FakeRootClient(commission_takers={SYMBOL: D("0.00090000")})
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            reconciler = system.base_reconciler
+            assert reconciler is not None
+            assert reconciler._assets == ("BTC", "ETH")  # type: ignore[attr-defined]
+            assert reconciler.request in system.portfolio.exit_listeners
+            task = system.base_reconcile
+            assert task is not None
+            assert not task.done()
+            assert task.get_name() == "base-reconcile"
+
+        assert task.done()  # the root cancelled it at teardown
+
     async def test_the_refresh_loop_calls_the_book_once_per_interval_and_never_on_a_dispatch(
         self,
     ) -> None:

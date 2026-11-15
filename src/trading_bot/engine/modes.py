@@ -198,6 +198,7 @@ from trading_bot.exchange.ids import (
 )
 from trading_bot.exchange.ids import client_order_id as derived_leg_id
 from trading_bot.exchange.ids import close_client_order_id as derived_close_id
+from trading_bot.execution.base_reconciliation import BASE_RECONCILE_INTERVAL_S, BaseReconciler
 from trading_bot.execution.bookability import (
     BookabilityOutcome,
     classify_bookability,
@@ -351,6 +352,7 @@ _WATERMARK_RETRY_S: Final = 60.0
 _EVENT_WATERMARK_FAILED = "watermark_save_failed"
 #: The commission-rate refresh loop caught a failure the book itself did not (R-OI-1 (2)).
 _EVENT_COMMISSION_LOOP_FAILED = "commission_refresh_loop_failed"
+_EVENT_BASE_LOOP_FAILED = "base_reconcile_loop_failed"
 #: The boot site's `resolution` for a held exit. It names the record kept on
 #: disk, where `hold_fields`' own text names the position held in memory.
 _BOOT_HOLD_RESOLUTION = (
@@ -413,6 +415,10 @@ class LiveSystem:
     #: M5o P171 (R-OI-1 (2)): the task that refreshes ``commission_rates`` hourly; cancelled when
     #: the root tears down. It is the book's only refresher: no candle handler holds the book.
     commission_refresh: asyncio.Task[None] | None = None
+    #: M5o P172 (step 3(e), R-OI (5)): the read-only comparison of the venue's base with the books,
+    #: and the timer task that runs it hourly and after each exit. Never an action.
+    base_reconciler: BaseReconciler | None = None
+    base_reconcile: asyncio.Task[None] | None = None
 
 
 # --------------------------------------------------------------------------
@@ -1477,6 +1483,30 @@ async def _commission_refresh_loop(
                 "The commission-rate refresh loop caught an unexpected failure",
                 extra={
                     "event": _EVENT_COMMISSION_LOOP_FAILED,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
+
+
+async def _base_reconcile_loop(reconciler: BaseReconciler, *, interval_s: float) -> None:
+    """Compare the venue's base with the books hourly and after each exit, until cancelled. R-OI (5).
+
+    **A TIMER TASK, SO NO DISPATCH PATH AWAITS IT.** ``reconciler.wait`` returns when the interval
+    passes (``"hourly"``) or when a booking asked for a check (``"exit"``, set by the portfolio's
+    exit listener, which only sets a flag). The check reads balances and logs; it never writes and
+    never acts on what it finds. The ``try`` is a second line: ``check`` handles a failed read
+    itself, and a loop that dies silently is a comparison nobody runs and nobody is told is missing.
+    """
+    while True:
+        trigger = await reconciler.wait(interval_s)
+        try:
+            await reconciler.check(trigger)
+        except Exception as exc:  # the loop must outlive one failed check
+            _log.error(
+                "The base reconciliation loop caught an unexpected failure",
+                extra={
+                    "event": _EVENT_BASE_LOOP_FAILED,
                     "error_type": type(exc).__name__,
                     "error": str(exc),
                 },
@@ -3503,6 +3533,7 @@ async def live_system(
             # rule, stated in this module's docstring).
             watermark: asyncio.Task[None] | None = None
             commission_refresh: asyncio.Task[None] | None = None
+            base_reconcile: asyncio.Task[None] | None = None
             try:
                 risk = RiskManager(
                     config=settings.config.risk,
@@ -3958,6 +3989,25 @@ async def live_system(
                     ),
                     name="commission-refresh",
                 )
+                # R-OI (5): the read-only base comparison, hourly and after each exit. The portfolio
+                # tells it when base leaves the account, by SETTING A FLAG: the booking that
+                # triggers it never awaits a balance read.
+                base_reconciler = BaseReconciler(
+                    client=resolved_client,
+                    portfolio=portfolio,
+                    assets={context.symbol_info.base_asset for context in pairs.values()},
+                    dust=lambda: (
+                        *dust_records,
+                        *_closed_dust_records(portfolio, held=dust_records),
+                    ),
+                    in_flight=lambda: {record.symbol for record in executor.pending_records()},
+                    timeout_s=settings.config.risk.reconcile_deadline_s,
+                )
+                portfolio.exit_listeners.append(base_reconciler.request)
+                base_reconcile = asyncio.create_task(
+                    _base_reconcile_loop(base_reconciler, interval_s=BASE_RECONCILE_INTERVAL_S),
+                    name="base-reconcile",
+                )
                 yield LiveSystem(
                     settings=settings,
                     client=resolved_client,
@@ -3973,6 +4023,8 @@ async def live_system(
                     save_state=_save_state,
                     commission_rates=commission_rates,
                     commission_refresh=commission_refresh,
+                    base_reconciler=base_reconciler,
+                    base_reconcile=base_reconcile,
                 )
             finally:
                 # BOTH are cancelled BEFORE either is awaited: awaiting a cancelled task yields
@@ -3981,11 +4033,16 @@ async def live_system(
                 # await moved ahead of the first's cancel).
                 if commission_refresh is not None:
                     commission_refresh.cancel()
+                if base_reconcile is not None:
+                    base_reconcile.cancel()
                 if watermark is not None:
                     watermark.cancel()
                 if commission_refresh is not None:
                     with suppress(asyncio.CancelledError):
                         await commission_refresh
+                if base_reconcile is not None:
+                    with suppress(asyncio.CancelledError):
+                        await base_reconcile
                 if watermark is not None:
                     with suppress(asyncio.CancelledError):
                         await watermark
