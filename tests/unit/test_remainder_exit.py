@@ -386,6 +386,60 @@ class TestTheRemainderIsSoldInOneAttempt:
         assert portfolio.ledger.realised_pnl == expected
 
 
+class TestTheRemainderIsWhatTheAccountHolds:
+    """M5o P171 commit C (R-OI-1 (4)): *"remainder sale and dust close use held less sold"*.
+
+    Order 7022204's shape with a base commission: bought 0.02327000, the entry's fee took 0.00001
+    of base, so the account holds 0.02326000. After the booked part of 0.00387000 the account
+    holds 0.01939000, not the 0.01940000 the old figure (`quantity`) names.
+    """
+
+    HELD = D("0.02326000")
+    REMAINDER_HELD = D("0.01939000")
+
+    def _portfolio(self, **kwargs: str) -> Portfolio:
+        portfolio = _held_after_a_part(**kwargs)
+        portfolio.positions[SYMBOL].record_held(self.HELD, D("0"))
+        return portfolio
+
+    async def test_the_remainder_sale_asks_for_held_less_sold_and_not_bought_less_sold(
+        self,
+    ) -> None:
+        """MUTATION: plan the remainder from `position.quantity` (survey `c15`) -> 0.01940000."""
+        portfolio = self._portfolio()
+        venue = ScriptedVenue(
+            legs=_legs(),
+            sales=[_sale("S1", "0.01939000", REST_TOTAL)],
+            trades={"S1": [_trade("S1", "0.01939000", REST_TOTAL, REST_FEE)]},
+        )
+        executor = _executor(venue, portfolio, info=_info())
+
+        await executor(_bar(0))
+
+        assert [request.quantity for request in venue.sold] == [self.REMAINDER_HELD]
+
+    async def test_the_dust_close_records_the_held_remainder(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Held 0.02326 less the part 0.02325 is 0.00001: that is the dust, not 0.00002.
+
+        MUTATION: record `position.quantity` as the dust (survey `c16`).
+        """
+        portfolio = self._portfolio(
+            part="0.02325000", part_total="1820.00000000", part_fee="1.82000000"
+        )
+        venue = ScriptedVenue(legs=_legs(), sales=[])
+        executor = _executor(venue, portfolio, info=_info())
+
+        with caplog.at_level(logging.WARNING, logger=_LOGGER):
+            await executor(_bar(0))
+
+        assert venue.calls == []
+        dust = _records(caplog, "close_dust_booked")
+        assert len(dust) == 1
+        assert vars(dust[0]).get("dust_quantity") == D("0.00001000")
+
+
 class TestTheLegsAreReportedAtWhatTheyWerePlacedFor:
     async def test_a_part_larger_than_the_remainder_is_still_a_booked_partial_and_the_rest_is_sold(
         self,

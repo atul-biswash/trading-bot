@@ -601,3 +601,37 @@ def test_a_negative_venue_total_classifies_no_quote_total_never_bookable() -> No
     assert verdict.outcome is BookabilityOutcome.NO_QUOTE_TOTAL
     assert verdict.outcome is not BookabilityOutcome.BOOKABLE
     assert verdict.total is None
+
+
+class TestCompletenessIsExitedEqualToHeld:
+    """M5o P171 commit C (R-OI-1 (4)): *"completeness is exited equal to held"*.
+
+    A position bought at 0.02257000 whose entry paid a base commission holds less, and a sale of
+    ALL it held is complete. MUTATION: compare the filled quantity with `position.quantity`
+    (survey `c14`), which reads that correct sale as PARTIAL and holds the position.
+    """
+
+    HELD = Decimal("0.02256000")
+
+    def _held_position(self) -> Position:
+        position = _position()
+        position.record_held(self.HELD, Decimal("0"))
+        return position
+
+    def test_a_sale_of_everything_held_is_complete(self) -> None:
+        verdict = _classify(position=self._held_position(), filled_quantity=self.HELD)
+
+        assert verdict.outcome is BookabilityOutcome.BOOKABLE
+
+    def test_a_sale_of_what_was_bought_is_not_what_was_held(self) -> None:
+        """More than held is not complete either: the account never held it."""
+        verdict = _classify(position=self._held_position(), filled_quantity=QTY)
+
+        assert verdict.outcome is BookabilityOutcome.PARTIAL_FILL
+        assert str(self.HELD) in verdict.reason
+
+    def test_a_position_with_no_derived_held_is_judged_against_quantity_as_before(self) -> None:
+        """The zero-rate identity: `entry_held` unset, so held IS `quantity`."""
+        assert _classify(position=_position(), filled_quantity=QTY).outcome is (
+            BookabilityOutcome.BOOKABLE
+        )

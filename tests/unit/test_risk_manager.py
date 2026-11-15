@@ -2376,6 +2376,25 @@ class TestEvaluate:
         assert assessment.intent.quantity == D("0.75")
         assert not hasattr(assessment.intent, "levels")
 
+    def test_close_sells_the_held_quantity_when_a_base_fee_was_taken(self) -> None:
+        """R-OI-1 (4): the exit asks for what the account HOLDS, not what was bought.
+
+        A BUY of 0.75 whose commission took 0.00075 of base leaves 0.74925 held, floored to the
+        lot step; the intent carries that, so the sell never asks for base that is not there.
+        """
+        manager, _ = build_manager(config=risk_config(max_open_positions=1))
+        position = long_position(quantity="0.75")
+        position.record_held(D("0.749"), D("0"))
+        portfolio = Portfolio(free_quote=D("0"), positions={SYMBOL: position})
+
+        signal = Signal(symbol=SYMBOL, action=SignalAction.CLOSE, price=D("123.45"), timestamp=NOW)
+        assessment = manager.evaluate(signal, portfolio=portfolio)
+
+        assert assessment.approved
+        assert assessment.intent is not None
+        assert assessment.intent.quantity == D("0.749")
+        assert position.quantity == D("0.75")
+
     def test_close_with_nothing_open_is_refused(self) -> None:
         manager, _ = build_manager()
         signal = Signal(symbol=SYMBOL, action=SignalAction.CLOSE, price=D("100"), timestamp=NOW)

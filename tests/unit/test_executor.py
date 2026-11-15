@@ -45,6 +45,7 @@ from trading_bot.core.exceptions import (
     SymbolInfoNotPrimedError,
 )
 from trading_bot.core.models import (
+    Balance,
     Candle,
     ExitSettlement,
     Fee,
@@ -235,6 +236,7 @@ class FakeClient:
         cancel_answer: Exception | None = None,
         sell_answer: Order | Exception | None = None,
         trades_answers: list[list[Trade] | Exception] | None = None,
+        balances: list[Balance] | Exception | None = None,
     ) -> None:
         #: What `get_my_trades` answers, in order; the LAST answer repeats.
         #: ``None`` answers one fill mirroring the CLOSE ANSWER it is paired with
@@ -288,6 +290,13 @@ class FakeClient:
         self.order_queries: list[str] = []
         #: Every venue round trip this fake served, in order.
         self.venue_calls: list[str] = []
+        #: What `get_balances` answers (or raises), and the bounds each call carried.
+        self.balances: list[Balance] | Exception = (
+            balances
+            if balances is not None
+            else [Balance(asset="BTC", free=D("1000"), locked=D("0"))]
+        )
+        self.balance_bounds: list[tuple[float | None, int | None]] = []
         #: ``(symbol, order_list_id)`` per cancel, and the SELL requests.
         self.cancelled: list[tuple[str, int]] = []
         self.sold: list[OrderRequest] = []
@@ -432,6 +441,21 @@ class FakeClient:
                 filled_at=BAR,
             )
         ]
+
+    async def get_balances(
+        self, *, timeout_s: float | None = None, attempts: int | None = None
+    ) -> list[Balance]:
+        """The held-unknown forced close's free-base read (M5o P171, R-OI-1 (5)).
+
+        Counted in `venue_calls` like every round trip, and its bounds are recorded in
+        `balance_bounds`. Answers ample BTC unless a test says otherwise (`balances`), so a close
+        that reads it sells the whole bought quantity as it did before the read existed.
+        """
+        self.venue_calls.append("get_balances")
+        self.balance_bounds.append((timeout_s, attempts))
+        if isinstance(self.balances, Exception):
+            raise self.balances
+        return list(self.balances)
 
     async def get_my_trades(
         self,
@@ -6084,6 +6108,145 @@ class TestAnUnbookableVerdictAtSiteBIsHeld:
         assert SYMBOL not in executor._pending
 
 
+class TestTheSaleIsWhatTheAccountHolds:
+    """M5o P171 commit C (R-OI-1 (4), (5)): every SELL asks for held, never for more.
+
+    Bought 0.5 with a base fee of 0.0005 leaves 0.4995, floored to the 0.001 step at 0.499. The
+    sale, its pending record and the position's own sellable figure must agree on that number.
+    """
+
+    async def test_a_held_position_is_sold_at_its_held_quantity_and_makes_no_balance_read(
+        self,
+    ) -> None:
+        """MUTATION: sell `position.quantity` (survey `c1`); read the balance when held is known.
+
+        The record and the request carry 0.499, the position still says it bought 0.5 (the
+        ledger's cost basis is the whole entry), and `get_balances` is not called because held
+        is KNOWN.
+        """
+        portfolio = _held()
+        portfolio.positions[SYMBOL].record_held(D("0.499"), D("0"))
+        client = _selling_client(sell_answer=sell_fill(executed=D("0.499")))
+        executor, _, _ = build(client=client, portfolio=portfolio, symbol_infos=_btc_info())
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [D("0.499")]
+        assert "get_balances" not in client.venue_calls
+        assert portfolio.positions[SYMBOL].quantity == D("0.5")
+
+    async def test_a_zero_rate_position_is_sold_at_exactly_what_it_bought(self) -> None:
+        """The zero-rate identity: `entry_held` unset, so the sale is `quantity`, as before P171.
+
+        MUTATION: sell a derived figure when none was derived (survey `c2`).
+        """
+        client = _selling_client()
+        executor, _, _ = build(client=client, portfolio=_held(), symbol_infos=_btc_info())
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [CLOSE_QTY]
+        assert "get_balances" not in client.venue_calls
+
+    async def test_an_unknown_held_sells_the_free_base_floored_to_the_step_before_the_cancel(
+        self,
+    ) -> None:
+        """R-OI-1 (5): `min(bought, floor_to_step(free base))`, read BEFORE any write.
+
+        Free 0.4995 against bought 0.5 at step 0.001 sells 0.499. The balance read is bounded by
+        a share of the dispatch deadline and precedes the cancel. MUTATION: sell the bought
+        quantity (survey `c3`); skip the floor (`c4`); read after the cancel (`c5`); read
+        unbounded (`c6`).
+        """
+        client = _selling_client(
+            balances=[Balance(asset="BTC", free=D("0.4995"), locked=D("0"))],
+            sell_answer=sell_fill(executed=D("0.499"), total=None),
+        )
+        executor, _, _ = build(
+            client=client, portfolio=_pending_entry_held(), symbol_infos=_btc_info()
+        )
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [D("0.499")]
+        assert client.venue_calls.index("get_balances") < client.venue_calls.index(
+            "cancel_order_list"
+        )
+        assert len(client.balance_bounds) == 1
+        timeout_s, attempts = client.balance_bounds[0]
+        assert timeout_s is not None and 0 < timeout_s <= 9.0
+        assert attempts is not None and attempts >= 1
+
+    async def test_an_unknown_held_never_sells_more_than_was_bought(self) -> None:
+        """The `min`: a free balance larger than the entry (a manual holding) is capped at bought.
+
+        MUTATION: sell the free base (survey `c7`).
+        """
+        client = _selling_client(
+            balances=[Balance(asset="BTC", free=D("12.345"), locked=D("0"))],
+            sell_answer=sell_fill(total=None),
+        )
+        executor, _, _ = build(
+            client=client, portfolio=_pending_entry_held(), symbol_infos=_btc_info()
+        )
+
+        await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert [request.quantity for request in client.sold] == [CLOSE_QTY]
+
+    async def test_a_netted_leg_that_filled_in_full_plans_already_closed_not_halt(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """`_confirm_protective_legs` reads `protective_quantity` (the owner's *"4829 reads
+        protective_quantity"*): a leg that rested for 0.499 and executed 0.499 is a FULL fill.
+
+        Bought 0.5, legs netted to 0.499. Against `quantity + exited_quantity` (0.5) the same
+        answer reads as a partial and plans HALT. MUTATION: read `position.quantity` (survey `c17`).
+        """
+        portfolio = _held()
+        portfolio.positions[SYMBOL].protective_quantity = D("0.499")
+        client = FakeClient(
+            leg_answers={"SL": _leg("0.499", status=OrderStatus.FILLED), "TP": _leg("0")}
+        )
+        executor, _, _ = build(client=client, portfolio=portfolio)
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        assert _plan_records(caplog)[0].decision == "already_closed"  # type: ignore[attr-defined]
+
+    @pytest.mark.parametrize(
+        "balances",
+        [
+            OSError("the venue did not answer"),
+            [Balance(asset="BTC", free=D("0"), locked=D("0"))],
+            [Balance(asset="BTC", free=D("0.0004"), locked=D("0"))],
+            [Balance(asset="ETH", free=D("5"), locked=D("0"))],
+        ],
+        ids=["unreadable", "zero-free", "below-one-step", "base-absent"],
+    )
+    async def test_an_unreadable_or_empty_free_base_refuses_before_anything_is_sent(
+        self, balances: Any, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A close that cannot size itself refuses: nothing cancelled, nothing sold, nothing held.
+
+        This is "a failed confirming query means do NOT sell" applied to the balance read. MUTATION:
+        sell the bought quantity when the read fails (survey `c8`); proceed on a zero (`c9`).
+        """
+        client = _selling_client(balances=balances)
+        portfolio = _pending_entry_held()
+        executor, _, _ = build(client=client, portfolio=portfolio, symbol_infos=_btc_info())
+
+        with caplog.at_level(logging.DEBUG, logger=_EXEC_LOGGER):
+            await executor.dispatch(close_signal(), exit_assessment(), candle())
+
+        refusals = _records(caplog, "dispatch_refused")
+        assert [vars(r).get("reason") for r in refusals] == ["close_held_unknown"]
+        assert client.cancelled == [] and client.sold == []
+        assert SYMBOL not in executor._pending
+        assert SYMBOL in portfolio.positions
+
+
 class TestTheCloseGuard:
     """Ruling B: a CLOSE for a HELD position is refused, before any read."""
 
@@ -6280,6 +6443,10 @@ class TestARecordedSale:
             == [
                 *FULL_CLOSE[:2],
                 "get_order",  # the pre-sale entry read, which failed
+                # **OVERTURNED BY M5o P171 (R-OI-1 (5)), quoted.** Old: the sequence had no balance
+                # read. With the entry still pending settlement, held is UNKNOWN, and the sale
+                # reads the venue's free base (bounded, before the cancel) to size itself.
+                "get_balances",
                 *FULL_CLOSE[2:],
                 "get_my_trades",
             ]

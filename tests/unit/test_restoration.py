@@ -43,7 +43,7 @@ from trading_bot.execution.restoration import (
     reads_needed,
     refuse_disabled,
 )
-from trading_bot.persistence.store import PositionRecord
+from trading_bot.persistence.store import FeeRecord, PositionRecord
 
 D = Decimal
 
@@ -1006,6 +1006,121 @@ class TestARecordWithANettedProtectiveQuantity:
         decision = decide(legs, lists=[order_list(status="EXECUTING")], subject=self._record())
 
         assert type(decision) is RefuseBoot
+
+
+class TestARecordWhoseEntryPaidABaseFee:
+    """M5o P171 commit C (R-OI-1 (4)): *"restoration's fills and base needed use held less sold"*.
+
+    Bought 0.02310000 with a base commission of 0.00002310 leaves 0.02307690, floored to the
+    0.00001 step at HELD = 0.02307000. A leg that filled all of that exited the whole position,
+    and the base a record still needs is held less sold.
+    """
+
+    FEE = D("0.00002310")
+    HELD = D("0.02307000")
+
+    def _record(self, asset: str = "BTC", **update: object) -> PositionRecord:
+        fees = (FeeRecord(amount=self.FEE, asset=asset),)
+        return record().model_copy(update={"entry_fees": fees, **update})
+
+    def test_a_protective_leg_that_filled_what_was_held_is_the_whole_exit(self) -> None:
+        """MUTATION: compare the leg's executed quantity with `record.quantity` (survey `c10`).
+
+        The stop filled 0.02307 (all the account held); it would read as a partial exit of a
+        position bought at 0.0231 and refuse.
+        """
+        decision = decide(
+            [_FILLED_W, leg(SL, OrderStatus.FILLED, self.HELD), leg(TP, OrderStatus.EXPIRED)],
+            subject=self._record(),
+        )
+
+        assert isinstance(decision, BookExit)
+        assert decision.leg is SL
+
+    def test_the_same_leg_against_a_record_with_no_fees_is_not_a_whole_exit(self) -> None:
+        """The control: no recorded fees, held is `quantity`, and 0.02307 is a part."""
+        decision = decide(
+            [_FILLED_W, leg(SL, OrderStatus.FILLED, self.HELD), leg(TP, OrderStatus.EXPIRED)],
+            balances=base(QTY - self.HELD),
+        )
+
+        assert not isinstance(decision, BookExit)
+
+    def test_a_fee_in_another_asset_does_not_change_held(self) -> None:
+        """Only a BASE fee subtracts: a BNB commission leaves held at the executed quantity.
+
+        MUTATION: subtract every fee whatever its asset (survey `c11`).
+        """
+        decision = decide(
+            [_FILLED_W, leg(SL, OrderStatus.FILLED, QTY), leg(TP, OrderStatus.EXPIRED)],
+            subject=self._record(asset="BNB"),
+        )
+
+        assert isinstance(decision, BookExit)
+
+    def test_cancelled_protection_needs_the_held_base_and_not_the_bought(self) -> None:
+        """Free base equal to HELD restores and closes; the same base against no fees does not.
+
+        MUTATION: require `record.quantity` of base (survey `c12`).
+        """
+        paid = decide([_FILLED_W, *_CANCELLED], balances=base(self.HELD), subject=self._record())
+        unpaid = decide([_FILLED_W, *_CANCELLED], balances=base(self.HELD))
+
+        assert isinstance(paid, RestoreAndClose)
+        assert paid.base_free == self.HELD
+        assert not isinstance(unpaid, RestoreAndClose)
+
+    def test_a_partly_executed_leg_leaves_held_less_the_part_to_sell(self) -> None:
+        """The remainder a partial leg leaves is `held - part`, and the base must cover THAT.
+
+        Part 0.01 of held 0.02307 leaves 0.01307; bought less part would be 0.01310, which the
+        account does not hold. MUTATION: measure the remainder from `record.quantity`
+        (survey `c14b`): the same base then refuses as "below the" remainder.
+        """
+        remainder = self.HELD - PART
+        decision = decide(
+            [_FILLED_W, leg(SL, OrderStatus.EXPIRED, PART), leg(TP, OrderStatus.EXPIRED)],
+            balances=base(remainder),
+            subject=self._record(),
+        )
+
+        assert isinstance(decision, BookPart)
+        assert decision.base_free == remainder
+
+    def test_a_close_beside_the_record_must_have_sold_held(self) -> None:
+        """The close record's quantity is compared with HELD; the bought quantity is a mismatch.
+
+        MUTATION: compare with `record.quantity` (survey `c13`).
+        """
+        subject = self._record()
+        matching = one(
+            classify(
+                [subject],
+                [],
+                [order_list()],
+                [_FILLED_W, *_CANCELLED],
+                base(self.HELD),
+                FILTERS,
+                closes=[close(self.HELD)],
+                sells={close_sell_id(close(self.HELD)): None},
+            )
+        )
+        mismatched = one(
+            classify(
+                [subject],
+                [],
+                [order_list()],
+                [_FILLED_W, *_CANCELLED],
+                base(self.HELD),
+                FILTERS,
+                closes=[close(QTY)],
+                sells={close_sell_id(close(QTY)): None},
+            )
+        )
+
+        assert isinstance(matching, RestoreAndClose)
+        assert isinstance(mismatched, RefuseBoot)
+        assert "does not match" in mismatched.reason
 
 
 class TestTheWriteFlag:

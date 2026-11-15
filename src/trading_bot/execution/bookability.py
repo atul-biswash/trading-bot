@@ -316,15 +316,19 @@ def classify_bookability(
     """
     if position is None:
         return BookabilityVerdict(BookabilityOutcome.POSITION_ABSENT, REASON_POSITION_ABSENT)
-    if filled_quantity != position.quantity:
+    # M5o P171 (R-OI-1 (4)): *"completeness is exited equal to held"*. A sale is complete when it
+    # executed everything the account HELD of the position (`sellable_quantity`), not what was
+    # bought: an entry whose commission came out of the base asset holds less than it bought, and
+    # a correct sale of all of it would otherwise read PARTIAL. Equal at a zero fee.
+    held = position.sellable_quantity
+    if filled_quantity != held:
         # Interpolated rather than constant, because the two quantities ARE the
         # fact -- "partial" without them tells an operator nothing actionable.
         # The driver's current message carries both and its pin asserts on the
         # word alone, so (ii)b keeps that assertion green.
         return BookabilityVerdict(
             BookabilityOutcome.PARTIAL_FILL,
-            f"the fill is partial -- {filled_quantity} executed against a position "
-            f"of {position.quantity}",
+            f"the fill is partial -- {filled_quantity} executed against a position of {held}",
         )
     if position.entry_fill_price is None:
         return BookabilityVerdict(BookabilityOutcome.NO_COST_BASIS, REASON_NO_COST_BASIS)

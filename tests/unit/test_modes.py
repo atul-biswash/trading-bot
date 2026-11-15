@@ -5505,7 +5505,11 @@ class TestTheBootResolvesRestoredRecords:
         record = _record().model_copy(
             update={
                 "protective_quantity": protective,
-                "entry_dust": D("0.00100000"),
+                # STALE ON PURPOSE (0.002, where the derivation gives 0.001): the persisted figure
+                # must LOSE to the re-derived one, which is what makes this test able to see a
+                # derivation that does not write the residue. With the record carrying the very
+                # value the derivation gives, `b12` (survey, commit B) could not be seen: M5o-358.
+                "entry_dust": D("0.00200000"),
                 "entry_fees": (store.FeeRecord(amount=D("0.00015000"), asset="BTC"),),
             }
         )

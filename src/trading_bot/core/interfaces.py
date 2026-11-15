@@ -43,7 +43,17 @@ class ExchangeClient(ABC):
     """Read/write access to a spot exchange over REST."""
 
     @abstractmethod
-    async def get_balances(self) -> list[Balance]: ...
+    async def get_balances(
+        self, *, timeout_s: float | None = None, attempts: int | None = None
+    ) -> list[Balance]:
+        """Every asset's balance, zeros included.
+
+        ``timeout_s`` and ``attempts`` bound one call, as on :meth:`get_my_trades`. **ADDED AT M5o
+        P171 (R-OI-1 (5))**: a forced close with its held quantity unknown reads the venue's free
+        base inside the dispatch budget, so the read cannot be the one unbounded call in a
+        bounded sequence. The boot's read passes neither and is as it was.
+        """
+        ...
 
     @abstractmethod
     async def get_symbol_info(self, symbol: str) -> SymbolInfo: ...

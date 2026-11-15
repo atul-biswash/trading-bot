@@ -16,10 +16,12 @@ fee in a third asset (BNB) left that asset's, so neither takes base. Counting on
 than is held, silently; that is the denomination rule (``CLAUDE.md``: a money figure crosses a
 boundary with its asset), applied to a subtraction.
 
-**``held`` IS STEP-ALIGNED, ROUNDED DOWN**, because a sale cannot be finer than the lot step and the
-adapter rounds a sell down anyway: a held of ``0.0122877`` is sold as ``0.01228`` and the
-``0.0000077`` stays in the account. Rounding it here makes the quantity every SELL site reads the
-quantity the venue will execute, so completeness (``executed == held``) holds for a correct sale.
+**``held`` IS STEP-ALIGNED, ROUNDED DOWN, WHEN A FEE WAS TAKEN**, because a sale cannot be finer
+than the lot step and the adapter rounds a sell down anyway: a held of ``0.0122877`` is sold as
+``0.01228`` and the ``0.0000077`` stays in the account. Rounding it here makes the quantity every
+SELL site reads the quantity the venue will execute, so completeness (``executed == held``) holds
+for a correct sale. With NO base fee nothing is rounded: the entry was sized to the step, so held is
+the executed quantity exactly (the zero-rate identity).
 
 **``residue`` IS WHAT IS HELD BEYOND WHAT THE PROTECTIVE LEGS COVER**, never negative. A leg that
 rests for ``P`` and fills leaves ``held - P`` in the account; that is the residue, sold with the
@@ -30,16 +32,29 @@ rest for the whole entry (``protective_quantity`` ``None``) nothing is left unco
 from __future__ import annotations
 
 from decimal import ROUND_DOWN, Decimal
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from trading_bot.core.models import Fee
-
 __all__ = ["HeldFigures", "derive_held"]
 
 _ZERO = Decimal(0)
+
+
+class _FeeLike(Protocol):
+    """An amount and the asset it is charged in: the domain's ``Fee`` and the store's ``FeeRecord``.
+
+    A protocol, so the boot classifier can derive held from a record's persisted fees without
+    converting them (``core/`` would otherwise import ``persistence/``, or the caller would
+    rebuild a ``Fee`` per record for no reason but to satisfy a name).
+    """
+
+    @property
+    def amount(self) -> Decimal: ...
+
+    @property
+    def asset(self) -> str: ...
 
 
 class HeldFigures(NamedTuple):
@@ -56,7 +71,7 @@ class HeldFigures(NamedTuple):
 def derive_held(
     *,
     executed: Decimal,
-    fees: Sequence[Fee] | None,
+    fees: Sequence[_FeeLike] | None,
     base_asset: str,
     step: Decimal,
     protective_quantity: Decimal | None,
@@ -75,6 +90,15 @@ def derive_held(
         _ZERO,
     )
     after_fee = max(_ZERO, executed - base_fee)
-    held = after_fee if step <= 0 else (after_fee / step).to_integral_value(ROUND_DOWN) * step
+    # ROUNDED ONLY WHEN A FEE WAS TAKEN. An entry we sent is sized to the lot step and the venue
+    # executes it whole (FOK), so `executed` is on the step already; rounding it would be a no-op
+    # in production and would make a zero-fee position read differently from today on any input
+    # that is not on the step (a test's, or a stale record's). The identity at a zero fee is the
+    # rule this keeps: held IS the executed quantity.
+    held = (
+        after_fee
+        if base_fee <= 0 or step <= 0
+        else (after_fee / step).to_integral_value(ROUND_DOWN) * step
+    )
     covered = held if protective_quantity is None else protective_quantity
     return HeldFigures(held=held, residue=max(_ZERO, held - covered), base_fee=base_fee)

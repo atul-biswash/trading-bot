@@ -148,6 +148,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, ClassVar, Final, Protocol
 
 from trading_bot.core.enums import OrderStatus
+from trading_bot.core.held import derive_held
 from trading_bot.exchange.ids import (
     OrderListLeg,
     client_order_id,
@@ -642,6 +643,30 @@ def _unexecuted(order: Order) -> bool:
     return order.filled_quantity == 0
 
 
+def _held_total(record: Requested, filters: Mapping[str, SymbolInfo]) -> Decimal:
+    """What the account held of the record's whole entry, or ``quantity`` when that is unknown.
+
+    **M5o P171 (H4 step 3(d), R-OI-1 (4)).** *"restoration's fills and base needed use held less
+    sold"*: held is ``floor_to_step(quantity - the entry's base-asset fee)``, derived from the
+    record's persisted ``entry_fees`` and the symbol's lot step by the same function every other
+    site uses. It is the whole entry's, with nothing sold taken off (callers subtract ``exited``).
+    **Unknown reads as ``quantity``, today's reading**: a record whose fees were never recorded,
+    still pending settlement, or whose symbol's filters were not read. Read off the record when it
+    has fees, as `_exited` reads the parts (``Requested`` carries neither).
+    """
+    info = filters.get(record.symbol)
+    fees = getattr(record, "entry_fees", None)
+    if info is None or fees is None:
+        return record.quantity
+    return derive_held(
+        executed=record.quantity,
+        fees=fees,
+        base_asset=info.base_asset,
+        step=info.effective_step_size,
+        protective_quantity=None,
+    ).held
+
+
 def _protective_quantity(record: Requested) -> Decimal:
     """What the record's protective legs were requested for: the netted quantity, else the whole.
 
@@ -740,7 +765,13 @@ def _decide(
         ):
             return DropExpired(record=record, order_list=order_list)
         if _filled(working, quantity) and protective:
-            exits = [leg for leg in _PROTECTIVE if leg in legs and _filled(legs[leg], quantity)]
+            # M5o P171 (R-OI-1 (4)): a protective leg exits the WHOLE position when it filled
+            # everything the account held of the entry, which is `held`, not what was bought.
+            exits = [
+                leg
+                for leg in _PROTECTIVE
+                if leg in legs and _filled(legs[leg], _held_total(record, filters))
+            ]
             others = [legs[leg] for leg in _PROTECTIVE if leg in legs and leg not in exits]
             if len(exits) == 1 and all(
                 order.status in (OrderStatus.EXPIRED, OrderStatus.CANCELED) and _unexecuted(order)
@@ -801,7 +832,10 @@ def _partly_executed_exit(
     cover what is left, because a position whose base the account no longer holds is the operator's
     (the release tool), not a sale the bot may attempt.
     """
-    quantity = record.quantity
+    # M5o P171 (R-OI-1 (4)): partial and remaining are measured against what the account HELD of
+    # the entry (`held`), not what was bought: a leg that filled all of it is a complete exit
+    # (handled above), and one that filled less leaves `held - exited - filled`.
+    quantity = _held_total(record, filters)
     partial = [
         leg
         for leg in _PROTECTIVE
@@ -886,7 +920,9 @@ def _unprotected(
     total = balance.total if balance is not None else Decimal(0)
     free = balance.free if balance is not None else Decimal(0)
     exited = _exited(record)
-    needed = record.quantity - exited
+    # M5o P171 (R-OI-1 (4)): the base this record still needs is HELD less sold, not bought less
+    # sold. A restored record whose entry paid a base fee holds less than it bought.
+    needed = _held_total(record, filters) - exited
     if total < info.step_size:
         if exited > 0 and total > 0:
             # M5o P168 (R-OH-2 (2)): a record that sold a part and holds only a sub-step
@@ -962,7 +998,12 @@ def _beside_close(
     sell, or the process gone before the cancel. Everything else refuses.
     """
     sell_id = close_sell_id(close)
-    if close.entry_bar_time != record.entry_bar_time or close.quantity != record.quantity:
+    # M5o P171 (R-OI-1 (4)): the close record sells HELD (`sellable_quantity` at the time it was
+    # written), so it is compared with held, and a held-unknown forced close that sold less is
+    # a mismatch the boot refuses, never a guess.
+    if close.entry_bar_time != record.entry_bar_time or close.quantity != _held_total(
+        record, filters
+    ):
         return _refuse(
             record,
             f"its pending close (sell {sell_id}, quantity {close.quantity}) does not match "
@@ -986,7 +1027,7 @@ def _beside_close(
         and bool(protective)
         and all(order.status is OrderStatus.CANCELED and _unexecuted(order) for order in protective)
     )
-    if cancelled and sell is not None and _filled(sell, quantity):
+    if cancelled and sell is not None and _filled(sell, close.quantity):
         return BookExit(
             record=record,
             order_list=order_list,

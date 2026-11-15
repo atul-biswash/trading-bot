@@ -256,6 +256,23 @@ async def test_get_balances_calls_get_account_and_maps() -> None:
     assert balances[1].free == Decimal("1000.00000000")
 
 
+async def test_get_balances_carries_a_per_call_timeout_and_an_attempt_bound() -> None:
+    """M5o P171 (R-OI-1 (5)): the forced close's free-base read is bounded like the other reads.
+
+    The timeout rides `requests_params` through `_with_call_timeout`, and `attempts=1` stops the
+    retry loop at one try (a second read would spend what the budget refused). FAILS ON: accepting
+    `timeout_s` and dropping it; ignoring `attempts`.
+    """
+    client = AsyncMock()
+    client.get_account.side_effect = [ConnectionError("reset"), ACCOUNT]
+    bc = _make(client)
+
+    with pytest.raises(ExchangeConnectionError):
+        await bc.get_balances(timeout_s=2.5, attempts=1)
+
+    client.get_account.assert_awaited_once_with(recvWindow=5000, requests_params={"timeout": 2.5})
+
+
 async def test_get_ticker_passes_symbol_and_maps() -> None:
     client = AsyncMock()
     client.get_ticker.return_value = TICKER

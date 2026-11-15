@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final, Literal
 
 from trading_bot.core.assessment import EntryIntent
@@ -110,13 +111,12 @@ from trading_bot.execution.settlement import (
     base_asset_of,
     settle_entry,
 )
-from trading_bot.utils.helpers import utc_now
+from trading_bot.utils.helpers import round_step_size, utc_now
 from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
     from datetime import datetime
-    from decimal import Decimal
 
     from trading_bot.core.assessment import RiskAssessment
     from trading_bot.core.interfaces import ExchangeClient
@@ -433,6 +433,10 @@ _REASON_NO_COMMISSION_RATE = "no_commission_rate"
 #: M5o P170 (H4): the entry is one lot (or so near it) that its commission-netted protective
 #: quantity rounds to zero, so no leg could rest for it.
 _REASON_PROTECTIVE_ZERO = "protective_quantity_zero"
+#: M5o P171 (R-OI-1 (5)): a CLOSE whose position's held quantity is UNKNOWN (its entry is pending
+#: settlement) and whose free base could not be read, or is nil. Nothing has been sent: a sale whose
+#: quantity cannot be bounded is not dispatched. ITS OWN REASON, not `close_settlement_held`'s.
+_REASON_CLOSE_HELD_UNKNOWN = "close_held_unknown"
 #: A CLOSE for a symbol whose own close is already pending. ITS OWN REASON,
 #: never `_REASON_PENDING`'s: that one names an unresolved PLACEMENT, and an
 #: operator sent there would look for an entry nobody made.
@@ -2189,11 +2193,26 @@ class OrderExecutor:
         # blocks the exit: whatever it returns, the sequence goes on.
         await self._settle_entry_before_sale(position)
 
+        # M5o P171 (R-OI-1 (4), (5)): THE SALE IS WHAT THE ACCOUNT HOLDS. Held less sold when the
+        # entry has settled (every settlement derives it), and, when the settlement could not be
+        # read and held is therefore UNKNOWN, `min(bought, the venue's free base rounded down to
+        # the lot step)`: the ruling's own words are *"a SELL that must proceed sells min(bought,
+        # the venue's free base rounded down to the lot step), and booking waits under R-OG"*. The
+        # read is bounded and precedes every write, so a failure refuses a close that has sent
+        # nothing, which is what "a failed confirming query means do NOT sell" asks.
+        sell_quantity = position.sellable_quantity
+        if position.entry_settlement is EntrySettlementState.PENDING_SETTLEMENT:
+            readable = await self._held_when_unknown(position)
+            if readable is None or readable <= 0:
+                self._refuse(signal, _REASON_CLOSE_HELD_UNKNOWN, candle)
+                return
+            sell_quantity = readable
+
         record = PendingClose(
             symbol=signal.symbol,
             entry_bar_time=position.entry_bar_time,
             generation=_CLOSE_GENERATION,
-            quantity=position.quantity,
+            quantity=sell_quantity,
         )
         # RULING 3: THE DURABLE WRITE PRECEDES THE **CANCEL**, not the sell --
         # and that is a departure from `dispatch`'s ordering worth stating.
@@ -2218,7 +2237,7 @@ class OrderExecutor:
                 "event": _EVENT_CLOSE_WINDOW_OPEN,
                 "symbol": signal.symbol,
                 "venue_order_list_id": position.venue_order_list_id,
-                "quantity": position.quantity,
+                "quantity": sell_quantity,
                 "candle_time": candle.close_time.isoformat(),
             },
         )
@@ -2265,6 +2284,38 @@ class OrderExecutor:
             return
 
         await self._sell_and_book(signal, position, candle, started_at=started_at)
+
+    async def _held_when_unknown(self, position: Position) -> Decimal | None:
+        """``min(bought, the venue's free base rounded down to the lot step)``; ``None`` if unreadable.
+
+        **M5o P171 (R-OI-1 (5)).** The owner's ruling, verbatim: *"With held unknown (entry pending
+        settlement), a SELL that must proceed sells min(bought, the venue's free base rounded down
+        to the lot step), and booking waits under R-OG."* Held is unknown when the entry's fills
+        could not be read, so the base fee is unknown and the account may hold less than was
+        bought; the venue's free base is the only bound there is.
+
+        **BOUNDED, by a fresh share of the dispatch deadline, and BEFORE every write** (the caller
+        reads it ahead of the cancel): a refused budget or a failed read answers ``None`` and the
+        close refuses with nothing sent. The balance is the account's free base for this symbol's
+        base asset; a base the account does not list is zero.
+        """
+        symbol = position.symbol
+        now = utc_now()
+        bounds = self._budget.bounds_for_next_call(started_at=now, now=now)
+        if bounds is None:
+            return None
+        try:
+            balances = await self._client.get_balances(
+                timeout_s=bounds.timeout_s, attempts=bounds.attempts
+            )
+        except Exception as exc:
+            self._log_failure("held-unknown-balances", symbol, exc)
+            return None
+        base = base_asset_of(symbol, self._portfolio.quote_asset)
+        free = next((balance.free for balance in balances if balance.asset == base), Decimal(0))
+        info = self._symbol_infos.get(symbol)
+        step = info.effective_step_size if info is not None else Decimal(0)
+        return min(position.quantity, round_step_size(free, step))
 
     async def _settle_entry_before_sale(self, position: Position) -> None:
         """R-OG step one: read a pending entry's fills ONCE, before the cancel. Never raises.
@@ -2501,11 +2552,17 @@ class OrderExecutor:
             self._go_naked(signal, position, candle, _REASON_NO_BUDGET)
             return
 
+        # M5o P171 (R-OI-1 (4)): the quantity is the CLOSE RECORD's (held, or the bounded free
+        # base for an unknown held), written before the cancel, so the sale and the record that
+        # tracks it cannot disagree; a sale reached without one sells what is held.
+        pending = self._pending.get(position.symbol)
         request = OrderRequest(
             symbol=position.symbol,
             side=OrderSide.SELL,
             type=OrderType.MARKET,
-            quantity=position.quantity,
+            quantity=pending.quantity
+            if isinstance(pending, PendingClose)
+            else position.sellable_quantity,
             client_order_id=close_client_order_id(
                 position.symbol, position.entry_bar_time, generation=_CLOSE_GENERATION
             ),
@@ -3407,8 +3464,14 @@ class OrderExecutor:
         if position.remainder_attempts >= REMAINDER_ATTEMPT_LIMIT:
             self._hold_remainder(position, candle)
             return
+        # M5o P171 (R-OI-1 (4)): *"remainder sale and dust close use held less sold"*. What is left
+        # to sell is what the account HOLDS of the remainder, not what was bought less sold: an
+        # entry's base fee comes off the base, so the last lot may be dust where the old figure
+        # read a sellable lot. Equal at a zero fee.
         decision = plan_remainder(
-            position.quantity, price=candle.close, symbol_info=self._symbol_infos.get(symbol)
+            position.sellable_quantity,
+            price=candle.close,
+            symbol_info=self._symbol_infos.get(symbol),
         )
         if decision.kind is RemainderKind.DUST:
             self._close_dust(position, candle, reason=decision.reason)
@@ -3553,7 +3616,9 @@ class OrderExecutor:
         the scan skips a held position).
         """
         symbol = position.symbol
-        dust = position.quantity
+        # M5o P171 (R-OI-1 (4)): the dust is the held remainder, the figure the dust decision was
+        # handed, so the record of what was closed is what the account holds of it.
+        dust = position.sellable_quantity
         closed_at = utc_now()
         try:
             realised = self._portfolio.close_dust(symbol, now=closed_at)
@@ -4826,7 +4891,17 @@ class OrderExecutor:
         # **THE QUANTITY THE LEGS WERE PLACED FOR, NOT THE QUANTITY LEFT** (M5o P166, R-OH): a
         # position that has booked a part holds less than its legs protected, and comparing a
         # leg's executed quantity with the remainder would read an executed part as a full fill.
-        opened = position.quantity + position.exited_quantity
+        #
+        # **ANNOTATED AT M5o P171 (R-OI-1 (4)): "THE QUANTITY THE LEGS WERE PLACED FOR" IS THE
+        # POSITION'S ``protective_quantity`` WHEN IT HAS ONE.** The owner's ruling: *"executor.py:4829
+        # reads protective_quantity."* A netted leg rests for less than was bought, so comparing its
+        # executed quantity with `quantity + exited_quantity` read a FULL fill of the leg as partial.
+        # With no netting the legs rest for the whole entry and the old figure stands.
+        opened = (
+            position.protective_quantity
+            if position.protective_quantity is not None
+            else position.quantity + position.exited_quantity
+        )
 
         for leg, level in requested:
             if level is None:

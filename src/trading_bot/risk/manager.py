@@ -595,16 +595,19 @@ class RiskManager(RiskManagerPort):
                 reason=f"nothing to close: no open position in {signal.symbol}",
                 stage=RefusalStage.NOTHING_TO_CLOSE,
             )
+        # M5o P171 (R-OI-1 (4)): the exit sells what the account HOLDS of the position, not what
+        # was bought; the two differ by the entry's base-asset commission. Equal at a zero fee.
+        sell_quantity = position.sellable_quantity
         intent = ExitIntent(
             symbol=signal.symbol,
             side=OrderSide.SELL,
-            quantity=position.quantity,
+            quantity=sell_quantity,
             reference_price=price,
         )
         return RiskAssessment(
             symbol=signal.symbol,
             approved=True,
-            reason=f"closing {position.quantity} {signal.symbol} at {price}",
+            reason=f"closing {sell_quantity} {signal.symbol} at {price}",
             stage=None,
             intent=intent,
         )

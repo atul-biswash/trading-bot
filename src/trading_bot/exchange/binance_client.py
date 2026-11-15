@@ -202,8 +202,19 @@ class BinanceClient(BaseExchangeClient):
         return {**params, "requests_params": {"timeout": timeout_s}}
 
     # -- account / market data ---------------------------------------------
-    async def get_balances(self) -> list[Balance]:
-        raw = await self._call(self._client.get_account, recvWindow=self._recv_window)
+    async def get_balances(
+        self, *, timeout_s: float | None = None, attempts: int | None = None
+    ) -> list[Balance]:
+        """Every asset's balance. ``timeout_s`` and ``attempts`` bound one call (M5o P171).
+
+        Called with neither, the awaited arguments are what they always were
+        (``recvWindow`` alone), so the boot's read is unchanged.
+        """
+        raw = await self._call(
+            self._client.get_account,
+            attempts=attempts,
+            **self._with_call_timeout({"recvWindow": self._recv_window}, timeout_s),
+        )
         return to_balances(raw)
 
     async def get_ticker(self, symbol: str) -> Ticker:
