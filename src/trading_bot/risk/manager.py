@@ -91,7 +91,7 @@ from trading_bot.core.enums import (
     SignalAction,
     StopType,
 )
-from trading_bot.core.exceptions import DataError
+from trading_bot.core.exceptions import CommissionRateUnavailableError, DataError
 from trading_bot.core.interfaces import MarketDataProvider
 from trading_bot.core.interfaces import RiskManager as RiskManagerPort
 from trading_bot.core.models import RiskDecision, Signal, SizingDecision
@@ -110,7 +110,7 @@ from trading_bot.utils.helpers import utc_now
 from trading_bot.utils.logger import get_logger
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from trading_bot.config.models import RiskConfig
     from trading_bot.core.models import Candle, Position
@@ -143,17 +143,43 @@ class RiskManager(RiskManagerPort):
         provider: MarketDataProvider,
         pairs: Mapping[str, PairContext],
         clock: Clock = utc_now,
+        commission_rate: Callable[[str], Decimal] | None = None,
     ) -> None:
         """Build a manager over injected config, market data, filters and a clock.
 
         ``pairs`` maps symbol to its timeframe and exchange filters, primed by
         the composition root so this object performs no I/O. ``clock`` returns
         timezone-aware UTC; the default is the process wall clock.
+
+        ``commission_rate`` (M5o P172, step 3(e), R-OI (7)) answers a symbol's predicted taker
+        rate, synchronously and from memory (the commission book's ``rate_for``), so the
+        affordability check can hold back *rate x cost* for the commission. ``None`` is a manager
+        with no rate source, which holds back nothing: every caller before this parameter.
         """
         self._config = config
         self._provider = provider
         self._pairs = dict(pairs)
         self._clock = clock
+        self._commission_rate = commission_rate
+
+    def _commission_allowance(self, symbol: str, cost: Decimal) -> Decimal:
+        """What to hold back for the entry's commission: ``rate x cost``, or zero. R-OI (7).
+
+        *"Affordability includes rate x cost."* A commission charged in the QUOTE asset (or in BNB
+        that the account must also hold) leaves the account beyond the order's own cost, so a free
+        balance equal to the cost passes a check that ignores it and then fails at the debit
+        (``M5o-259``). **A rate that is not available reads as zero HERE**, because the executor
+        refuses the placement as ``no_commission_rate`` and a second refusal would name the same
+        cause twice. At a zero rate, or with no rate source, the allowance is zero and the check is
+        exactly what it was.
+        """
+        if self._commission_rate is None:
+            return Decimal(0)
+        try:
+            rate = self._commission_rate(symbol)
+        except CommissionRateUnavailableError:
+            return Decimal(0)
+        return cost * rate
 
     # -- limits -------------------------------------------------------------
     def _approve(
@@ -553,10 +579,19 @@ class RiskManager(RiskManagerPort):
         # the cost WITHOUT the fee, and the entry's debit can exceed it by the fee (a
         # free balance within one fee of the cost is a case this check does not cover).
         cost = sizing.quantity * entry_limit
-        if cost > portfolio.free_quote:
+        # **ANNOTATED AT M5o P172 (step 3(e), R-OI (7)): THE PARAGRAPH ABOVE IS NO LONGER TRUE OF A
+        # QUOTE-ASSET COMMISSION.** *"A free balance within one fee of the cost is a case this check
+        # does not cover"* was `M5o-259`. The check now holds back `rate x cost`
+        # (`_commission_allowance`), so a balance within the commission of the cost is refused here
+        # rather than raising at the debit after the order filled. **What survives:** the debit
+        # itself is still the cost alone, and a BASE-asset commission is netted from the quantity,
+        # not from the balance.
+        allowance = self._commission_allowance(symbol, cost)
+        if cost + allowance > portfolio.free_quote:
+            reserved = f" plus {allowance} for its commission" if allowance > 0 else ""
             return refuse(
-                f"{sizing.quantity} at {entry_limit} costs {cost} {portfolio.quote_asset} but "
-                f"only {portfolio.free_quote} is free",
+                f"{sizing.quantity} at {entry_limit} costs {cost} {portfolio.quote_asset}"
+                f"{reserved} but only {portfolio.free_quote} is free",
                 stage=RefusalStage.UNAFFORDABLE,
                 decision=decision,
                 levels=levels,

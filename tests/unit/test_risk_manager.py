@@ -15,7 +15,7 @@ from __future__ import annotations
 import inspect
 from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
@@ -40,7 +40,11 @@ from trading_bot.core.enums import (
     SignalAction,
     StopType,
 )
-from trading_bot.core.exceptions import FeeUnresolvableError, PositionNotHeldError
+from trading_bot.core.exceptions import (
+    CommissionRateUnavailableError,
+    FeeUnresolvableError,
+    PositionNotHeldError,
+)
 from trading_bot.core.interfaces import MarketDataProvider
 from trading_bot.core.interfaces import RiskManager as RiskManagerPort
 from trading_bot.core.models import (
@@ -245,6 +249,7 @@ def build_manager(
     provider: MarketDataProvider | None = None,
     pairs: Mapping[str, PairContext] | None = None,
     clock: FakeClock | None = None,
+    commission_rate: Callable[[str], Decimal] | None = None,
 ) -> tuple[RiskManager, FakeClock]:
     the_clock = clock or FakeClock()
     manager = RiskManager(
@@ -252,6 +257,7 @@ def build_manager(
         provider=provider or FakeProvider(frames={SYMBOL: ohlcv(50)}, candles={SYMBOL: candle()}),
         pairs=pairs or {SYMBOL: PairContext(timeframe=TIMEFRAME, symbol_info=symbol_info())},
         clock=the_clock,
+        commission_rate=commission_rate,
     )
     return manager, the_clock
 
@@ -2359,6 +2365,99 @@ class TestEvaluate:
         assert "is free" in assessment.reason
         assert assessment.sizing is not None
         assert assessment.sizing.is_tradeable  # sizing succeeded; the balance did not
+
+    # -- M5o P172 step 3(e), R-OI (7): affordability includes rate x cost ----------------------
+    @staticmethod
+    def _afford(free: Decimal, *, rate: Any = "none") -> Any:
+        """The assessment for one fixed-amount BUY when ``free`` quote is free and 10000 more is
+        deployed elsewhere, so equity (about 10000) never changes the order's size.
+
+        ``rate`` is a `Decimal`, an exception to raise from the rate source, or ``"none"`` for a
+        manager with no rate source at all."""
+        source: Any
+        if rate == "none":
+            source = None
+        elif isinstance(rate, Exception):
+
+            def source(_symbol: str) -> Decimal:
+                raise rate
+
+        else:
+
+            def source(_symbol: str) -> Decimal:
+                return rate
+
+        manager, _ = build_manager(
+            config=risk_config(method=PositionSizingMethod.FIXED_AMOUNT),
+            provider=FakeProvider(candles={"ETHUSDT": candle(symbol="ETHUSDT")}),
+            pairs=multi_pairs(SYMBOL, "ETHUSDT"),
+            commission_rate=source,
+        )
+        portfolio = Portfolio(
+            free_quote=free,
+            positions={
+                "ETHUSDT": long_position(
+                    symbol="ETHUSDT",
+                    quantity="100",
+                    entry="100",
+                    stop_loss=D("99"),
+                    protection=ProtectionState.ABSENT_BY_DESIGN,
+                )
+            },
+        )
+        return manager.evaluate(buy(), portfolio=portfolio)
+
+    def _cost(self) -> Decimal:
+        """The order's cost, read off an approval with ample balance."""
+        approved = self._afford(D("100000"))
+        assert approved.approved and approved.intent is not None
+        return approved.intent.quantity * approved.intent.entry_limit
+
+    def test_e1_a_free_balance_exactly_at_cost_is_refused_at_a_non_zero_rate(self) -> None:
+        """Fixture E1: free equals the cost, the rate is 0.001, so the commission cannot be paid.
+
+        Refused at its own stage with the allowance named, where the same balance at a ZERO rate
+        and with NO rate source is approved. MUTATION: ignore the rate (survey `n1`); apply the
+        allowance at a zero rate too (`n2`)."""
+        cost = self._cost()
+
+        at_rate = self._afford(cost, rate=D("0.001"))
+        at_zero = self._afford(cost, rate=D("0"))
+        no_source = self._afford(cost)
+
+        assert not at_rate.approved
+        assert at_rate.stage is RefusalStage.UNAFFORDABLE
+        assert f"plus {cost * D('0.001')} for its commission" in at_rate.reason
+        assert at_zero.approved
+        assert no_source.approved
+
+    def test_e2_a_free_balance_at_cost_plus_the_allowance_is_approved(self) -> None:
+        """Fixture E2, from both sides of the boundary: cost x 1.001 passes, one quantum less does
+        not. MUTATION: `>=` for `>` (survey `n3`); round the allowance up a unit (`n4`)."""
+        cost = self._cost()
+        needed = cost + cost * D("0.001")
+
+        assert self._afford(needed, rate=D("0.001")).approved
+        assert not self._afford(needed - D("0.00000001"), rate=D("0.001")).approved
+
+    def test_a_rate_that_is_not_available_holds_back_nothing(self) -> None:
+        """The executor refuses the placement as `no_commission_rate`; a second refusal here
+        would name the same cause twice. MUTATION: refuse on an unavailable rate (survey `n5`)."""
+        cost = self._cost()
+
+        assessment = self._afford(cost, rate=CommissionRateUnavailableError("no rate held"))
+
+        assert assessment.approved
+
+    def test_the_debit_is_still_the_cost_alone(self) -> None:
+        """The allowance is a hold-back and not a charge: the intent carries the unchanged cost."""
+        cost = self._cost()
+        needed = cost + cost * D("0.001")
+
+        approved = self._afford(needed, rate=D("0.001"))
+
+        assert approved.intent is not None
+        assert approved.intent.quantity * approved.intent.entry_limit == cost
 
     def test_close_produces_an_exit_intent_bypassing_the_limits(self) -> None:
         """An exit is not a new risk. A limit that could trap an open position

@@ -8293,6 +8293,23 @@ class TestTheBootReadsTheCommissionRates:
             ("symbol", _OTHER, deadline, 1),
         ]
 
+    async def test_the_risk_manager_reads_the_books_rate_for_its_affordability_allowance(
+        self, tmp_path: Path
+    ) -> None:
+        """M5o P172 step 3(e), R-OI (7), at the root: the manager's rate source IS the commission
+        book, so the allowance it holds back is the rate the executor sizes the legs with.
+
+        MUTATION: build the manager with no rate source (survey `n6`)."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        client = FakeRootClient(commission_takers={SYMBOL: D("0.00090000")})
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            rate_source = system.risk._commission_rate  # type: ignore[attr-defined]
+            assert rate_source is not None
+            assert rate_source(SYMBOL) == D("0.00090000")
+            assert system.commission_rates is not None
+            assert rate_source == system.commission_rates.rate_for
+
     async def test_the_base_reconciliation_runs_on_a_timer_the_portfolio_can_wake(
         self, tmp_path: Path
     ) -> None:

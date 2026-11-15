@@ -406,7 +406,17 @@ class TestTheCapMarkerIsTheManagersOwn:
 class TestTheManagersHoldNoStateThatEvaluateChanges:
     """P146 step 1 (M5n-152): the owner's acceptance of D1RiskManager rests on this, so it is pinned."""
 
-    ATTRIBUTES: ClassVar[set[str]] = {"_config", "_provider", "_pairs", "_clock"}
+    #: **A MEMBER ADDED BY M5o P172 (step 3(e), R-OI (7)), under the ruled-overturn authority.** Old:
+    #: `{"_config", "_provider", "_pairs", "_clock"}`. The manager gained `_commission_rate`, the
+    #: injected rate source its affordability allowance reads; like the other four it is set once at
+    #: construction and `evaluate` never writes it, which is what this census exists to keep true.
+    ATTRIBUTES: ClassVar[set[str]] = {
+        "_config",
+        "_provider",
+        "_pairs",
+        "_clock",
+        "_commission_rate",
+    }
 
     @staticmethod
     def snapshot(

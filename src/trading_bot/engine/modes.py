@@ -3565,6 +3565,9 @@ async def live_system(
                     provider=provider,
                     pairs=pairs,
                     clock=utc_now,
+                    # R-OI (7): affordability holds back rate x cost, from the book's rate, read
+                    # synchronously from memory (the timer task is the only refresher).
+                    commission_rate=commission_rates.rate_for,
                 )
                 intent_logger = IntentLogger(pairs=pairs)
 
