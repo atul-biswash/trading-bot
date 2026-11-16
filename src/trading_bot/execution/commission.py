@@ -32,6 +32,15 @@ failing symbol keeps its last good rate with a WARNING, and the method never rai
 added (3):** :meth:`CommissionRateBook._check_stale` logs ONE ``CRITICAL`` when a symbol's rate has
 gone 24 hours without a successful refresh, re-armed only when every symbol has succeeded.
 
+**ANNOTATED AT M5o P171 (the second prompt of that number; H7 preparation): *"NO RATE IS EVER
+ASSUMED"* HAS ONE CONFIGURED EXCEPTION, AND *"A symbol for which both fail makes ``read_all``
+raise"* IS NOT TRUE UNDER IT.** ``exchange.testnet_commission_rate_override`` is an operator's
+stated rate, never a default, and with it set :class:`CommissionRateBook` holds that rate for every
+symbol it was given, makes **no venue call at all** at boot or on refresh, and logs one ``WARNING``
+carrying the value. The root refuses the key under any mode but ``testnet``, so a real venue's
+rate can never be replaced by one. **What survives:** an unknown symbol still raises, a zero is
+still never assumed for one, and without the key everything above is as written.
+
 **THE WEIGHT IS RECORDED.** Both endpoints are DOCUMENTED at IP weight 20 per call
 (``docs/RUN_LEDGER.md`` section 120; nothing measured it), as :data:`COMMISSION_SYMBOL_WEIGHT` and
 :data:`COMMISSION_ACCOUNT_WEIGHT`. A failed call is counted, because the venue charges the request
@@ -88,6 +97,8 @@ _EVENT_READ_SUMMARY: Final = "commission_rates_read"
 _EVENT_SOURCE_FAILED: Final = "commission_rate_source_failed"
 _EVENT_CHANGED: Final = "commission_rate_changed"
 _EVENT_REFRESH_FAILED: Final = "commission_rate_refresh_failed"
+#: The ``WARNING`` logged once at boot when the rates are the config's override and not the venue's.
+_EVENT_OVERRIDE: Final = "commission_rate_override"
 _PHASE_BOOT: Final = "boot"
 _PHASE_REFRESH: Final = "refresh"
 
@@ -107,8 +118,16 @@ class CommissionRateBook:
         bounds: CallBounds,
         clock: Callable[[], datetime] = utc_now,
         interval: timedelta = COMMISSION_REFRESH_INTERVAL,
+        override: Decimal | None = None,
     ) -> None:
+        """``override`` is ``exchange.testnet_commission_rate_override`` (M5o P171, H7 preparation).
+
+        **The book does not know the mode and does not check it**: the root refuses the key under
+        any mode but ``testnet`` before this is built, and passes it here only after that. With
+        one set the book holds it for every symbol and reads the venue for nothing.
+        """
         self._client = client
+        self._override = override
         #: De-duplicated, order kept: a symbol on two timeframes is one symbol.
         self._symbols = tuple(dict.fromkeys(symbols))
         self._bounds = bounds
@@ -134,6 +153,11 @@ class CommissionRateBook:
     def last_read_at(self) -> datetime | None:
         """When the last read was ATTEMPTED (success or not), or ``None`` before the first."""
         return self._last_read_at
+
+    @property
+    def override(self) -> Decimal | None:
+        """The configured Testnet override this book holds in place of the venue's rates, or ``None``."""
+        return self._override
 
     @property
     def weight_spent(self) -> int:
@@ -173,6 +197,9 @@ class CommissionRateBook:
         """
         self._last_read_at = self._clock()
         self._first_read_at = self._last_read_at
+        if self._override is not None:
+            self._hold_override(self._override, now=self._last_read_at)
+            return
         weight_before = self._weight_spent
         found, missing = await self._read_symbols()
         self._rates.update(found)
@@ -187,13 +214,40 @@ class CommissionRateBook:
                 "The bot will not size a protective quantity on a rate it does not know"
             )
 
+    def _hold_override(self, override: Decimal, *, now: datetime) -> None:
+        """Hold ``override`` for every symbol, spend no weight, and say so ONCE at WARNING."""
+        for symbol in self._symbols:
+            self._rates[symbol] = CommissionRate(
+                symbol=symbol, taker=override, source=CommissionSource.CONFIG_OVERRIDE
+            )
+            self._last_success[symbol] = now
+        _log.warning(
+            "The commission rate is the CONFIG OVERRIDE %s for %s, not the venue's: no rate is "
+            "read from the venue (exchange.testnet_commission_rate_override, Testnet only)",
+            override,
+            ", ".join(self._symbols),
+            extra={
+                "event": _EVENT_OVERRIDE,
+                "rate": override,
+                "symbols": ",".join(self._symbols),
+                "source": CommissionSource.CONFIG_OVERRIDE.value,
+            },
+        )
+        self._log_summary(
+            _PHASE_BOOT, found=dict(self._rates), missing=(), weight_before=self._weight_spent
+        )
+
     # -- the hourly refresh --------------------------------------------------
     async def refresh_if_due(self) -> None:
         """Re-read every rate when an hour has passed since the last attempt. **Never raises.**
 
         The ATTEMPT restarts the hour. A symbol whose refresh fails keeps its last good rate with
-        a WARNING; a rate that changed logs one WARNING carrying the old and the new.
+        a WARNING; a rate that changed logs one WARNING carrying the old and the new. **Under a
+        configured override it returns at once**: there is no venue rate to refresh, so it makes
+        no call, writes no line and raises no 24-hour alarm for a rate nobody reads.
         """
+        if self._override is not None:
+            return
         try:
             now = self._clock()
             if self._last_read_at is not None and now - self._last_read_at < self._interval:

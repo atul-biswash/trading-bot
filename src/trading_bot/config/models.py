@@ -95,6 +95,22 @@ class ExchangeConfig(_Model):
     #: this trap is documented rather than guarded twice.
     requests_timeout_s: int = 10
     rate_limit_safety: float = Field(0.9, gt=0, le=1)
+    #: **M5o P171 (the second prompt of that number; H7 preparation): a TESTNET-ONLY commission
+    #: rate that REPLACES the venue's read.** Every rate any Testnet capture holds is zero
+    #: (``docs/RUN_LEDGER.md`` section 120), so the netting paths of H4 (the protective quantity
+    #: below the entry, the residue, the sub-step, the affordability allowance) cannot run on
+    #: Testnet unless the bot is TOLD a rate. When this is set the rate book holds it for every
+    #: symbol, makes no commission read, and logs one WARNING with the value at boot.
+    #:
+    #: **A fraction, not a percentage: ``0.001`` is 0.1 percent.** It is a ``Decimal`` because it
+    #: multiplies money, and ``0 < rate < 1``: zero is what Testnet already answers, so an
+    #: override of it would change nothing, and one or more is not a commission. **It is refused
+    #: at boot under any mode but ``testnet``** (``engine/modes.py``,
+    #: ``_require_testnet_for_rate_override``), because a real venue charges what it charges and a
+    #: configured rate must never size an order there. The mode is not known here (``BOT_MODE``
+    #: and the CLI override it), which is why the refusal is the root's and not this model's.
+    #: Absent by default, so the shipped behaviour is the venue's rate.
+    testnet_commission_rate_override: Decimal | None = Field(default=None, gt=0, lt=1)
 
 
 class PairConfig(_Model):

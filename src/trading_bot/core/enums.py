@@ -254,10 +254,16 @@ class CommissionSource(str, Enum):
     (``GET /api/v3/account/commission``) is the first source, and the account endpoint
     (``GET /api/v3/account``, its ``commissionRates``) is the fallback for a venue on which the
     first is missing or failing. The value is what a log line carries.
+
+    **Annotated at M5o P171 (the second prompt of that number; H7 preparation), and the count
+    above is no longer the count:** ``CONFIG_OVERRIDE`` is a third member, written by
+    :class:`~trading_bot.execution.commission.CommissionRateBook` when
+    ``exchange.testnet_commission_rate_override`` is set, and read from no endpoint at all.
     """
 
     SYMBOL_ENDPOINT = "symbol_endpoint"
     ACCOUNT_ENDPOINT = "account_endpoint"
+    CONFIG_OVERRIDE = "config_override"
 
 
 class ProtectionState(str, Enum):

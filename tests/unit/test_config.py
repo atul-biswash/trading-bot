@@ -931,6 +931,41 @@ class TestTheReconcileCallCap:
 
 
 # --------------------------------------------------------------------------
+# M5o P171 (the second prompt of that number; H7 preparation): the Testnet override key
+# --------------------------------------------------------------------------
+class TestTheTestnetCommissionRateOverrideKey:
+    """Fixture O6, section 136. The key is a fraction that multiplies money, so it is a Decimal."""
+
+    def test_it_is_absent_by_default(self) -> None:
+        assert ExchangeConfig().testnet_commission_rate_override is None
+
+    def test_a_yaml_float_loads_as_the_exact_decimal_written(self) -> None:
+        """``0.001`` arrives as a binary float and is converted by its shortest repr, never to
+        ``0.001000000000000000020816...`` (the module's own float to Decimal boundary).
+
+        MUTATION: declare the field ``float``.
+        """
+        loaded = ExchangeConfig.model_validate({"testnet_commission_rate_override": 0.001})
+
+        assert loaded.testnet_commission_rate_override == Decimal("0.001")
+        assert isinstance(loaded.testnet_commission_rate_override, Decimal)
+
+    @pytest.mark.parametrize("value", [0, 1, -0.001, 1.5])
+    def test_a_rate_outside_zero_and_one_is_refused(self, value: float) -> None:
+        """Zero is what Testnet already answers and one or more is not a commission.
+
+        MUTATIONS: ``gt`` becomes ``ge`` (zero accepted, survey ``a6``); ``lt`` becomes ``le``
+        (one accepted, ``a7``).
+        """
+        with pytest.raises(ValidationError):
+            ExchangeConfig.model_validate({"testnet_commission_rate_override": value})
+
+    def test_an_unreadable_value_is_refused(self) -> None:
+        with pytest.raises(ValidationError):
+            ExchangeConfig.model_validate({"testnet_commission_rate_override": "a tenth"})
+
+
+# --------------------------------------------------------------------------
 # Assignment guard: config is loaded once and never mutated
 # --------------------------------------------------------------------------
 class TestConfigIsImmutableInPractice:

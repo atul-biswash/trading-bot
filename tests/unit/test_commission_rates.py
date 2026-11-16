@@ -766,3 +766,102 @@ class TestTheTwentyFourHourAlarm:
             await _hours(book, clock, 1)
 
         assert len(_lines(caplog, "commission_rates_stale")) == 1
+
+
+# --------------------------------------------------------------------------
+# M5o P171 (the second prompt of that number; H7 preparation): the Testnet override
+# --------------------------------------------------------------------------
+OVERRIDE = D("0.001")
+
+
+def _overridden_book(client: _RateClient, clock: _Clock | None = None) -> CommissionRateBook:
+    """A book given the Testnet override, over a client that would answer ZERO if it were asked."""
+    return CommissionRateBook(
+        client=client,  # type: ignore[arg-type]  # a scripted fake, deliberately partial
+        symbols=(BTC, ETH),
+        bounds=BOUNDS,
+        clock=clock if clock is not None else _Clock(),
+        override=OVERRIDE,
+    )
+
+
+class TestTheTestnetOverride:
+    async def test_o1_the_override_is_held_for_every_symbol_with_its_own_source(self) -> None:
+        """O1: both symbols answer the configured rate, from `CONFIG_OVERRIDE`, and the venue is
+        asked for NOTHING (the fake would have answered zero, which is what Testnet says).
+
+        MUTATIONS: `read_all` takes the venue path; the source is the symbol endpoint's.
+        """
+        client = _RateClient()
+        book = _overridden_book(client)
+
+        await book.read_all()
+
+        assert book.rate_for(BTC) == OVERRIDE
+        assert book.rate_for(ETH) == OVERRIDE
+        assert book.source_for(BTC) is CommissionSource.CONFIG_OVERRIDE
+        assert book.source_for(ETH) is CommissionSource.CONFIG_OVERRIDE
+        assert book.override == OVERRIDE
+        assert client.calls == []
+        assert book.weight_spent == 0
+
+    async def test_o2_a_refresh_under_the_override_makes_no_call_and_writes_no_line(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """O2: an hour on, and two, there is nothing at the venue to refresh.
+
+        MUTATION: `refresh_if_due` does not return early under an override.
+        """
+        clock = _Clock()
+        client = _RateClient()
+        book = _overridden_book(client, clock)
+        await book.read_all()
+        caplog.clear()  # the boot's own WARNING is O3's; this test reads only what the refresh writes
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            for _ in range(2):
+                clock.advance(COMMISSION_REFRESH_INTERVAL.total_seconds())
+                await book.refresh_if_due()
+
+        assert client.calls == []
+        assert [r for r in caplog.records if r.name == _BOOK_LOGGER] == []
+        assert book.rate_for(BTC) == OVERRIDE
+
+    async def test_o3_the_override_is_logged_once_with_its_value(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """O3: one WARNING, the rate and both symbols on it.
+
+        MUTATION: the line is not written.
+        """
+        book = _overridden_book(_RateClient())
+
+        with caplog.at_level(logging.INFO, logger=_BOOK_LOGGER):
+            await book.read_all()
+
+        lines = _lines(caplog, "commission_rate_override")
+        assert len(lines) == 1
+        assert lines[0].levelno == logging.WARNING
+        assert vars(lines[0]).get("rate") == OVERRIDE
+        assert vars(lines[0]).get("symbols") == f"{BTC},{ETH}"
+        assert vars(lines[0]).get("source") == "config_override"
+        assert _lines(caplog, "commission_rate_read") == []
+
+    async def test_an_overridden_book_still_refuses_a_symbol_it_was_not_given(self) -> None:
+        """The override covers the symbols the book reads and no others: zero is never assumed."""
+        book = _overridden_book(_RateClient())
+        await book.read_all()
+
+        with pytest.raises(CommissionRateUnavailableError):
+            book.rate_for("SOLUSDT")
+
+    async def test_without_an_override_the_book_reads_the_venue_exactly_as_before(self) -> None:
+        """The default is unchanged: an absent override means two symbol calls and zero rates."""
+        client = _RateClient()
+        book = _book(client)
+
+        await book.read_all()
+
+        assert book.override is None
+        assert [call[0] for call in client.calls] == ["symbol", "symbol"]
+        assert book.source_for(BTC) is CommissionSource.SYMBOL_ENDPOINT

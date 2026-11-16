@@ -621,8 +621,13 @@ def write_settings(
     base_currency: str = "USDT",
     mode: str = "testnet",
     strategy: str = "sma_crossover",
+    commission_override: str | None = None,
 ) -> Any:
-    """Write a minimal config.yaml and load it through the real settings path."""
+    """Write a minimal config.yaml and load it through the real settings path.
+
+    ``commission_override`` (M5o P171, H7 preparation; additive) writes
+    ``exchange.testnet_commission_rate_override`` exactly as typed.
+    """
     from trading_bot.config.settings import get_settings
 
     # An empty tuple has to render as an explicit `[]`: a bare `pairs:` with no
@@ -644,7 +649,12 @@ def write_settings(
         f"  base_currency: {base_currency}\n"
         f"{block}"
         "risk:\n  reconcile_deadline_s: 2.3\n"
-        f"strategy:\n  name: {strategy}\n"
+        + (
+            ""
+            if commission_override is None
+            else f"exchange:\n  testnet_commission_rate_override: {commission_override}\n"
+        )
+        + f"strategy:\n  name: {strategy}\n"
         "backtesting:\n  start_date: '2024-01-01'\n  end_date: '2024-02-01'\n"
         "logging:\n  console: false\n  file:\n    enabled: false\n",
         encoding="utf-8",
@@ -8432,6 +8442,84 @@ class TestTheBootReadsTheCommissionRates:
         assert stream.start_calls == 0
         assert client.close_calls == 1
         assert store.load() == saved_before
+
+
+class TestTheTestnetCommissionOverride:
+    """M5o P171 (the second prompt of that number; H7 preparation): fixtures O4 and O5, section 136.
+
+    The key replaces the venue's commission read on Testnet so the netting paths of H4 run on a
+    venue that charges nothing, and is refused under any other mode before anything is touched.
+    """
+
+    async def test_o4_testnet_boots_on_the_override_and_asks_the_venue_for_no_rate(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """O4: the book answers the configured rate for both pairs from `CONFIG_OVERRIDE`, the
+        fake that would have answered ZERO is never asked, the manager's rate source is the book's
+        and one WARNING carries the value.
+
+        MUTATIONS: the book reads the venue (survey `a1`); no line (`a3`); the root builds the
+        book with no override (`a8`).
+        """
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS, commission_override="0.001")
+        client = FakeRootClient()
+
+        with caplog.at_level(logging.INFO, logger="trading_bot.execution.commission"):
+            async with live_system(settings, client=client, stream=FakeStream()) as system:
+                book = system.commission_rates
+                assert book is not None
+                assert book.rate_for(SYMBOL) == D("0.001")
+                assert book.rate_for(_OTHER) == D("0.001")
+                assert book.source_for(SYMBOL) is CommissionSource.CONFIG_OVERRIDE
+                assert system.risk._commission_rate(SYMBOL) == D("0.001")  # type: ignore[attr-defined]
+
+        assert client.commission_calls == []
+        lines = [
+            r
+            for r in caplog.records
+            if r.name == "trading_bot.execution.commission"
+            and vars(r).get("event") == "commission_rate_override"
+        ]
+        assert len(lines) == 1
+        assert vars(lines[0]).get("rate") == D("0.001")
+
+    async def test_o5_the_override_under_a_live_mode_is_refused_before_any_venue_call(
+        self, tmp_path: Path
+    ) -> None:
+        """O5: `ConfigError` naming the key and the mode; nothing was built, read or closed.
+
+        MUTATIONS: the refusal returns (survey `a4`); it runs after the venue's first reads
+        (`a5`).
+        """
+        settings = write_settings(
+            tmp_path, pairs=_TWO_PAIRS, mode="live", commission_override="0.001"
+        )
+        journal: list[str] = []
+        client = FakeRootClient(journal=journal)
+        stream = FakeStream()
+
+        with pytest.raises(ConfigError, match=r"testnet_commission_rate_override.*'live'"):
+            async with live_system(settings, client=client, stream=stream):
+                pass  # pragma: no cover - the refusal precedes the body
+
+        assert journal == []
+        assert client.commission_calls == []
+        assert client.close_calls == 0
+        assert stream.start_calls == 0
+
+    async def test_no_override_under_a_live_mode_is_not_this_refusals_business(
+        self, tmp_path: Path
+    ) -> None:
+        """The refusal is the KEY's: a live mode with no override fails (or not) on its own terms,
+        and this check must not be the reason. Testnet with no override boots as it always did."""
+        settings = write_settings(tmp_path, pairs=_TWO_PAIRS)
+        client = FakeRootClient()
+
+        async with live_system(settings, client=client, stream=FakeStream()) as system:
+            assert system.commission_rates is not None
+            assert system.commission_rates.override is None
+
+        assert [call[0] for call in client.commission_calls] == ["symbol", "symbol"]
 
 
 class TestACloseRecordBesideAHeldSymbolIsKept:

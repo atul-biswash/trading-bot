@@ -106,6 +106,11 @@ propagates out of that call, like the unknown symbol and the corrupt store, and 
 nothing on disk. (Later refusals this docstring does not count -- the held and unresolvable
 records -- were added by M5l and M5o and are listed where they are raised.)
 
+**ANNOTATED AT M5o P171 (the second prompt of that number; H7 preparation): ONE MORE REFUSAL, AND
+IT IS A ``ConfigError``.** ``exchange.testnet_commission_rate_override`` set under any mode but
+``testnet`` is refused by :func:`_require_testnet_for_rate_override`, called straight after the
+mode check, so it is pure and ahead of the store read, the lock, the client and every venue call.
+
 Ownership: this root closes the client unconditionally
 ------------------------------------------------------
 ``BufferedMarketDataProvider`` closes a client only when it built one itself
@@ -164,6 +169,7 @@ from trading_bot.core.enums import (
     PositionSide,
     ProtectionState,
     SignalAction,
+    TradingMode,
 )
 from trading_bot.core.exceptions import (
     ConfigError,
@@ -636,6 +642,32 @@ def _require_live_connection_mode(settings: Settings) -> None:
         f"manager); '{settings.mode.value}' needs a simulator that is still a stub "
         "(paper/simulator.py, backtesting/engine.py). Run with mode 'testnet' to "
         "exercise this path."
+    )
+
+
+def _require_testnet_for_rate_override(settings: Settings) -> None:
+    """Refuse ``exchange.testnet_commission_rate_override`` under any mode but ``testnet``.
+
+    **M5o P171 (the second prompt of that number; H7 preparation).** The override replaces the
+    venue's commission rate with an operator's, so that the netting paths of H4 run on a Testnet
+    that charges nothing. On a real venue it would size every protective leg and every
+    affordability check on a rate the venue does not charge, so it is refused there, before any
+    lock, store read, client or venue call: pure, and the second thing ``live_system`` does.
+
+    ``LIVE`` is the only other mode that reaches here (``PAPER`` and ``BACKTEST`` are refused by
+    :func:`_require_live_connection_mode` first), and ``LIVE`` is refused at every entry point
+    already; this is the second refusal, naming the key, so a config carrying the override cannot
+    be pointed at a real venue by a mode change alone. The mode is read from ``settings`` and not
+    from the config because ``BOT_MODE`` and the CLI override the config's.
+    """
+    override = settings.config.exchange.testnet_commission_rate_override
+    if override is None or settings.mode is TradingMode.TESTNET:
+        return
+    raise ConfigError(
+        "exchange.testnet_commission_rate_override is set to "
+        f"{override} but the mode is '{settings.mode.value}': the override is for Testnet only, "
+        "because a configured rate must never size an order on a venue that charges its own. "
+        "Remove the key, or run with mode 'testnet'."
     )
 
 
@@ -3351,6 +3383,10 @@ async def live_system(
     ownership.
     """
     _require_live_connection_mode(settings)
+    # M5o P171 (the second prompt of that number; H7 preparation): the Testnet-only commission
+    # override is refused under any other mode, HERE, before the store is read and before any
+    # lock, client or venue call.
+    _require_testnet_for_rate_override(settings)
 
     # STEP 0a: THE DURABLE STATE, READ BEFORE ANYTHING ELSE EXISTS.
     #
@@ -3436,6 +3472,8 @@ async def live_system(
             client=resolved_client,
             symbols=tuple(pairs),
             bounds=CallBounds(timeout_s=settings.config.risk.reconcile_deadline_s, attempts=1),
+            # Set only after `_require_testnet_for_rate_override` at the top of this function.
+            override=settings.config.exchange.testnet_commission_rate_override,
         )
         await commission_rates.read_all()
         # ONE account read, shared by both consumers below. The saved round trip
