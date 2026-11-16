@@ -11652,3 +11652,132 @@ Counts are re-derived at each commit's green baseline and bind (`M5e-051`); the 
 - `M5o-399`: the override replaces the venue read rather than adding to it, so an overridden book spends no weight and has no 24-hour alarm; the refusal belongs to the root because the book does not know the mode. REASONED.
 - `M5o-400`: the probes are built to send the bot's own mapper output, so a dry run is a prediction of the correction's wire; the OCO wire stays UNMEASURED until a real run. REASONED.
 - `M5o-401`: twenty-eight mutations are predicted by site before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
+
+## 137. M5o P171 (the second prompt of that number) H7 preparation: what was built, the gates, the surveys, the arming audit and the questions (H7 prep C9)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. Written at HEAD `f10fc72`, against section 136's predictions. **No venue call was made in this prompt, and no probe was run in real mode**: every client in every test and every survey is a fake, and the three probe scripts' real bodies have never executed. Every figure is read from a gate log or a survey output of this session.
+
+### 1. The commits
+
+| Step | SHA | Subject | Gate (bare, testnet slots blanked) |
+|---|---|---|---|
+| docs | `21595ce` | charter section 23: R-OI-3 and the H7 scope verbatim; section 135 item 6 annotated | exempt (R-DQ) |
+| docs | `2da8f09` | section 136: the design, fixtures and mutations, before any code | exempt |
+| (a) | `bb76459` | the Testnet-only commission-rate override | 6313 passed, 4 skipped; ruff format 291, mypy 141 |
+| (b) | `c3f14d9` | `scripts/m5o_census.py` | 6354; 293, 142 |
+| (c) | `01fd40b` | `scripts/h7_daily.py` | 6446; 295, 143 |
+| (d) | `a560166` | the three probe scripts and their common module | 6489; 300, 147 |
+| docs | `24ad912` | `docs/H7_RUNBOOK.md` | exempt |
+| test | `f10fc72` | the probe quantity tests assert the function before the plan is built | 6489; 300, 147 |
+
+The baseline at `4e81798` was 6298 passed, 4 skipped, ruff format 291, mypy 141. **191 tests were added** (15, 41, 92, 43 and none), and the one gate failure on the way was commit (a)'s first run: `ruff check` RUF043 on a non-raw `match=` pattern in the new O5 test, fixed by a raw string and re-run in full (`M5o-404`). A gate run of (d) was stopped before it finished because a docstring made false was found (the probe lock is per launch directory, below), and the run reported is the second, on the final bytes.
+
+### 2. Section 136's fixtures, scored
+
+| # | Section 136 | Held by | Result |
+|---|---|---|---|
+| O1 | override, book: both symbols `0.001`, `CONFIG_OVERRIDE`, the client's call list empty | `test_o1_*` | MET |
+| O2 | refresh an hour later: no call, no line | `test_o2_*` | MET |
+| O3 | one WARNING with `rate=0.001` and both symbols | `test_o3_*` | MET |
+| O4 | root: Testnet boots on it, no `get_commission_rate` call, the line in the log | `test_o4_*` | MET |
+| O5 | root: mode `live` with the key, `ConfigError`, **no venue call at all** | `test_o5_*` (the journal empty, no client close, no stream start) | MET |
+| O6 | config: `0.001`, absent, `0`, `1`, `-0.001` | `TestTheTestnetCommissionRateOverrideKey` (7 tests, the refusal parametrised over 0, 1, -0.001, 1.5) | MET |
+| C1 | three whole-close events | `test_c1_*` | MET |
+| C2 | pending at 10:00, booked 90 minutes later: deferred 1, outstanding 0, wait `1:30:00` | `test_c2_*` | MET |
+| C3 | outstanding by order id | `test_c3_*`, and the restored-record test | MET |
+| C4 | the events the frozen census cannot see | `test_c4_*`, six ids: `parse_capture` finds 0 bookings and 0 anomalies, this tool finds each | MET |
+| C5 | hold `2:10:00` | `test_c5_*` and the latest-placement test | MET |
+| C6 | four anomalies | `test_c6_*`, five ids (one more than predicted: a missing order id on an orphan) | MET, wider |
+| D1 | each family's count and last occurrence | `test_d1_*`, **34 ids** | MET |
+| D2 | the latch counts three refusals and no other | `test_d2_*` | MET |
+| D3 | no, no, yes, yes, and no verdict word | `test_d3_*` (4 ids) and the no-verdict test | MET |
+| D4 | a destination under a clone or `logs/` is refused, nothing written | `test_a_destination_*` (3) and `test_d4_*` | MET |
+| P1 | BTC at 80000: `0.00007`, stop `79960.00`, target `80040.00`, notional `5.5972` | `test_p1_*` | MET |
+| P2 | ETH at 2500: `0.0021`, stop `2498.75`, notional `5.247375` | `test_p2_*` | MET |
+| P3 | oversize: `0.50001` at a free `0.5` | `test_p3_*` (2 ids) | MET; **at a free base of zero it is `0.00009`, not `0.00007`** (below) |
+| P4 | far prices | `test_p4_*` | MET at **1.5x and 0.7x**, not 2x and 0.5x (below) |
+| P5 | ids `tb1-BTCUSDT-<ms>-1-L`, generation 2 for the re-place | `test_p5_*` | MET |
+| G1 | the guard, three outcomes | `TestTheGuard` (neither and both, per script; `--authorised` alone routes to the real body and nowhere else) | MET |
+| G2 | the dry run's reach | `test_g2_*`, three ids (the client's `create`, the settings, the lock, the venue route and the socket each made to raise) | MET |
+
+### 3. Where the work differs from section 136, each stated
+
+- **P3 and P4.** Section 136 predicted the oversize quantity at a free base of zero as `0.00007` and the far prices as 2x and 0.5x. The legs of the oversize and replace probes sit at 1.5x and 0.7x, because 2x and 0.5x are the Testnet band's own boundaries (`PERCENT_PRICE_BY_SIDE` 2 up, 0.5 down in the fixture the existing tests use), and the quantity is sized at the LOWEST far price, so a free base of zero gives `5 / 56000 = 0.0000893...` up to the step, `0.00009`. `0.00007` was the near-leg figure of the OCO probe. REASONED for the boundary; MEASURED for the figures.
+- **The families are 34, not 36**: a count written into the commit message while drafting and corrected before the commit (`M5o-410` and `M5o-413` carry 34).
+- **`config.yaml` is not edited.** Question 1 of section 136 stands, and the runbook gives the commit order.
+- **The probes' lock.** Three docstrings first said a probe's instance lock excludes a running bot. The lock is `logs/.bot.lock` relative to the launch directory, so it does NOT exclude a bot running from a deployment clone; corrected in the common module, the three scripts and the runbook before the commit (`M5o-418`).
+
+### 4. Surveys (detached worktree each, import proof read, baseline taken, every restore SHA-equal, `git worktree list` showing the main worktree only afterwards)
+
+Predictions are re-derived at each commit's green baseline and recorded in that commit's message before its survey ran (`M5e-051`); section 136's table was the sites.
+
+| Commit | Mutations | MATCH | MORE | FEWER | Notes |
+|---|---|---|---|---|---|
+| (a) `bb76459` | 9 | 9 | 0 | 0 | a1 predicted 4 where section 136 said 5 to 6: it had listed the unknown-symbol test, which passes either way (`rate_for` of a symbol never given raises on both paths); corrected in the commit message before the survey, so not a FEWER |
+| (b) `c3f14d9` | 13 | 13 | 0 | 0 | b1 reached 4 (136: 2 to 3), b6 reached 2 (136: 1); both re-derived at the baseline |
+| (c) `01fd40b` | 11 | 11 | 0 | 0 | c3 reached 2 (136: 1); c4 reached only the clone id |
+| (d) `a560166` | 10 | 8 | 2 | 0 | d1 killed 12 for 3 predicted, **every one a crash** (below); d4 killed 7 for 3 |
+| (d) re-survey `f10fc72` | 1 (d1) | 1 | 0 | 0 | predicted the same twelve; the three quantity tests now `[kill]`, the nine others `[crash]` |
+
+**Total: 44 mutation runs, 43 distinct mutations (section 136 predicted 28), no FEWER anywhere, 0 halted on a missing kill.**
+
+- **d1 and the crash that is not coverage (`M5o-423`).** The mutation took the lot minimum alone as the quantity. `enforce_oco_filters` then refused the quantity under the minimum notional when each plan was built, so twelve tests failed with `ClientOrderError` and the three that name the notional clause never reached their assertions. The mutation was caught by the bot's own filter defence and not by them, which `M5i-115` says is not coverage. `f10fc72` asserts `smallest_quantity` and `oversize_quantity` before the plan is built; the re-survey shows those three as assertion kills.
+- **d4 (`M5o-424`).** The mutation put `get_settings()` AHEAD of `load_filters` in `require_dry_inputs`, so the three no-snapshot ids and the phase test reach it. Predicted from the function's name and not from its statements' order; the cheap direction.
+
+### 5. Instrument faults, both in the spec and neither in the code (`M5o-425`)
+
+- **Survey (a)'s first run** halted on `a1`: every predicted test read `PREDICTED BUT NOT KILLED` beside the same test under `KILLED BEYOND PREDICTION`. The harness compares node-id SUFFIXES and prints ids without the file; the spec had written the full `tests/unit/...::Class::test` path. The mutation had matched (4 predicted, 4 observed) and the worktree was clean. Rerun on a spec taking the last `::` segment: 9 of 9 MATCH.
+- **Survey (c)'s first run** halted the same way on `c1`: a `prefix:TEXT|N` prediction must begin with the CLASS-qualified id (`TestEveryFamilyIsCountedWithItsLastOccurrence::test_d1_...`), and the spec gave the bare test name, so `expected 34, got 0` against 34 kills. Rerun with the class qualified: 11 of 11 MATCH.
+
+Both are `M5k-115`'s direction in reverse: a prediction the harness could not read looked like an absent kill. Each was caught because the observed count equalled the predicted one while the verdict was FEWER.
+
+### 6. The arming audit, per commit
+
+`scripts/check_arming_conditions.py` over the six documents, filtered for the symbols each commit edits.
+
+| Commit | Conditions naming a site the commit edits | Outcome |
+|---|---|---|
+| `bb76459` | `config/models.py`'s coherence block (`NEXT_MILESTONE`), `PersistedState` / `_snapshot_*` (which names `live_system`) | **REAFFIRMED, none fired**: the new field is on `ExchangeConfig`, not in the coherence validators; the boot persists and snapshots nothing new |
+| `c3f14d9`, `01fd40b` | `scripts/trade_census.py` (`_leg`), `scripts/run_census.py` | none fired: both are imported, not edited (as is `scripts/s4_daily.py` by `01fd40b`) |
+| `a560166` | `scripts/release_position.py` | none fired: not edited |
+| `24ad912`, `f10fc72` | none | docs only; a test file this prompt created |
+
+`check_arming_conditions.py` exits 1 on `NEXT_MILESTONE.md` for the one unparsed candidate the owner accepted by ruling; that is not new.
+
+### 7. What each part of H7 reaches in section 135 part 7's list
+
+| Item | Reached by | Note |
+|---|---|---|
+| 1 a BUY's commission from the base, and its amount | **(C), not measurable** | Testnet charges zero |
+| 2 a leg or a sale larger than the base held | `probe_h7_oversize.py` | the placement answer only; what a triggered oversize stop does cannot be observed (no fill by construction) |
+| 3 `pendingQuantity` below `workingQuantity`: activation | **the run (A1)** | every entry places the pending legs at the netted quantity, and `states="active=1"` after the working leg fills is the activation |
+| 4 the OCO placement | `probe_h7_oco.py` | accepted or refused, the duplicate, the sibling (if a leg fills) |
+| 5 the cancel-then-re-place window | `probe_h7_replace.py` and F2 | |
+| 6 free and locked base | the owner's statement (section 135's annotation); the run's `base_check` lines | the eight-decimal exactness is read from `base_check` |
+| 7 BNB and the fee mode | **(C), not measurable** | |
+| 8 `MARKET_LOT_SIZE` against a triggered stop | **not reached** | needs a triggered stop on a netted position of the size where the market minimum binds |
+| 9 the bounded `get_balances` | the run, only if a forced close with held unknown occurs | |
+| 10 a partial protective fill of a netted leg | **the run (A3)** | a stop or take-profit fills the netted quantity and leaves the residue |
+| 11 a quote-asset commission | **(C), not measurable** | |
+
+### 8. Disclosures
+
+- **No heredoc and no `sed` wrote file content in this prompt.** Every file the prompt created or edited went through the Write or Edit tool, or was copied by `cp` from a file the Write tool had authored in the scratchpad (`scripts/h7_daily.py`, its test, the four probe scripts, `docs/H7_RUNBOOK.md`); a copy is a command whose bytes are the point, and the bytes were not typed into it.
+- **One read-only `python -c`** printed `len(FAMILIES)` (34) and one `rm -rf` removed a scratchpad directory outside the repository to rebuild the invented filter snapshots; neither edited the repository.
+- **A few `Bash` calls were answered by a transient classifier outage** (no verdict) and re-issued as they were; none changed anything.
+- **The primary working tree was never mutated by a survey**: every mutation ran in a detached worktree outside it.
+
+### 9. Questions put to the owner (those of section 136 stand; these are added)
+
+6. **May the executing session make commit C**, the one-line `config.yaml` change the runbook describes? It will not unasked; until then the H7 clone cannot be pinned.
+7. **Should the `order_placed` line carry `protective_quantity`?** Today a netted placement is visible only in `data/state.json` and at the venue (`M5o-420`); the runbook reads it there. A `src` change, not made here.
+8. **The probes run from the development tree** (the runbook says so), so their log and lock are `logs/trading_bot.log` and `logs/.bot.lock` there, as `probe_x1.py` and `check_testnet.py` precedent. Acceptable, or from a deployment clone?
+9. **Do the `h7_daily` readings stand?** A "latch" as three refusals, and a "booking" as a whole close or a deferred booking (section 136, questions 2 and 3).
+
+### 10. Findings recorded by this section
+
+- `M5o-425`: surveys (a) and (c) each halted once on a fault in the spec the executing session wrote (a full node path where the harness compares suffixes; an unqualified prefix where it prefix-matches the class-qualified id), the observed count equalled the predicted in both while the verdict read FEWER, and each reran on a corrected spec with the same mutation. MEASURED.
+- `M5o-426`: section 136's predictions needed re-derivation at the baseline in nine places (a1, a9, b1, b2, b6, c3, c4, d1, d2/d3), eight in the cheap direction and one a corrected set (a1, which had listed a test that passes either way); no survey reported FEWER. MEASURED.
+- `M5o-427`: H7 reaches section 135 part 7's items 2, 3, 4, 5, 6 and 10 (and 9 if it happens), cannot reach 1, 7 and 11, and does not reach 8. REASONED.
+- `M5o-428`: this prompt did not update the documented gate counts in `CLAUDE.md` and `README.md` (a rotation's step 2), nor the scripts list in `CLAUDE.md`'s architecture tree, which now misses six files (`m5o_census.py`, `h7_daily.py`, `h7_probe_common.py` and the three `probe_h7_*` scripts) and is a rotation's structural-list read; the figures to carry are 6489 passed and 4 skipped, ruff format 300, mypy 147, from the gate log of `f10fc72`. MEASURED.
+- `M5o-429`: no heredoc or `sed` wrote file content in P171; `cp` copied Write-authored drafts, and the disclosures in section 8 are complete to the executing session's knowledge. MEASURED.
