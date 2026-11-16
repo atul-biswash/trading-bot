@@ -95,7 +95,15 @@ class TestQuantities:
         """P1: stop 79960.00, 5 / 79960 = 0.0000625..., up to the step 0.00001 = 0.00007; notional 5.5972.
 
         MUTATION: the quantity ignores the notional and takes the lot minimum alone (survey ``d1``).
+
+        **THE FUNCTION IS ASSERTED BEFORE THE PLAN IS BUILT**, and that ordering is the point (``M5o-423``):
+        the bot's own ``enforce_oco_filters`` refuses a quantity below the minimum notional, so under that
+        mutation building the plan raises ``ClientOrderError`` and the assertion below would never be
+        reached -- a crash, which ``M5i-115`` says is not coverage. Asserting ``smallest_quantity`` first
+        makes the mutation fail an ASSERTION.
         """
+        assert hc.smallest_quantity(btc, D("79960.00")) == D("0.00007")
+
         plan = oco.build_plan(btc, D("80000"), D(0), SEED)
 
         assert plan.quantity == D("0.00007")
@@ -105,7 +113,11 @@ class TestQuantities:
         assert plan.request.take_profit * plan.quantity == D("5.6028")
 
     def test_p2_the_smallest_eth_quantity(self, eth: SymbolInfo) -> None:
-        """P2: stop 2498.75, 5 / 2498.75 = 0.0020010..., up to the step 0.0001 = 0.0021; notional 5.247375."""
+        """P2: stop 2498.75, 5 / 2498.75 = 0.0020010..., up to the step 0.0001 = 0.0021; notional 5.247375.
+
+        The function is asserted before the plan is built, for the reason P1 gives."""
+        assert hc.smallest_quantity(eth, D("2498.75")) == D("0.0021")
+
         plan = oco.build_plan(eth, D("2500"), D(0), SEED)
 
         assert plan.quantity == D("0.0021")
@@ -136,7 +148,10 @@ class TestQuantities:
     ) -> None:
         """Free base zero: one step is 0.00001, whose notional at the lowest far price (56000) is 0.56,
         so the quantity is 5 / 56000 = 0.0000892...  up to the step = 0.00009. A filter rejection
-        must not stand in for the balance rejection being measured."""
+        must not stand in for the balance rejection being measured.
+
+        The function is asserted before the plan is built, for the reason P1 gives."""
+        assert hc.oversize_quantity(btc, D(0), D("56000.00")) == D("0.00009")
         assert osz.build_plan(btc, D("80000"), D(0), SEED).quantity == D("0.00009")
 
 
