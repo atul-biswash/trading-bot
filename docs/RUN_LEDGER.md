@@ -11560,3 +11560,95 @@ H7's design should treat items 1, 2 and 4 as the ones every other behaviour depe
 - `M5o-393`: survey (c) was run twice, at `659cc67` and at `59f97fb`; the first run's ten results and the second's agree. MEASURED.
 - `M5o-394`: several shell calls that wrote no file content were made across steps 3(d) and 3(e) (empty or read-only heredocs and no-op `sed -i` on `/dev/null`; the exact count was not kept, and `M5o-356`, `M5o-364`, `M5o-387` and `M5o-390` each record the ones noticed at the time), plus one refused by the permission classifier before it ran (`M5o-380`); none edited a file. MEASURED.
 - `M5o-395`: the list of what is unmeasured at a venue (section 7) is the input H7's design was waiting for. REASONED.
+
+## 136. M5o P171 (the second prompt of that number) H7 preparation: the design, the fixtures and the mutations, committed before any code (H7 prep C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. Written at HEAD `21595ce`, before any `src/`, `tests/` or `scripts/` file is edited for this work. **No venue call is made in this prompt**: every client in every test and every survey is a fake, and the three probe scripts are built with a dry mode and a refusing real mode and are never run in real mode. The rulings are R-OI-3 and the H7 scope (`docs/M5O_CHARTER_DRAFT.md` section 23). Every figure below is worked by hand on INVENTED numbers and is a prediction until a test reproduces it.
+
+### 1. The design, in the order it is built
+
+- **(a) The Testnet-only commission-rate override.** `ExchangeConfig.testnet_commission_rate_override: Decimal | None`, default `None`, constrained to `0 < x < 1` (a rate of zero is the Testnet answer already and an override of it changes nothing; a rate of one or more is not a commission). It converts at config load like every other config money field. `CommissionSource` gains `CONFIG_OVERRIDE` (written by the book, so the enum rule "a member is not written until something writes it" holds). `CommissionRateBook` takes `override: Decimal | None`; **with one set, `read_all` holds the override for every symbol it was given, makes NO venue call, and logs one WARNING `commission_rate_override` carrying the rate and the symbols; `refresh_if_due` returns at once**, because there is nothing at the venue to refresh and a 24-hour staleness alarm for a rate nobody reads would be noise. The book does not know the mode, so **the refusal is the root's**: `_require_testnet_for_rate_override(settings)` in `live_system`, called straight after `_require_live_connection_mode`, so it is pure and ahead of the lock, the client and every venue call; a key set under any mode but `TESTNET` raises `ConfigError` naming the key and the mode. **`config.yaml` is NOT edited**: it is the owner's operator file and its commit is the owner's, so the runbook gives the exact line and the commit order (the boot refuses a modified config).
+- **(b) `scripts/m5o_census.py`.** Reads a frozen capture (refused under `logs/`, digest in the header, no `trading_bot` import, as `trade_census.py`). It counts, from the M5o events and each one's own fields: **whole closes** (`close_booked` without `booked_after_pending`, `exit_booked`, `boot_exit_booked`); **deferred bookings** (`close_booked` with `booked_after_pending=True`); **parts** (`exit_part_booked`, `boot_part_booked`) and **part completions** (`exit_pending_part_completed`, `boot_pending_part_completed`); **dust closes** (`close_dust_booked`, `boot_dust_closed`); **orphan sales** (`boot_orphan_sale`); and **pending records** (`close_booking_pending`, `boot_booking_restored`), of which an **outstanding** one is a pending record whose `order_id` has no later deferred booking. **Hold duration, where the events allow**: the position's hold (the matched `order_placed` line's `entry_bar_time` to the booking's `filled_at`) and a pending record's wait (the record's stamp to its deferred booking's stamp, matched by `order_id`); a booking with no matched placement or no `filled_at` gives none, and says so. **Anomalies**, listed: a deferred booking with no pending record; one order id booked twice; a line of an M5o event missing a field the census reads; a naive stamp; and a disagreement with the frozen census over the bookings both can see.
+- **(c) `scripts/h7_daily.py`.** Read only, in `s4_daily.py`'s shape: it freezes the log outside every clone (the same `freeze_family`, imported from `s4_daily.py`, which stays frozen and unedited), reports process state, the boots since T0, the M5o census over the frozen capture, and the count and LAST occurrence of each family named in the prompt (`feed_backfilled`, `feed_backfill_failed`, pending settlements, pending bookings, parts, dust, corrections, base-reconciliation warnings, fee blocks, latches), plus every `CRITICAL`. **A latch is read as the refusal the S4 latch episodes were made of**: `risk_refused` with `stage=committed_risk_unknown`, `dispatch_refused` with `reason=close_halted`, and `reconciliation_untrusted` (the owner may rule another reading). The stop rule's arithmetic (at least 5 days and 60 bookings, or 10 days) is stated and **no verdict is named**. The clone is an argument with no default, because no H7 clone exists.
+- **(d) Three probe scripts, each `--dry` or `--authorised`, never neither.** `probe_h7_oco.py` (a standalone OCO for base the account holds: the placement's answer, a byte-identical resubmission, and whether one leg's fill expires its sibling), `probe_h7_oversize.py` (a sell and a stop and an OCO each sized one step ABOVE the free base, at prices that cannot trigger or fill: the venue's code and message for each) and `probe_h7_replace.py` (a list placed, cancelled, the process ENDED, and a second invocation that reads what the venue reports and re-places at the next generation: the restart window). A shared module `h7_probe_common.py` holds the plan builders, the flag guard and the flatness check. **The requests are built by the bot's own mappers** (`oco_request_to_params` over a real `OcoOrderListRequest`, `enforce_oco_filters`), so a dry run prints what the executor's correction would send. **Dry mode needs no network at all**: the symbol's filters come from a stored exchange-info snapshot (`--exchange-info`, the file `scripts/download_exchange_info.py` writes) and the price from `--price`; real mode reads both live. **Real mode refuses without `--authorised`, refuses `--dry` and `--authorised` together, takes the instance lock (a running bot excludes it), and has no `--mode` flag**: the mode is the literal Testnet, as `probe_x1.py` has it. Each leaves the account as it found it: every order and list it placed is cancelled by the ids it sent, and base it had to BUY to hold is sold back, with the residue under one lot step reported and not hidden.
+
+### 2. Fixtures, worked by hand
+
+BTCUSDT: step `0.00001`, `minQty 0.00001`, `minNotional 5`, tick `0.01`; ETHUSDT: step `0.0001`, `minQty 0.0001`, `minNotional 5`, tick `0.01`. Reference prices `80000` and `2500`; the OCO's legs at 0.05 percent each side.
+
+| # | Fixture | Figures | Predicted outcome |
+|---|---|---|---|
+| P1 | smallest OCO quantity, BTCUSDT | stop `79960.00` (80000 x 0.9995), target `80040.00`; the stop is the lowest price, so notional binds there: `5 / 79960 = 0.0000625...`, up to the step | **`0.00007`**; stop notional `5.5972`, target `5.6028`, both over 5 |
+| P2 | smallest OCO quantity, ETHUSDT | stop `2498.75`, target `2501.25`; `5 / 2498.75 = 0.0020010...` | **`0.0021`** (notional `5.247375`) |
+| P3 | the oversize quantity | free base `0.5` BTC, step `0.00001` | **`0.50001`**, one step above; at a free base of exactly zero it is the smallest valid quantity `0.00007` |
+| P4 | the oversize prices | market `80000` | the sell's limit `160000.00` (2x), the stop's trigger `40000.00` (0.5x) with its limit `39990.00`, the OCO's legs at `160000.00` and `40000.00`; none can trigger or fill |
+| P5 | the ids | one entry bar time per run | the OCO's list id is `tb1-BTCUSDT-<ms>-1-L`, its legs `...-1-SL` and `...-1-TP`; the replace probe's second placement is generation `2` |
+| G1 | the guard | no flag; `--dry` only; `--authorised` only; both | exit 2 with a message; prints the requests; goes to the venue path; exit 2 |
+| G2 | the dry run's reach | the real client's `create` patched to raise | the dry run completes and prints, so it touched nothing |
+| O1 | override, book | override `0.001`, symbols BTCUSDT and ETHUSDT | `rate_for` returns `0.001` for both, `source_for` is `CONFIG_OVERRIDE`, the fake client's call list is **empty** |
+| O2 | override, refresh | a refresh an hour later | still no call, no line |
+| O3 | override, the line | one WARNING `commission_rate_override` | carries `rate=0.001` and both symbols |
+| O4 | override, root | `TESTNET` with the key set | the book answers `0.001`; no `get_commission_rate` call; the line is in the log |
+| O5 | override, refused | mode `LIVE` with the key set | `ConfigError` naming the key; **no venue call at all** |
+| O6 | override, config | `0.001`; absent; `0`; `1`; `-0.001` | `Decimal("0.001")`; `None`; the last three refused |
+| C1 | census, whole close | one `close_booked`, one `exit_booked`, one `boot_exit_booked` | whole closes `3`, deferred `0` |
+| C2 | census, deferred | a `close_booking_pending` for order `9001`, then a `close_booked booked_after_pending=True` for `9001` ninety minutes later | deferred `1`, pending records `1`, **outstanding `0`**, pending wait `1:30:00` |
+| C3 | census, outstanding | a pending record for `9002` and nothing after | outstanding `1`, listed |
+| C4 | census, the blind events | a capture of `close_booking_pending`, `boot_orphan_sale`, `exit_part_booked`, `boot_part_booked`, `close_dust_booked`, `boot_dust_closed` only | the frozen `parse_capture` finds **0** bookings and 0 anomalies; this tool finds each kind |
+| C5 | census, hold | `order_placed entry_bar_time=T`, the booking's `filled_at=T+2:10:00` | hold `2:10:00`; no placement matched gives `none` and says why |
+| C6 | census, anomalies | a deferred booking with no record; order `9003` booked twice; a part line without `symbol`; a naive stamp | four anomalies, each named with its line number |
+| D1 | daily, counts | two lines of each family, the second later | each family's count `2` and last occurrence the second line's stamp |
+| D2 | daily, the latch | a `risk_refused` with `stage=committed_risk_unknown`, one with `stage=unaffordable`, a `dispatch_refused reason=close_halted` | latches `2`; the `unaffordable` one is not counted |
+| D3 | daily, stop arithmetic | T0 + 4 d with 70 bookings; T0 + 5 d with 59; T0 + 5 d with 60; T0 + 10 d with 3 | the conditions stated as no, no, yes, yes (the cap), **no verdict word** |
+| D4 | daily, reach | a destination under a clone or under `logs/` | `REFUSED`, nothing written |
+
+### 3. Mutations, predicted by site before any test exists
+
+Counts are re-derived at each commit's green baseline and bind (`M5e-051`); the lists below are the SITES and the tests I expect them to reach. A test that builds an overridden book through `read_all` against a client that refuses every call fails whenever `read_all` stops honouring the override, which is why `a1` reaches more than the tests named for it (`M5c-U`).
+
+| Commit | Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|---|
+| a | `a1-the-book-ignores-the-override` | `read_all` takes the venue path | every test that boots an overridden book: O1, O2, O3, the unknown-symbol test, O4 = **5 to 6** | the config tests, O5 |
+| a | `a2-refresh-reads-the-venue-under-the-override` | no early return | O2 = **1** | O1 |
+| a | `a3-the-override-is-not-logged` | no WARNING | O3, O4 = **2** | O1 |
+| a | `a4-the-refusal-is-removed` | the root check returns | O5 = **1** | O4 |
+| a | `a5-the-refusal-runs-after-the-venue-reads` | the check moves below `_prime_pairs` | O5 = **1** (it asserts an empty call list) | O4 |
+| a | `a6-zero-is-accepted` / `a7-one-is-accepted` | `gt` to `ge`, `lt` to `le` | O6's zero id; O6's one id = **1** each | the others |
+| a | `a8-the-root-passes-no-override` | the book is built without it | O4 = **1** to **2** | O1 |
+| a | `a9-the-source-is-the-symbol-endpoint` | wrong member | O1 = **1** | O2 |
+| b | `b1-a-deferred-booking-counts-as-whole` | `booked_after_pending` ignored | C2, the frozen-agreement test = **2 to 3** | C1 |
+| b | `b2-every-pending-record-is-outstanding` | no order-id match | C2 = **1** | C3 |
+| b | `b3-parts-are-not-counted` / `b4-boot-dust-is-not-counted` / `b5-orphan-sales-are-not-counted` | one event dropped | C4 plus the kind's own test = **2** each | the others |
+| b | `b6-hold-from-the-line-stamp` | the stamp instead of `filled_at` | C5 = **1** | C2 |
+| b | `b7-a-double-booking-is-not-flagged` | no duplicate check | C6's id = **1** | |
+| b | `b8-a-live-log-path-is-accepted` | the refusal removed | the refusal test = **1** | |
+| b | `b9-an-event-name-drifts` | one constant misspelt | its pin plus its kind's tests = **2 to 4** | |
+| c | `c1-the-last-occurrence-is-the-first` | `max` becomes `min` | D1's ids = **one per family** | D2 |
+| c | `c2-the-latch-counts-every-refusal` | the stage filter dropped | D2 = **1** | D1 |
+| c | `c3-the-day-boundary-is-inclusive-wrongly` | `>=` becomes `>` on days | D3's boundary id = **1** | |
+| c | `c4-the-freeze-is-unguarded` | the destination check removed | D4 = **1** to **2** | |
+| d | `d1-the-quantity-ignores-the-notional` | `minQty` alone | P1, P2 = **2** | P3 |
+| d | `d2-the-guard-accepts-neither-flag` | no refusal | G1's neither id = **1** | |
+| d | `d3-both-flags-are-accepted` | no mutual exclusion | G1's both id = **1** | |
+| d | `d4-the-dry-run-builds-the-client` | `create` called | G2 = **1** | |
+| d | `d5-the-oversize-is-the-free-base` | no extra step | P3 = **1** | |
+| d | `d6-the-oco-uses-the-bot-ids-at-generation-0` | wrong generation | P5 = **1** | |
+
+### 4. The arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over the six documents, filtered for the symbols this work edits (`ExchangeConfig`, `CommissionRateBook`, `live_system`, `_require_live_connection_mode`, `config/models.py`, `scripts/`). **None FIRES by name**: `NEXT_MILESTONE`'s *"whoever next edits `config/models.py`'s coherence block"* is about the coherence validators and the new field is on `ExchangeConfig`, so it is **REAFFIRMED, not fired**; the `PersistedState` / `_snapshot_*` condition (which names `live_system`) is about what the boot persists and snapshots and this work changes neither, **REAFFIRMED**; `BacktestConfig` and `_CLOSE_SEQUENCE_CALLS` are not edited. The audit is re-run at each code commit and reported there. `check_arming_conditions.py` exits 1 on `NEXT_MILESTONE.md` for the one unparsed candidate the owner accepted by ruling; that exit is not new.
+
+### 5. Questions put to the owner
+
+1. **`config.yaml` is not edited.** The boot refuses a modified or untracked config, so the clone H7 runs from must hold the override in a COMMITTED `config.yaml`. The runbook gives the line and says the commit is the owner's; "a pinned clone at this prompt's final commit" cannot carry it unless the owner commits it on top, or rules that this prompt may.
+2. **A "latch" is read as the three refusals above.** The S4 latch was a stretch of untrusted protection; H5's partial-fill path has since changed what holds a symbol, so the daily check may need another definition.
+3. **"Hold duration" is read as the position's hold (entry bar to the sale's fill) and a pending record's wait**, each where the events allow.
+4. **The probes use the bot's own id scheme** (`tb1-...`), because the point is to send what the executor would. A probe whose leg FILLS therefore leaves a filled SELL carrying our ids, which the next boot's orphan scan reads as an orphan sale. The runbook runs the probes before the H7 clone's first boot and says so.
+5. **The standalone OCO probe cannot force a leg to fill.** It places the legs 0.05 percent from the market and waits a bounded time; a window with no fill reports the sibling expiry UNOBSERVED and cancels, and the owner may run it again.
+
+### 6. Findings recorded by this section
+
+- `M5o-398`: the work is five code commits and two docs commits in the order (a) to (d), each gated and surveyed, then the runbook; `config.yaml` is not edited. REASONED.
+- `M5o-399`: the override replaces the venue read rather than adding to it, so an overridden book spends no weight and has no 24-hour alarm; the refusal belongs to the root because the book does not know the mode. REASONED.
+- `M5o-400`: the probes are built to send the bot's own mapper output, so a dry run is a prediction of the correction's wire; the OCO wire stays UNMEASURED until a real run. REASONED.
+- `M5o-401`: twenty-eight mutations are predicted by site before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
