@@ -11781,3 +11781,15 @@ Both are `M5k-115`'s direction in reverse: a prediction the harness could not re
 - `M5o-427`: H7 reaches section 135 part 7's items 2, 3, 4, 5, 6 and 10 (and 9 if it happens), cannot reach 1, 7 and 11, and does not reach 8. REASONED.
 - `M5o-428`: this prompt did not update the documented gate counts in `CLAUDE.md` and `README.md` (a rotation's step 2), nor the scripts list in `CLAUDE.md`'s architecture tree, which now misses six files (`m5o_census.py`, `h7_daily.py`, `h7_probe_common.py` and the three `probe_h7_*` scripts) and is a rotation's structural-list read; the figures to carry are 6489 passed and 4 skipped, ruff format 300, mypy 147, from the gate log of `f10fc72`. MEASURED.
 - `M5o-429`: no heredoc or `sed` wrote file content in P171; `cp` copied Write-authored drafts, and the disclosures in section 8 are complete to the executing session's knowledge. MEASURED.
+
+## 138. M5o P171 (the second prompt of that number): commit `a560166` is over the 1,500-line ceiling (H7 prep C10)
+
+An observation log, so this section only adds. Found by the executing session in its final per-commit size check, after the commit, the survey and four further commits had landed; it should have been found when the commit was staged.
+
+**The fact.** `git show --numstat a560166` reads 379 (`scripts/h7_probe_common.py`) + 283 (`probe_h7_oco.py`) + 212 (`probe_h7_oversize.py`) + 353 (`probe_h7_replace.py`) + 395 (`tests/unit/test_h7_probes.py`) = **1,622 changed lines**. `CLAUDE.md`'s Git workflow ruling is *"Any diff exceeding 1,500 changed lines triggers an automatic halt and required commit split"*, with *"no waiver going forward"* (`M5k-114` the last), and this prompt said *"Split by file, at most 1,500 numstat each"*. **The rule was not applied and the commit was not split.** Every other commit of the prompt is under it (12, 92, 342, 942, 962, 299, 19 and 129 lines).
+
+**What was NOT done about it.** The commit was not rewritten. The commits are unpushed and a split is possible (for example `h7_probe_common.py`, `probe_h7_oco.py` and the test file, 1,057 lines, then the other two, 565), but a split changes the SHAs that sections 137 and the runbook's gate record cite, and nothing in the prompt authorises rewriting history. The deviation is reported, and the owner rules: split it, or accept it as `M5k-114` was accepted for its commit only.
+
+**Findings recorded by this section**
+
+- `M5o-430`: commit `a560166` changes 1,622 lines against the 1,500 ceiling and was neither split nor flagged at the time; every other commit of P171 is under it. A split into two commits of 1,057 and 565 lines is possible and is the owner's to order. MEASURED.
