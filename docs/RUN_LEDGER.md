@@ -11551,6 +11551,8 @@ Every commission any capture holds is zero (section 120), so the whole fee surfa
 
 H7's design should treat items 1, 2 and 4 as the ones every other behaviour depends on, and 7 as the one the block is useless without.
 
+> **ANNOTATED AT M5o P171 (the second prompt of that number; H7 preparation, C1): ITEM 6's FIRST QUESTION IS NO LONGER UNMEASURED, AND THE CLAUSE *"Whether a resting stop locks the base"* IS ANSWERED.** The owner's statement, recorded in `docs/M5O_CHARTER_DRAFT.md` section 23: *"a resting OCO locks the base (owner's check_testnet of 2026-10-28: ETH free 0, locked 0.79680000)."* So the base reconciliation's choice of `free + locked` is the right sum for a base held by a resting OCO. **What survives, and it is most of the item:** the figure is the owner's statement and no capture of it is in this tree (`check_testnet.py` writes no log), so it carries no digest and is not a MEASURED mark of this ledger's; it is for an OCO and says nothing of an OTOCO's pending legs, which `M5k-080`'s sibling observation covers differently; and item 6's second question (whether a balance reads exactly at the venue's eight decimals after a fill) is still open.
+
 ### 8. Findings recorded by this section
 
 - `M5o-391`: step 3(e) is five code commits and two docs commits; the first test found a defect (`M5o-374`) and the second code commit's root test found another (`M5o-377`). MEASURED.
