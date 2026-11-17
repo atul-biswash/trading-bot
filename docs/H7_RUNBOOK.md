@@ -7,6 +7,17 @@ venue call, and never passes `--authorised`. The rulings it rests on are recorde
 136. **Testnet only, always:** live trading stays blocked (`CLAUDE.md`, the live-trading block) and nothing here
 lifts it.
 
+> **UPDATED AT M5o P172, BY R-OI-4 (`docs/M5O_CHARTER_DRAFT.md` section 24); WHAT IT MAKES FALSE IS CORRECTED IN
+> PLACE BELOW AND LISTED HERE.** (1) The override lives in a **tracked `config.h7.yaml` launched with
+> `--config`**, so **no commit to `config.yaml` is needed** and sections 3 to 5 lose the commit-C route (the tree
+> allows it: `docs/RUN_LEDGER.md` section 139 part 1 cites the lines). (2) *"the executing session runs none of
+> them ... and never passes `--authorised`"* is **superseded for the three probes of P172 only**: the owner's
+> P172 prompt authorised the executing session to run them once, from the development tree, and their results
+> are recorded in `docs/RUN_LEDGER.md` sections 140 onward; every later run is the owner's own. (3) The probes
+> must **finish flat before the H7 bot's first boot** (section 6). (4) `order_placed` now carries
+> `protective_quantity` (section 11, A1). (5) The deployment clone was built at P172 from the LOCAL repository
+> because the prompt forbade a push; section 3 says what the owner does about that.
+
 ## 1. What H7 measures, and what it does not
 
 H7 exists because M5o built a great deal that no venue has answered (`docs/RUN_LEDGER.md` section 135 part 7).
@@ -65,18 +76,19 @@ with the action it gates is not a gate** (`CLAUDE.md`, `M5f-094`), so each is it
 other shape (`install_kind=vcs`, `code_intact=true`, `checkout_dirty=false`, `commits_agree=true`,
 `config_tracked=true`). In order:
 
-1. **The commit order matters, and it is the one decision this runbook cannot make for you.** The boot refuses a
-   config that is modified or untracked, so the override must be in a **committed** `config.yaml` before the clone
-   is pinned. P171's own commits do not edit `config.yaml` (it is your operator file). So:
-   - **Commit F** is this prompt's final commit (the code, the probes and this runbook).
-   - **Commit C** is YOURS, on top of F: it adds the override line of section 4 to `config.yaml` and nothing else.
-   - **The clone is pinned at C**, not at F. C contains F, so it contains the override feature and everything
-     tested. (If you would rather the executing session commit C, say so in a prompt; it will not do so unasked.)
-   - **Push C** before cloning: a commit never pushed cannot be cloned from GitHub, which is what makes the clone
-     the doctrine's "pushed" half.
-2. Clone from GitHub, check out C detached, give it its own venv inside the clone as `.venv`, and install by
-   commit, not editable: `pip install "binance-trading-bot @ git+file:///<clone>@<C>"`. Put it under
-   `F:\trading bot\deploy\<first 12 of C>`.
+1. **The configuration is already committed**: `config.h7.yaml` is tracked at the repository root (section 4),
+   so the clone is pinned at **the last commit that carries code or configuration, F**, and nothing of yours
+   is needed first. `docs/RUN_LEDGER.md` records F and the docs-only commit G after it (G adds nothing the clone
+   runs). **The boot's refusal on a modified or untracked config is unchanged**: it accepts this file because it
+   is tracked, not because of its name.
+   **The "pushed" half is yours.** P172 forbade a push, so the clone was built from the LOCAL repository, and the
+   doctrine's guarantee that the run's commit exists on GitHub is not met until you run `git push` for F (and G).
+   Provenance does not check the push; the clone's checkout is F whether or not it has been pushed.
+2. (How the clone was built at P172, and how to rebuild one.) Clone, check out F detached, give it its own venv
+   inside the clone as `.venv`, and install by commit, not editable:
+   `pip install "binance-trading-bot @ git+file:///<clone>@<F>"`. Under
+   `F:\trading bot\deploy\<first 12 of F>`. Show that `trading_bot.__file__` resolves INSIDE the clone with the
+   clone's own interpreter.
 3. **Copy `.env` to the clone's root by hand.** `.env` is gitignored and no clone carries it.
 4. **The store.** A first H7 boot wants a fresh store, so there is none to copy: `data/state.json` is absent in a
    new clone, and the boot's orphan scan is skipped on a missing store (`boot_orphan_scan_skipped`). **If you
@@ -91,13 +103,15 @@ other shape (`install_kind=vcs`, `code_intact=true`, `checkout_dirty=false`, `co
 
 ## 4. The configuration
 
-The pair list, the strategy and every risk number are the committed `config.yaml`'s own, unchanged: **BTCUSDT on
-1m and ETHUSDT on 5m, `sma_crossover` 20/50, fixed fraction 0.02, a 2 percent stop and a 4 percent take-profit
-(an OTOCO), at most 3 open positions, `max_position_staleness_s: 180`, `dispatch_deadline_s: 9.0`,
-`reconcile_deadline_s: 2.3`.** S4 ran this configuration to 313 bookings in 22 days, about 14 a day, so 60
-bookings take about four days and the stop rule's five-day floor binds first.
+The file is **`config.h7.yaml`, tracked at the repository root** (`config.yaml` is not edited). It is a copy of
+`config.yaml`'s values as committed at `02665be` plus a header and one key, and tests pin the values this section
+names from the file's own text (`tests/unit/test_config_h7.py`): **BTCUSDT on 1m and ETHUSDT on 5m,
+`sma_crossover` 20/50, fixed fraction 0.02, a 2 percent stop and a 4 percent take-profit (an OTOCO), at most 3
+open positions, `max_position_staleness_s: 180`, `dispatch_deadline_s: 9.0`, `reconcile_deadline_s: 2.3`.** S4 ran
+this configuration to 313 bookings in 22 days, about 14 a day, so 60 bookings take about four days and the stop
+rule's five-day floor binds first.
 
-**The one change, under the existing `exchange:` block:**
+**The one addition, under the `exchange:` block:**
 
 ```yaml
 exchange:
@@ -123,15 +137,19 @@ From the clone, with the clone's own interpreter and no other (a development ven
 run the development tree's code while looking like the pinned commit):
 
 ```powershell
-Set-Location "F:\trading bot\deploy\<first 12 of C>"
-& ".\.venv\Scripts\python.exe" -m trading_bot run --mode testnet
+Set-Location "F:\trading bot\deploy\<first 12 of F>"
+& ".\.venv\Scripts\python.exe" -m trading_bot --config config.h7.yaml run --mode testnet
 ```
+
+**`--config` is a GLOBAL flag and goes BEFORE `run`** (`main.py:81-88`); written after `run` it is a usage error.
+A relative path resolves against the working directory, which is the clone's root, so it names the clone's own
+tracked file.
 
 Check, in the first minute, in `<clone>\logs\trading_bot.log`:
 
 | Line | Must say |
 |---|---|
-| `event=boot_provenance` | `verdict=accepted`, and `code_commit` equal to C |
+| `event=boot_provenance` | `verdict=accepted`, `code_commit` equal to F, **`config_path` ending `config.h7.yaml`**, `config_tracked=true`, and a `config_sha256` you record as the run's |
 | `Starting in TESTNET mode` | the mode |
 | `event=commission_rate_override` | `rate=0.001`, `symbols=BTCUSDT,ETHUSDT`, level WARNING |
 | `boot_*` lines | none that refuse; an empty store logs `boot_orphan_scan_skipped` once |
@@ -140,9 +158,12 @@ A refusal at boot prints its reason and exits; read it, do not work around it.
 
 ## 6. The probes (B): authorise, run, record
 
-**Run them BEFORE the run's first boot.** A probe whose leg FILLS leaves a filled SELL carrying the bot's `tb1-`
-ids, which the next boot's orphan scan reads as an **orphan sale** (`boot_orphan_sale`, a `CRITICAL`). A first
-boot with no store skips that scan. The bot must not be running. **The probe's instance lock is the launch
+**Run them BEFORE the run's first boot, and finish flat** (R-OI-4 (4)): no open order and no open list from a
+probe, each base asset's free and locked balance as it was before it (a residue under one lot step named). A probe
+whose leg FILLS leaves a filled SELL carrying the bot's `tb1-` ids, which the next boot's orphan scan reads as an
+**orphan sale** (`boot_orphan_sale`, a `CRITICAL`). A first boot with no store skips that scan. **The three
+probes of this run were made at P172 on the owner's authorisation in that prompt** (`docs/RUN_LEDGER.md` sections
+140 onward); the sequence below is the owner's procedure for any later run. The bot must not be running. **The probe's instance lock is the launch
 directory's** (`logs/.bot.lock`, relative to where you run it), so it does NOT exclude a bot running from a
 deployment clone: section 2's check 3 (no `-m trading_bot run` in the process list), run immediately before each
 probe, is the only guard.
@@ -184,7 +205,7 @@ Once a day, from the development repository root (it reads the clone's logs by c
 in the clone):
 
 ```bash
-.venv/Scripts/python.exe scripts/h7_daily.py --clone "F:\trading bot\deploy\<first 12 of C>" --t0 <T0 as 2026-11-..T..:..:..Z>
+.venv/Scripts/python.exe scripts/h7_daily.py --clone "F:\trading bot\deploy\<first 12 of F>" --t0 <T0 as 2026-11-..T..:..:..Z>
 ```
 
 It writes a freeze (the log family, hashed) and a report under `F:\trading bot\scratch\h7\<UTC date>\` and states
@@ -195,7 +216,7 @@ no verdict. Read it top to bottom:
 | bot process | the last pid alive as a `run` process; the log's last line not older than a few minutes |
 | boots | one `run` boot since T0 plus one per restart YOU induced; any other is a finding |
 | the M5o census | whole closes and deferred bookings (the bookings), parts, dust, orphan sales (must be **0** unless a probe ran), OUTSTANDING pending records (must reach 0), the **anomalies** (must be 0) and the frozen census's own figure beside this one |
-| what the run is watching | each family's count and LAST occurrence; the `latches` rows, `base mismatch persistent` and `fee asset blocked` must be 0; `feed backfilled` should follow every induced network cut |
+| what the run is watching | each family's count and LAST occurrence; **`orders placed` and `orders placed, netted` (the `order_placed` lines carrying `protective_quantity`) should be EQUAL while the override is in force: a placement that is not netted is a finding**; the `latches` rows, `base mismatch persistent` and `fee asset blocked` must be 0; `feed backfilled` should follow every induced network cut |
 | CRITICAL lines | every one is read by a person the day it appears |
 | stop rule | days against 5 and 10, bookings against 60, no verdict |
 
@@ -249,7 +270,7 @@ names the reader of the evidence.
 
 | # | Behaviour | PASS | FAIL | UNMEASURED |
 |---|---|---|---|---|
-| A1 | the protective legs are netted at placement | for every position opened, `data/state.json`'s `protective_quantity` equals `floor_to_step(quantity x 0.999)` and the legs' `origQty` at the venue (read the file and the venue UI or `check_testnet.py`) equal it | any record with `protective_quantity` null or equal to `quantity` while the override line was in force | no position opened |
+| A1 | the protective legs are netted at placement | for every position opened, **its `order_placed` line carries `protective_quantity` equal to `floor_to_step(quantity x 0.999)`** (the line's own `quantity` is the entry), `data/state.json`'s record carries the same, and the legs' `origQty` at the venue (read the file and the venue UI or `check_testnet.py`) equal it | any placement whose line omits `protective_quantity`, or a record with it null or equal to `quantity`, while the override line was in force | no position opened |
 | A2 | the residue is persisted | each such record carries `entry_dust` equal to `entry_held - protective_quantity` (zero only if the step swallows it) | `entry_dust` zero or absent where the arithmetic says positive | as A1 |
 | A3 | a stop-out of a netted position is booked once, whole | `exit_part_booked` for the leg's executed quantity, then the remainder sold or closed as dust (`remainder_sale_sent`, `close_booked` or `close_dust_booked`), the position gone, the census with **0** anomalies and each sale order id booked once, and the realised figures equal to the venue's own fills (compare by hand against `get_my_trades`) | a sale booked twice, a position left open after its sale, a realised figure that disagrees with the venue's fills | no stop-out occurred (take-profits fill whole legs of the netted quantity and also leave the remainder, so this needs a take-profit OR a stop) |
 | A4 | the base reconciliation holds | `base_check` lines each hour; **no** `base_mismatch_persistent` (CRITICAL) | one `base_mismatch_persistent` the books do not explain | the check skipped every hour (a position always in flight) |
