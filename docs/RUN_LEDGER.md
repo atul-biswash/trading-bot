@@ -11953,3 +11953,58 @@ While filling the gate figures into `87e932e`'s message file, the executing sess
 - `M5o-448`: both surveys of the code half (12 mutations) matched their predictions with no FEWER, `y5`'s four kills being crashes by the loader's own refusal, which is the config's validator working and not a test's assertion. MEASURED.
 - `M5o-449`: the runbook's A1 now has three readers of the netted quantity (the `order_placed` line, `data/state.json`, the venue's `origQty`), and `h7_daily` states the placements and the netted count beside each other so a placement that was not netted is visible without reading the store. REASONED.
 
+## 141. M5o P172 step 4, probe 1 of 3: the oversize SELL, two real runs, B4 (P172 C8)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. **This is the first venue write of P172.** The probe is `scripts/probe_h7_oversize.py`, run from the development tree with the Testnet keys of `.env` (never printed), **authorised by the owner in the P172 prompt** (step 4). **Venue: Binance Spot Testnet.** Each run's output is reproduced below verbatim apart from the repeated mode line; no key appears in it.
+
+### 1. Before each run
+
+| Check | Run 1 | Run 2 |
+|---|---|---|
+| a `trading_bot` process | none (the process list held no python at all), 2026-11-17T09:41:12Z | none (`trading_bot run` processes: 0), 09:51:11Z |
+| `check_testnet.py`, BTC free / locked | `0E-8` / `0E-8` | `0E-8` / `0E-8` |
+| ETH free / locked | `0E-8` / `0E-8` | `0E-8` / `0E-8` |
+| USDT free / locked | `93307.09101730` / `0E-8` | `93307.09101730` / `0E-8` |
+| open orders, BTCUSDT and ETHUSDT | 0 and 0 | 0 and 0 |
+| order lists on the account | 318, all `ALL_DONE` | 318, all `ALL_DONE` |
+| BTCUSDT last (read) | `64468.46` | `64427.17` |
+
+### 2. Run 1, 2026-11-17T09:41:31Z to 09:41:35Z, exit 0: the stop and the OCO were refused for the BAND
+
+BTC free was zero, so the oversize quantity was the smallest that clears the filters at the lowest far price: `0.00012` (`5 / (0.7 x 64468.46) = 0.0001108...` up to the step `0.00001`). Requests and answers:
+
+| # | Request (wire parameters) | Answer |
+|---|---|---|
+| 1 | `create_order`: `BTCUSDT SELL LIMIT`, `quantity 0.00012000`, `price 96702.70000000`, `timeInForce GTC`, `newClientOrderId h7p-os-lim-1794908493000` | **REFUSED**, `InsufficientBalanceError`, code `-2010`, *"Account has insufficient balance for requested action."* |
+| 2 | `create_order`: `BTCUSDT SELL STOP_LOSS_LIMIT`, `quantity 0.00012000`, `price 45127.92000000`, `stopPrice 45127.92000000`, `timeInForce GTC`, `newClientOrderId h7p-os-stp-1794908493000` | **REFUSED**, `FilterRejectedError`, code `-1013`, *"Filter failure: PERCENT_PRICE_BY_SIDE"* |
+| 3 | `create_oco_order_list`: `symbol BTCUSDT`, `listClientOrderId tb1-BTCUSDT-1794908493000-1-L`, `side SELL`, `quantity 0.00012000`, `aboveType TAKE_PROFIT`, `aboveStopPrice 96702.70000000`, `aboveClientOrderId ...-1-TP`, `belowType STOP_LOSS`, `belowStopPrice 45127.92000000`, `belowClientOrderId ...-1-SL` | **REFUSED**, `FilterRejectedError`, code `-1013`, *"Filter failure: PERCENT_PRICE_BY_SIDE"* |
+| 4 | `get_open_orders BTCUSDT` before and after | 0 and 0 |
+
+**What it measured and what it did not.** Request 1 answered B4's question for a LIMIT sell. Requests 2 and 3 were refused by a PRICE-BAND filter that the venue evaluates before the balance, so **their balance answers were not obtained** (`M5o-451`). The recorder's stored Testnet snapshot (a local file) holds the band: `askMultiplierUp 2`, `askMultiplierDown 0.8`, `bidMultiplierUp 1.2`, `bidMultiplierDown 0.5`, `avgPriceMins 5`. A SELL is judged by the ask side, and `45127.92` is `0.7` times the market, under `0.8` (`M5o-450`). After it: the same balances, 0 open orders, 318 order lists all `ALL_DONE` at `2026-11-17T09:42:03Z`; **flat**.
+
+### 3. The fix, then run 2: `ea8f767`, and 2026-11-17T09:51:30Z to 09:51:34Z, exit 0
+
+`ea8f767` makes `far_prices` stay inside the symbol's own band (1.5 and 0.85 times on this band) and prints the band in the run header; its gate (6510 passed, 4 skipped), its survey (5 of 5 MATCH, no FEWER) and its predictions are in its message and in section 142. The run header read *"BTCUSDT PERCENT_PRICE_BY_SIDE over 5 min: ask 0.8 to 2 (a SELL), bid 0.5 to 1.2"*. BTC free was zero again, the quantity `0.00010000` (`5 / (0.85 x 64427.17) = 0.0000913...` up to the step is `0.0001`).
+
+| # | Request (wire parameters) | Answer |
+|---|---|---|
+| 1 | `create_order`: `BTCUSDT SELL LIMIT`, `quantity 0.00010000`, `price 96640.77000000`, `GTC`, `newClientOrderId h7p-os-lim-1794909093000` | **REFUSED**, `InsufficientBalanceError`, `-2010`, *"Account has insufficient balance for requested action."* |
+| 2 | `create_order`: `BTCUSDT SELL STOP_LOSS_LIMIT`, `quantity 0.00010000`, `price 54763.10000000`, `stopPrice 54763.10000000`, `GTC`, `newClientOrderId h7p-os-stp-1794909093000` | **REFUSED**, `InsufficientBalanceError`, `-2010`, *"Account has insufficient balance for requested action."* |
+| 3 | `create_oco_order_list`: `listClientOrderId tb1-BTCUSDT-1794909093000-1-L`, `SELL`, `quantity 0.00010000`, `aboveType TAKE_PROFIT`, `aboveStopPrice 96640.77000000`, `belowType STOP_LOSS`, `belowStopPrice 54763.10000000`, the leg ids `...-1-TP` and `...-1-SL` | **REFUSED**, `InsufficientBalanceError`, `-2010`, *"Account has insufficient balance for requested action."* |
+| 4 | `get_open_orders BTCUSDT` before and after | 0 and 0 |
+
+**After run 2** (`check_testnet.py`, 2026-11-17T09:51:42Z): BTC `0E-8` / `0E-8`, ETH `0E-8` / `0E-8`, USDT `93307.09101730` / `0E-8`, 0 open orders, 318 order lists all `ALL_DONE`. **FLAT**, unchanged from before.
+
+### 4. Scored against the runbook's B4 (`docs/H7_RUNBOOK.md` section 11)
+
+| Behaviour | Answer | Meaning |
+|---|---|---|
+| **B4**: the oversize LIMIT sell, STOP_LOSS_LIMIT sell and OCO | **each refused at placement, `-2010` "Account has insufficient balance for requested action."**, for all three, in run 2 | **the venue refuses a leg or a sale larger than the free base AT PLACEMENT, including an OCO**; the netted-leg design's worry (a protective leg the account cannot cover resting and failing only when it triggers) is **not** the Testnet's behaviour for a stop-limit or an OCO. **What stays unmeasured:** what a leg sized UNDER the base at placement does when the base is later reduced (a sale of part of it) and then triggers. **Probe pass condition (ran to its end, left the account flat, recorded verbatim): MET.** |
+
+### 5. Findings recorded by this section
+
+- `M5o-450` and `M5o-452` were declared in `ea8f767`'s message (the Testnet band, and the pre-existing `PercentPriceBySide` docstring) and are confirmed by this section's runs; they are not restated, so that no ID is declared twice.
+- `M5o-451`, declared at `ea8f767`, **is ANNOTATED, not amended**: *"B4 is answered for the LIMIT sell only ... until the corrected probe is re-run"* was true when written; run 2 obtained the other two, and `M5o-453` records them.
+- `M5o-453`: **B4 is answered for all three.** A LIMIT sell, a STOP_LOSS_LIMIT sell and an OCO each one step above the free base are refused `-2010` "Account has insufficient balance for requested action." AT PLACEMENT (run 2); run 1 answered it for the LIMIT sell only, because the band refused the other two first. MEASURED.
+- `M5o-454`: two real runs of the oversize probe left the account byte-for-byte as found (BTC, ETH and USDT balances, open orders, order lists), each read by `check_testnet.py` before and after. MEASURED.
+
