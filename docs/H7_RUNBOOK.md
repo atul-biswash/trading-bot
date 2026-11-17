@@ -91,7 +91,9 @@ other shape (`install_kind=vcs`, `code_intact=true`, `checkout_dirty=false`, `co
    inside the clone as `.venv`, and install by commit, not editable:
    `pip install "binance-trading-bot @ git+file:///<clone>@<F>"`. Under
    `F:\trading bot\deploy\<first 12 of F>`. Show that `trading_bot.__file__` resolves INSIDE the clone with the
-   clone's own interpreter.
+   clone's own interpreter. ANNOTATED AT P172 C12 (section 144, `M5o-467`): `requirements.txt` pins direct
+   dependencies only, so install the requirements and then the package under `-c <constraints>`, the constraints
+   being the development venv's `pip freeze`; the clone built at P172 matches that freeze package for package.
 3. **Copy `.env` to the clone's root by hand.** `.env` is gitignored and no clone carries it.
 4. **The store.** A first H7 boot wants a fresh store, so there is none to copy: `data/state.json` is absent in a
    new clone, and the boot's orphan scan is skipped on a missing store (`boot_orphan_scan_skipped`). **If you

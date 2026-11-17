@@ -12107,3 +12107,43 @@ The probe's pass condition (ran to its end, left the account flat, recorded verb
 - `M5o-463`: the cancel-then-re-place window is real and was 17 seconds here: the base was held with no list resting from the cancel (09:54:59Z to 09:55:00Z) to the re-place (about 09:55:17Z), across a process that did not exist for most of it. The exposure is the restart's own duration; the venue's behaviour in it is what B5 measured. MEASURED (the timestamps), REASONED (that the exposure is the restart's).
 - `M5o-464`: the probe left the account flat: BTC and ETH as found, no open order, no open list, two new `ALL_DONE` lists, and the USDT change `-0.01053000` equals the round trip. MEASURED.
 
+## 144. M5o P172 step 5: the H7 deployment clone, built and not launched (P172 C12)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. The procedure is `docs/H7_RUNBOOK.md` section 3 (clone, detached checkout, own venv, non-editable install by commit, `.env` by hand). **The bot was NOT launched, and no `trading_bot` subcommand was run in the clone**: a `strategies` boot would write a `boot_provenance` line to the H7 log, so the checks below call the library read-only and set up no logging. No venue call was made by this step.
+
+### 1. What was built
+
+| Item | Value |
+|---|---|
+| Clone path | `F:\trading bot\deploy\97d5ba63d471` |
+| Pinned commit F | `97d5ba63d4713e5d32dab93cb4de72acae89a5a0` (`97d5ba6`, the commit before this section; detached; the clone's `git status --porcelain` is empty) |
+| F against the last code or configuration commit | `ea8f767`; they differ by documents only (runbook section 3 item 1, finding `M5o-465`) |
+| Interpreter | the clone's own `.venv`, Python 3.12.10 |
+| Install | non-editable, by commit: `pip install -c <constraints> "binance-trading-bot @ git+file:///F:/trading%20bot/deploy/97d5ba63d471@97d5ba63d4713e5d32dab93cb4de72acae89a5a0"`; `binance-trading-bot 0.1.0` |
+| Store | none: `data/` holds `.gitkeep` only, no `state.json`; a fresh store is what the runbook's launch expects |
+| Secrets | `.env` copied by hand from the development tree (digest-equal at the first 16 hex, `aa133ea92574d5eb`); it is gitignored, so the clone stays clean; its contents were never printed |
+
+### 2. Verified, from the clone's own interpreter, run from the clone's root
+
+- `trading_bot.__file__` is `F:\trading bot\deploy\97d5ba63d471\.venv\Lib\site-packages\trading_bot\__init__.py`: **inside the clone**, in the venv's site-packages, not the development tree's `src/`.
+- `direct_url.json`: `{"url": "file:///F:/trading bot/deploy/97d5ba63d471", "vcs_info": {"commit_id": "97d5ba63d4713e5d32dab93cb4de72acae89a5a0", "requested_revision": "97d5ba63d4713e5d32dab93cb4de72acae89a5a0", "vcs": "git"}}`.
+- The boot provenance, computed read-only by `collect_provenance(s.config_path, s.config_sha256)` after `get_settings("config.h7.yaml")`: `install_kind=vcs`, `code_intact=true`, `checkout_dirty=false`, `commits_agree=true`, `config_tracked=true`, `config_path=F:\trading bot\deploy\97d5ba63d471\config.h7.yaml`, **`config_sha256=51922823dda05918beb9d91f3291d98db1689a8d8eb728d15fcecd145cd2fd36`** (equal to `sha256sum` of the file), `code_commit` and `checkout_commit` both `97d5ba63d4713e5d32dab93cb4de72acae89a5a0`, `verdict=accepted`, `refusal_reasons=()`. The settings read `mode=TESTNET` and `testnet_commission_rate_override=0.001`.
+- The launch line is not run here. It is, from the clone's root: `.venv\Scripts\python.exe -m trading_bot --config config.h7.yaml run --mode testnet` (runbook section 5).
+
+### 3. The dependency alignment, and why
+
+`requirements.txt` pins the 16 direct dependencies and lets transitive ones float. A first unconstrained install into the clone therefore resolved transitive versions the gated tree did not run. The clone was reinstalled under constraints taken from the development venv's `pip freeze` (`aiohttp 3.14.2`, `websockets 16.1.1`, `python-dateutil 2.9.0.post0`, and the rest). **Every one of the clone's 38 installed packages (bar `binance-trading-bot` itself) appears at the identical version in the development venv's freeze**, measured by `comm` over the two sorted lists; `pydantic 2.13.4`, `pandas 2.3.3` and `numpy 2.5.1` among them, the verified pins CLAUDE.md names. The development venv holds more (dev tools) and the clone holds a subset.
+
+### 4. State of the other clones, and the account
+
+- `F:\trading bot\deploy\45547f107715` (the S4 clone) **still holds `.venv\Scripts\python.exe`**: it is runnable, and its retirement is the owner's pending step. The instance lock is `logs/.bot.lock` relative to the launch directory and so does not span two clones. Two runnable clones are on disk for one account until it is retired; the runbook's one-runnable-clone check (the `Test-Path` per directory) therefore fails today on that clone and passes on the others.
+- At the time of this section no `python` process ran (`Win32_Process` filtered on `Name -match 'python'`: none), and the account was flat after probe 3 (section 143).
+- F is **not pushed**: `main` is 55 commits ahead of `origin/main` (`git rev-list --left-right --count @{u}...HEAD`: `0 55`). The clone was made from the local repository. The doctrine's "pushed" half is the owner's to meet (push F and the commit that holds this section) before launching; the install records F by SHA and does not depend on it.
+
+### 5. Findings recorded by this section
+
+- `M5o-466`: the H7 clone is built at `F:\trading bot\deploy\97d5ba63d471`, pinned at `97d5ba6`, with its own venv and a non-editable VCS install; `trading_bot` resolves inside the clone's site-packages, `direct_url.json` names F, and a read-only provenance computation returns `verdict=accepted`, `refusal_reasons=()`, `config_tracked=true`, with the digest of `config.h7.yaml`. It was not launched. MEASURED.
+- `M5o-467`: an unconstrained `pip install -r requirements.txt` resolves transitive versions that differ from the gated environment, because `requirements.txt` pins only direct dependencies; the clone was reinstalled under the development venv's freeze and all 38 of its packages match that freeze exactly. The runbook does not name the constraint step. MEASURED (the match), REASONED (that an unconstrained clone would have run untested transitive versions: pip did downgrade packages when the constraints were applied).
+- `M5o-468`: the S4 clone `45547f107715` still holds a runnable interpreter beside the new one, and the instance lock does not span clones, so the one-runnable-clone check is unmet until the owner retires it. MEASURED (`Test-Path` per directory).
+- `M5o-469`: F is unpushed (`0 55` against `origin/main`), so the clone's "pushed immutable commit" half of the doctrine is unmet until the owner pushes; the install and its provenance do not depend on it. MEASURED.
+
