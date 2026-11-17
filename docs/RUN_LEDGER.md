@@ -12055,3 +12055,55 @@ The three probe pass conditions (ran to its end, left the account flat, recorded
 - `M5o-459`: the probe left the account flat: no open order, no open list, both base assets as found, and the USDT change `+0.00423680` equals the round trip. MEASURED.
 - `M5o-460`: `ea8f767`'s survey scored 5 of 5 MATCH with no FEWER (the predictions are in its message). MEASURED.
 
+## 143. M5o P172 step 4, probe 3 of 3: cancel then re-place across a restart, B5 (P172 C10)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. The probe is `scripts/probe_h7_replace.py` at `ea8f767`, from the development tree, **two separate processes** (`--phase cancel`, then `--phase replace`, each `--authorised --symbol BTCUSDT`), **authorised by the owner in the P172 prompt**. **Venue: Binance Spot Testnet.**
+
+### 1. Before
+
+2026-11-17T09:54:40Z: no `trading_bot` python process, no state file at `F:\trading bot\scratch\h7\probe_replace_state.json`; `check_testnet.py`: BTC `0E-8` / `0E-8`, ETH `0E-8` / `0E-8`, **USDT free `93307.09525410`**, 0 open orders on both, **319** order lists all `ALL_DONE`, BTCUSDT last `64482.17`.
+
+### 2. Process one, `--phase cancel`: 2026-11-17T09:54:56Z to 09:55:00Z, exit 0
+
+Header: *"BTCUSDT PERCENT_PRICE_BY_SIDE over 5 min: ask 0.8 to 2 (a SELL), bid 0.5 to 1.2"*. Quantity `0.00010000` (the smallest at the far stop `54777.85`: `5 / 54777.85 = 0.0000912...`).
+
+| # | Request | Answer |
+|---|---|---|
+| 1 | `create_order`: `BTCUSDT BUY MARKET`, `0.00010000`, `newClientOrderId h7p-rp-buy-1794909299000` | **FILLED**, order `14910316`, `filled_quote_quantity 6.44445300`, `average_price 64444.53`, `created_at 2026-11-17T09:54:58.552000Z` |
+| 2 | `create_oco_order_list`: `listClientOrderId tb1-BTCUSDT-1794909299000-1-L`, `SELL`, `quantity 0.00010000`, `aboveType TAKE_PROFIT`, `aboveStopPrice 96666.79000000`, `belowType STOP_LOSS`, `belowStopPrice 54777.85000000`, leg ids `...-1-TP` and `...-1-SL` | **ACCEPTED**: list `508371`, `EXEC_STARTED`, `EXECUTING`, legs `SL` order `14910318` and `TP` order `14910319` |
+| 3 | `cancel_order_list 508371` | **list `ALL_DONE`** (`list_status_type ALL_DONE`, `list_order_status ALL_DONE`), both legs still named |
+| 4 | the state file | written: `symbol BTCUSDT`, `seed 2026-11-17T09:54:59+00:00`, `generation 1`, `quantity 0.00010000`, `stop 54777.85000000`, `target 96666.79000000`, `order_list_id 508371`, `bought true` |
+
+**The process then EXITED.** At 09:55:06Z no `trading_bot` python process existed and the account held `0.0001` BTC with no list resting (the exposure window below).
+
+### 3. Process two, `--phase replace`: 2026-11-17T09:55:15Z to 09:55:19Z, exit 0 (a NEW interpreter; everything it knew came from the state file and the venue)
+
+| # | Request | Answer |
+|---|---|---|
+| 1 | `get_all_order_lists`, filtered to list `508371` | **`list_status_type ALL_DONE`, `list_order_status ALL_DONE`**, `list_client_order_id tb1-BTCUSDT-1794909299000-1-L`, both legs named (`SL` `14910318`, `TP` `14910319`) |
+| 2 | `get_order` the generation-1 take-profit leg, by client order id | **`CANCELED`**, `TAKE_PROFIT`, `quantity 0.00010000`, `filled_quantity 0E-8`, `stop_price 96666.79000000`, `order_list_id 508371` |
+| 3 | `get_order` the generation-1 stop leg | **`CANCELED`**, `STOP_LOSS`, `quantity 0.00010000`, `filled_quantity 0E-8`, `stop_price 54777.85000000`, `order_list_id 508371` |
+| 4 | `create_oco_order_list` at **generation 2**, the same entry bar time and legs: `listClientOrderId tb1-BTCUSDT-1794909299000-2-L`, leg ids `...-2-TP` and `...-2-SL` | **ACCEPTED**: list `508378`, `EXEC_STARTED`, `EXECUTING`, legs `SL` order `14910392` and `TP` order `14910393` |
+| 5 | `cancel_order_list 508378` | `ALL_DONE` |
+| 6 | the sell-back: `BTCUSDT SELL MARKET 0.00010000`, `h7p-rp-sell-1794909299000` | **FILLED**, order `14910394`, `filled_quote_quantity 6.44340000`, `average_price 64434`, `created_at 2026-11-17T09:55:18.435000Z` |
+| 7 | `get_open_orders BTCUSDT` at the end | 0 |
+
+### 4. After
+
+`check_testnet.py` at **2026-11-17T09:55:25Z**: BTC `0E-8` / `0E-8`, ETH `0E-8` / `0E-8`, **USDT free `93307.09420110`**, 0 open orders on both, **321** order lists all `ALL_DONE` (two new, `508371` and `508378`). The USDT change is `-0.01053000`, exactly the round trip: bought `6.44445300`, sold `6.44340000`. **FLAT.**
+
+### 5. Scored against the runbook's B5
+
+| # | Behaviour | Answer | Meaning |
+|---|---|---|---|
+| **B5** | a cancelled list is visible, and a generation-2 re-place is accepted after the placing process ended | **the list reads `ALL_DONE` by `get_all_order_lists`, its two legs read `CANCELED` with nothing executed, and generation 2 under the same entry bar time is ACCEPTED** | the boot's `RestoreAndClose` reads what the venue says: a cancelled list is terminal and its legs are `CANCELED`, so "the list is gone, the base is held" is what a restart finds; and the next-generation ids re-place cleanly beside the cancelled ones |
+
+The probe's pass condition (ran to its end, left the account flat, recorded verbatim): **MET.**
+
+### 6. Findings recorded by this section
+
+- `M5o-461`: **B5, the first half.** After the placing process had ended, the venue reported the cancelled OCO as `ALL_DONE` / `ALL_DONE` with both legs named, and each leg `CANCELED` with nothing executed and its trigger and list id intact; one `cancel_order_list` call collapsed the whole list, as `M5c` measured for an OTOCO. MEASURED.
+- `M5o-462`: **B5, the second half.** A new OCO at generation 2 under the same entry bar time (`...-2-L`, `-2-SL`, `-2-TP`) was ACCEPTED while the generation-1 legs were terminal and unreleased: the generation scheme (`exchange/ids.py`) works for an OCO, with no collision. MEASURED.
+- `M5o-463`: the cancel-then-re-place window is real and was 17 seconds here: the base was held with no list resting from the cancel (09:54:59Z to 09:55:00Z) to the re-place (about 09:55:17Z), across a process that did not exist for most of it. The exposure is the restart's own duration; the venue's behaviour in it is what B5 measured. MEASURED (the timestamps), REASONED (that the exposure is the restart's).
+- `M5o-464`: the probe left the account flat: BTC and ETH as found, no open order, no open list, two new `ALL_DONE` lists, and the USDT change `-0.01053000` equals the round trip. MEASURED.
+
