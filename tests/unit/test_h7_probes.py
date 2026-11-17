@@ -29,7 +29,7 @@ import probe_h7_replace as rp
 
 from trading_bot.backtesting.exchange_info import load_snapshot, store_snapshot
 from trading_bot.core.enums import TradingMode
-from trading_bot.core.models import SymbolInfo
+from trading_bot.core.models import PercentPriceBySide, SymbolInfo
 from trading_bot.exchange.binance_client import BinanceClient
 from trading_bot.exchange.models import oco_request_to_params
 
@@ -179,6 +179,103 @@ class TestPrices:
         assert D(stop_limit.params["stopPrice"]) == D("56000.00")
         assert D(oco_call.params["aboveStopPrice"]) == D("120000.00")
         assert D(oco_call.params["belowStopPrice"]) == D("56000.00")
+
+
+def _band(
+    info: SymbolInfo, *, ask_up: str, ask_down: str, bid_up: str = "2", bid_down: str = "0.5"
+) -> SymbolInfo:
+    """``info`` with a ``PERCENT_PRICE_BY_SIDE`` band of its own (the four multipliers, ``avgPriceMins`` 5)."""
+    return info.model_copy(
+        update={
+            "percent_price": PercentPriceBySide(
+                bid_multiplier_up=D(bid_up),
+                bid_multiplier_down=D(bid_down),
+                ask_multiplier_up=D(ask_up),
+                ask_multiplier_down=D(ask_down),
+                avg_price_mins=5,
+            )
+        }
+    )
+
+
+class TestFarPricesRespectTheVenuesBand:
+    """P6 (``docs/RUN_LEDGER.md`` section 141; ``M5o-450``): the first real oversize run was refused
+    ``-1013 PERCENT_PRICE_BY_SIDE`` for its stop and its OCO, BEFORE the balance was looked at, because the
+    far stop sat at 0.7 times the market and the Testnet ask band is ``2`` up and ``0.8`` down.
+    """
+
+    def test_p6_the_real_testnet_band_gives_a_stop_at_085_and_a_target_at_15(
+        self, btc: SymbolInfo
+    ) -> None:
+        """Ask ``2`` up, ``0.8`` down (bid ``1.2`` and ``0.5``), as the recorder's Testnet snapshot holds.
+
+        ``0.8 + (1 - 0.8) x 0.25 = 0.85``, so at 80000 the stop is 68000.00; ``1 + (2 - 1) x 0.5 = 1.5``,
+        so the target is 120000.00. Both are inside the band the venue judges a SELL by.
+
+        MUTATIONS: the lower edge ignored (survey ``q1``); the bid multipliers read (``q5``).
+        """
+        info = _band(btc, ask_up="2", ask_down="0.8", bid_up="1.2", bid_down="0.5")
+
+        stop, target = hc.far_prices(info, D("80000"))
+
+        assert (stop, target) == (D("68000.00"), D("120000.00"))
+        assert stop >= D("80000") * D("0.8")
+        assert target <= D("80000") * D("2")
+
+    def test_a_narrow_ask_band_pulls_the_target_in_with_it(self, btc: SymbolInfo) -> None:
+        """Ask up ``1.2``: ``1 + 0.2 x 0.5 = 1.1``, so 88000.00. The bid band (up 2) is not the SELL's.
+
+        MUTATIONS: the upper edge ignored (survey ``q2``); the bid multipliers read (``q5``).
+        """
+        info = _band(btc, ask_up="1.2", ask_down="0.9", bid_up="2")
+
+        stop, target = hc.far_prices(info, D("80000"))
+
+        assert target == D("88000.00")
+        assert stop == D("74000.00")  # 0.9 + (1 - 0.9) x 0.25 = 0.925, above the 0.7 default
+
+    def test_a_symbol_with_no_band_keeps_the_defaults(self, btc: SymbolInfo) -> None:
+        info = btc.model_copy(update={"percent_price": None})
+
+        assert hc.far_prices(info, D("80000")) == (D("56000.00"), D("120000.00"))
+
+    def test_a_band_with_no_room_is_refused_not_guessed(self, btc: SymbolInfo) -> None:
+        """Ask up 1: no price above the market is inside the band.
+
+        MUTATION: the room check removed (survey ``q3``).
+        """
+        info = _band(btc, ask_up="1", ask_down="0.8")
+
+        with pytest.raises(hc.ProbeRefusedError, match="leaves no room"):
+            hc.far_prices(info, D("80000"))
+
+    def test_the_oversize_plan_on_the_real_band_stays_inside_it_and_clears_the_notional(
+        self, btc: SymbolInfo
+    ) -> None:
+        """The three requests, at a free base of zero: the quantity is sized at the LOWEST price (68000.00),
+        ``5 / 68000 = 0.0000735...`` up to the step 0.00001 = 0.00008, notional 5.44.
+        """
+        info = _band(btc, ask_up="2", ask_down="0.8", bid_up="1.2", bid_down="0.5")
+
+        plan = osz.build_plan(info, D("80000"), D(0), SEED)
+
+        assert plan.quantity == D("0.00008")
+        assert D(plan.calls[0].params["price"]) == D("120000.00")
+        assert D(plan.calls[1].params["stopPrice"]) == D("68000.00")
+        assert D(plan.calls[2].params["belowStopPrice"]) == D("68000.00")
+
+    def test_the_band_is_printed_so_a_run_records_what_it_was_judged_by(
+        self, btc: SymbolInfo
+    ) -> None:
+        info = _band(btc, ask_up="2", ask_down="0.8", bid_up="1.2", bid_down="0.5")
+
+        text = hc.band_text(info)
+
+        assert "ask 0.8 to 2" in text
+        assert "bid 0.5 to 1.2" in text
+        assert hc.band_text(btc.model_copy(update={"percent_price": None})).endswith(
+            "reports no PERCENT_PRICE_BY_SIDE filter"
+        )
 
 
 class TestTheRequestsAreTheBots:

@@ -39,6 +39,7 @@ from h7_probe_common import (
     Call,
     ProbeRefusedError,
     add_probe_arguments,
+    band_text,
     bar_time,
     buy_call,
     decide_mode,
@@ -191,7 +192,9 @@ async def execute(client: ExchangeClient, args: argparse.Namespace) -> int:
     print(
         "\n".join(
             render_plan(
-                "probe_h7_oco: REAL RUN on Testnet", [f"seed {seed.isoformat()}"], plan.calls
+                "probe_h7_oco: REAL RUN on Testnet",
+                [f"seed {seed.isoformat()}", band_text(info)],
+                plan.calls,
             )
         )
     )

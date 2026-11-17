@@ -71,6 +71,7 @@ __all__ = [
     "Call",
     "ProbeRefusedError",
     "add_probe_arguments",
+    "band_text",
     "bar_time",
     "buy_call",
     "decide_mode",
@@ -93,9 +94,11 @@ __all__ = [
 PROBE_MODE: Final = TradingMode.TESTNET
 MODE_DRY: Final = "dry"
 MODE_REAL: Final = "real"
-#: How far from the market the legs of a probe that must NOT fill sit, as multiples of the price. The
-#: Testnet BTCUSDT ``PERCENT_PRICE_BY_SIDE`` band is 2 up and 0.5 down, so the limit sits inside it
-#: with room, and a 30 percent fall or a 50 percent rise cannot happen within a probe.
+#: The DEFAULT distance from the market of the legs of a probe that must NOT fill, as multiples of the
+#: price, used where the symbol reports no band. **Annotated at M5o P172 (``M5o-450``): the claim that "the
+#: Testnet BTCUSDT band is 2 up and 0.5 down" was WRONG** (it is ask 2 and 0.8, bid 1.2 and 0.5, per the
+#: recorder's stored snapshot), and 0.7 sat OUTSIDE it, so :func:`far_prices` now takes the nearer of these
+#: and a share of the way to the symbol's own band.
 FAR_ABOVE: Final = Decimal("1.5")
 FAR_BELOW: Final = Decimal("0.7")
 #: How far from the market the legs of the probe that WANTS one to trigger sit: 0.05 percent.
@@ -252,11 +255,55 @@ def near_prices(info: SymbolInfo, price: Decimal) -> tuple[Decimal, Decimal]:
     )
 
 
-def far_prices(info: SymbolInfo, price: Decimal) -> tuple[Decimal, Decimal]:
-    """The stop and the target far enough that neither can trigger or fill during a probe, on the tick."""
+def band_text(info: SymbolInfo) -> str:
+    """The symbol's ``PERCENT_PRICE_BY_SIDE`` band as a header line, so a run records what it was judged by."""
+    band = info.percent_price
+    if band is None:
+        return f"{info.symbol} reports no PERCENT_PRICE_BY_SIDE filter"
     return (
-        round_price(price * FAR_BELOW, info.price_tick),
-        round_price(price * FAR_ABOVE, info.price_tick),
+        f"{info.symbol} PERCENT_PRICE_BY_SIDE over {band.avg_price_mins} min: ask {band.ask_multiplier_down} "
+        f"to {band.ask_multiplier_up} (a SELL), bid {band.bid_multiplier_down} to {band.bid_multiplier_up}"
+    )
+
+
+#: How far into the band the far prices may reach, as a fraction of the distance from the market to the
+#: band's edge. Half way up, a quarter of the way down: a stop 15 percent under the market is far enough
+#: not to trigger in a probe, and nothing is gained by hugging an edge the venue measures against an
+#: AVERAGE price (``avgPriceMins``) that is not the last trade.
+_BAND_UP_SHARE: Final = Decimal("0.5")
+_BAND_DOWN_SHARE: Final = Decimal("0.25")
+
+
+def far_prices(info: SymbolInfo, price: Decimal) -> tuple[Decimal, Decimal]:
+    """The stop and the target far enough that neither can trigger or fill during a probe, on the tick.
+
+    **INSIDE THE SYMBOL'S ``PERCENT_PRICE_BY_SIDE`` BAND, which is the venue's and not ours** (M5o P172,
+    ``M5o-450``). The first real run of ``probe_h7_oversize.py`` sent the stop at 0.7 times the market and
+    the OCO's lower leg with it, and the venue refused both ``-1013 PERCENT_PRICE_BY_SIDE`` BEFORE it
+    looked at the balance: the Testnet band is ``askMultiplierUp 2`` and ``askMultiplierDown 0.8`` (and
+    ``1.2`` and ``0.5`` for bids), not the symmetric 2 and 0.5 the first draft assumed from a fixture.
+    A SELL is judged by the ASK multipliers. The far prices are therefore the nearer of the default
+    (1.5 and 0.7 times) and a share of the way to the band's edge, so a symbol with no band keeps the
+    default and a narrow one is respected.
+
+    :raises ProbeRefusedError: the band leaves no room between the market and an edge.
+    """
+    above = FAR_ABOVE
+    below = FAR_BELOW
+    band = info.percent_price
+    if band is not None:
+        above = min(above, 1 + (band.ask_multiplier_up - 1) * _BAND_UP_SHARE)
+        below = max(
+            below, band.ask_multiplier_down + (1 - band.ask_multiplier_down) * _BAND_DOWN_SHARE
+        )
+    if above <= 1 or below >= 1:
+        raise ProbeRefusedError(
+            f"{info.symbol}'s price band leaves no room for a leg that cannot trigger or fill: "
+            f"{below} to {above} times the market"
+        )
+    return (
+        round_price(price * below, info.price_tick),
+        round_price(price * above, info.price_tick),
     )
 
 

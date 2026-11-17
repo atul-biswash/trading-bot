@@ -12,9 +12,14 @@ venue's answer to it: the code, the message, and whether a stop is REJECTED at p
 accepted and refused only when it triggers (the last cannot be observed by this probe and is said so).
 
 **NO FILL IS POSSIBLE BY CONSTRUCTION, and that is why it needs no base and sells none.** The three requests
-are a ``LIMIT`` sell at 1.5 times the market, a ``STOP_LOSS_LIMIT`` sell whose trigger is 0.7 times the
-market, and an OCO whose legs are those two prices. A sell limit at 1.5 times cannot fill below it; a sell
-stop at 0.7 times cannot trigger above it. The quantity is one lot step above the free base and never below
+are a ``LIMIT`` sell far above the market, a ``STOP_LOSS_LIMIT`` sell whose trigger is far below it, and an
+OCO whose legs are those two prices. A sell limit far above cannot fill below it; a sell stop far below
+cannot trigger above it. **"Far" is INSIDE the symbol's own ``PERCENT_PRICE_BY_SIDE`` band** (M5o P172,
+``M5o-450``): the first real run put the stop at 0.7 times the market, below the Testnet ask band's 0.8, and
+the venue refused it and the OCO for the BAND before it looked at the balance, so the balance answer for
+those two was never obtained. :func:`h7_probe_common.far_prices` now takes the nearer of 1.5 and 0.7 times and
+a share of the way to the band's edge (1.5 and 0.85 times on the Testnet BTCUSDT band), and a real run prints
+the band it was judged by. The quantity is one lot step above the free base and never below
 what clears the lot minimum and the notional at the LOWEST price (so a filter rejection cannot stand in for
 the balance rejection being measured). Each request that is ACCEPTED is cancelled at once, by the ids it
 was sent under; each that is refused prints the venue's code and message verbatim.
@@ -36,6 +41,7 @@ from h7_probe_common import (
     Call,
     ProbeRefusedError,
     add_probe_arguments,
+    band_text,
     bar_time,
     decide_mode,
     describe,
@@ -103,17 +109,17 @@ def build_plan(info: SymbolInfo, price: Decimal, free_base: Decimal, seed: datet
     )
     calls = (
         Call(
-            "a LIMIT sell one step above the free base, at 1.5 times the market",
+            "a LIMIT sell one step above the free base, far above the market",
             "create_order",
             order_request_to_params(limit),
-            "cannot fill: nothing bids 1.5 times the market",
+            "cannot fill: nothing bids that far above the market",
             limit,
         ),
         Call(
-            "a STOP_LOSS_LIMIT sell one step above the free base, triggering at 0.7 times the market",
+            "a STOP_LOSS_LIMIT sell one step above the free base, triggering far below the market",
             "create_order",
             order_request_to_params(stop_limit),
-            "cannot trigger: the market would have to fall 30 percent",
+            "cannot trigger: the market would have to fall that far, inside the venue's price band",
             stop_limit,
         ),
         oco,
@@ -150,7 +156,9 @@ async def execute(client: ExchangeClient, args: argparse.Namespace) -> int:
     print(
         "\n".join(
             render_plan(
-                "probe_h7_oversize: REAL RUN on Testnet", [f"seed {seed.isoformat()}"], plan.calls
+                "probe_h7_oversize: REAL RUN on Testnet",
+                [f"seed {seed.isoformat()}", band_text(info)],
+                plan.calls,
             )
         )
     )

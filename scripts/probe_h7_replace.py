@@ -40,6 +40,7 @@ from h7_probe_common import (
     Call,
     ProbeRefusedError,
     add_probe_arguments,
+    band_text,
     bar_time,
     buy_call,
     decide_mode,
@@ -227,7 +228,9 @@ async def execute_cancel(client: ExchangeClient, args: argparse.Namespace) -> in
     print(
         "\n".join(
             render_plan(
-                "probe_h7_replace: CANCEL phase, REAL RUN on Testnet", [], plan.cancel_phase
+                "probe_h7_replace: CANCEL phase, REAL RUN on Testnet",
+                [band_text(info)],
+                plan.cancel_phase,
             )
         )
     )
