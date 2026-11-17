@@ -11795,3 +11795,104 @@ An observation log, so this section only adds. Found by the executing session in
 - `M5o-430`: commit `a560166` changes 1,622 lines against the 1,500 ceiling and was neither split nor flagged at the time; every other commit of P171 is under it. A split into two commits of 1,057 and 565 lines is possible and is the owner's to order. MEASURED.
 
 > **ANNOTATED AT M5o P172 (C1), by R-OI-4 (`docs/M5O_CHARTER_DRAFT.md` section 24): THE OWNER HAS RULED, AND THE QUESTIONS THIS SECTION AND SECTION 137 PUT ARE ANSWERED.** (1) *"a560166's 1,622 lines are accepted for that commit only (as M5k-114)"*: the commit is not split, and `M5o-430`'s closing clause (the split *"is the owner's to order"*) is discharged by acceptance. (2) Section 137 questions **1 and 6** (the `config.yaml` commit): the override lives in a tracked `config.h7.yaml` launched with `--config`, if the tree allows it, so no commit C is needed. (3) Question **7**: `order_placed` carries `protective_quantity`. (4) Question **8**: the probes run from the development tree. (5) Question **9**: a latch is the three refusal families and a booking is a whole close or a deferred booking, as built. **What survives:** `M5o-430` as the record of what the executing session did and did not do at the time, and section 137's other questions. **And `M5o-397`'s mark is superseded for its second half**: its *"UNMEASURED in this tree"* describes the owner's statement as it stood without a list id; R-OI-4 (7) rules it DOCUMENTED, with list `251094`, from the owner's `check_testnet` of 2026-10-28. The finding is not amended.
+
+## 139. M5o P172 H7 final preparation: the `--config` answer, the design, the fixtures, the mutations and the probe protocol, committed before any code (P172 C2)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. Written at HEAD `6f629ce`, before any `src/`, `tests/` or `scripts/` file is edited for this prompt and **before any venue call**. The rulings are R-OI-4 (`docs/M5O_CHARTER_DRAFT.md` section 24).
+
+### 1. The `--config` answer, read from the tree (item 2, read-only)
+
+**YES: `run` accepts `--config`, and boot provenance reports that file's path, its digest and `config_tracked`.** Each link, by file and line at `6f629ce`:
+
+| Link | Where |
+|---|---|
+| `--config` is a GLOBAL flag, written before the subcommand: `trading-bot --config PATH run --mode testnet` | `src/trading_bot/main.py:81-85` (the parser), `:88` (`run` is a subcommand of it) |
+| `main` hands it to settings | `main.py:510`, `get_settings(args.config)` |
+| settings resolves the path, reads the bytes, hashes them | `src/trading_bot/config/settings.py:186-200` (`is_file`, `read_bytes`, `path=config_path.resolve()`), `:217` (`config_path or BOT_CONFIG_PATH or DEFAULT`), `:223-224` (`config_path`, `config_sha256` onto `Settings`) |
+| the boot line is built from THAT path and digest | `main.py:568`, `collect_provenance(settings.config_path, settings.config_sha256)` |
+| it logs them | `src/trading_bot/utils/provenance.py:270-272`: `config_path`, `config_sha256`, `config_tracked` |
+| tracked means git lists it, by its path relative to the checkout root; outside the checkout is `config_tracked=false` | `provenance.py:552-573` (`:563-564` outside, `:566` `git ls-files -z --full-name -- :(top,literal)<relative>`, `:569-573` empty is untracked) |
+| the run is refused unless `config_tracked` is true | `provenance.py:226-227`, and `main.py:570-571` for `run` |
+
+Nothing in the chain names `config.yaml`: any tracked file inside the checkout passes. **There is a precedent in the tree**: `config.s4.yaml` and `config.m5n.yaml` are tracked at the repository root beside `config.yaml` (`git ls-files` lists both). So R-OI-4 (2)'s condition holds and the route is `config.h7.yaml`; **no commit C to `config.yaml` is needed and `config.yaml` stays untouched.** The launch line becomes `python -m trading_bot --config config.h7.yaml run --mode testnet`, run from the clone's root so that `logs/`, `data/` and `.env` resolve there as they do for any run.
+
+### 2. The design, in the order it is built
+
+- **(a) `config.h7.yaml`.** A tracked copy of the committed `config.yaml`'s values (every key it carries, as `config.s4.yaml` is) with ONE addition: `exchange.testnet_commission_rate_override: 0.001`, and a header saying what it is and that its values are the runbook's. It is made by copying `config.yaml`'s committed bytes and editing the copy with the editor, so no value is retyped. **Its tests pin the values the runbook names, not `config.yaml`'s**, so an owner edit to `config.yaml` neither moves H7 nor fails a test.
+- **(b) Its tests**, in a new `tests/unit/test_config_h7.py`: it loads as `testnet` with the override exactly `Decimal("0.001")`; it names the runbook's pairs, strategy and risk numbers; the launch line parses (`--config config.h7.yaml run --mode testnet`); and, against a REAL temporary git repository holding a copy of the file, **boot provenance is accepted for it** (`refusal_reasons == ()`, `config_tracked` true, the path and digest the boot line would log), and the same file left untracked is refused `config_tracked=false`. The real-git test is the pattern `test_provenance.py` already uses (`test_real_git_temporary_repository_end_to_end`), with its own small site-packages fixture.
+- **(c) `order_placed` gains `protective_quantity`** (item 3, R-OI-4 (3)). At `executor.py:1701-1722` the line carries `symbol`, `quantity`, `entry`, `stop_loss`, both list ids and `entry_bar_time`; `protective_quantity` is in scope there (`:1690`) and is `None` when the entry is not netted. **Absent, never null** (the log schema's rule), so the key is written only when it is not `None`. `scripts/trade_census.py` reads fixed keys and is frozen; an added key cannot move it.
+- **(d) `h7_daily.py` counts netted placements from it**: `Family` gains `present` (field names that must be on the line), and two families are added, every `order_placed` and the `order_placed` lines carrying `protective_quantity`.
+- **(e) The runbook** is updated: sections 3 to 5 (the deployment, the configuration, the launch line) lose the commit-C route, section 6 gains "finish flat before the H7 bot's first boot", section 11's A1 reads `protective_quantity` from the log as well as from `state.json`, and section 7 names the netted-placement row.
+- **(f) The probes (step 4), in this order: the oversize SELL, the standalone OCO, then cancel-then-re-place in its two processes.** The protocol is in part 5.
+- **(g) The H7 clone (step 5)** is built last, from the final code commit, as part 6 says.
+
+### 3. Fixtures, worked by hand
+
+| # | Fixture | Figures | Predicted outcome |
+|---|---|---|---|
+| H1 | the file loads | `mode: testnet`, `testnet_commission_rate_override: 0.001` | `Decimal("0.001")` exactly, not `0.001000000000000000020816...` |
+| H2 | the runbook's values | BTCUSDT 1m and ETHUSDT 5m enabled; `sma_crossover` 20 and 50; `fixed_fraction` 0.02; stop 2.0 percent and take-profit 4.0 percent, both on; 3 open positions; staleness 180; dispatch 9.0; reconcile 2.3 | all equal |
+| H3 | the launch line | `--config config.h7.yaml run --mode testnet` | `args.config == "config.h7.yaml"`, `command == "run"`, `mode is TESTNET` |
+| H4 | provenance, tracked | a temporary repository holding the file, `git add`, `git commit`, a VCS install at that commit | `refusal_reasons == ()`, `config_tracked is True`, `config_path.name == "config.h7.yaml"`, `config_sha256` equal to the loader's digest |
+| H5 | provenance, untracked | the same without `git add` | `config_tracked is False`, `"config_tracked=false"` among the refusal reasons |
+| N1 | a netted placement | BTC step `0.001`, quantity `0.5`, rate `0.001`: `floor_to_step(0.5 x 0.999) = 0.499` | the `order_placed` line carries `protective_quantity=0.499` |
+| N2 | a stop-only netted placement | the OTO shape, same figures | the line carries `0.499` |
+| N3 | not netted | rate `0`, and no book | the key is ABSENT from the line (`"protective_quantity" not in vars(record)`), not `None` |
+| N4 | the daily count | two `order_placed` lines, one carrying `protective_quantity=0.499` and one not | placements `2`, netted `1`, the last occurrence of each its own |
+
+### 4. Mutations, predicted by site before any test exists
+
+Counts are re-derived at each commit's green baseline and bind (`M5e-051`); the lists are the sites.
+
+| Commit | Label | Mutation | Predicted kills | Abstains |
+|---|---|---|---|---|
+| (a) | `y1-the-override-is-a-hundredth` | `0.001` becomes `0.01` | H1 = **1** | H2, H4 |
+| (a) | `y2-the-mode-is-paper` | `mode: testnet` becomes `mode: paper` | H1 = **1** | H3 (the parser reads no file) |
+| (a) | `y3-eth-is-on-one-minute` | ETHUSDT `5m` becomes `1m` | H2 = **1** | H1 |
+| (a) | `y4-the-fraction-is-a-fifth` | `fraction: 0.02` becomes `0.2` | H2 = **1** | H1 |
+| (a) | `y5-the-staleness-is-below-the-floor` | `180.0` becomes `60.0`, under the config-load floor | H1, H2, H4, H5 = **4**, each a CRASH (`ConfigError` from the loader's own refusal), recorded as crashes | H3 |
+| (a) | `y6-the-override-line-is-absent` | the line removed | H1 = **1** | H2 |
+| (a) | `y7-an-untracked-config-is-accepted` | `provenance.py`: the untracked branch returns tracked | H5 = **1** | H4 |
+| (c) | `p1-the-key-is-dropped` | the line omits `protective_quantity` | N1, N2 = **2** | N3 |
+| (c) | `p2-the-key-is-always-written` | written even when `None` | N3 (both ids) = **2** | N1 |
+| (c) | `p3-the-key-carries-the-whole-entry` | the value is `intent.quantity` | N1, N2 = **2** | N3 |
+| (d) | `p4-presence-is-not-checked` | `_matches` ignores `present` | the netted-count test = **1** | N4's all-placements row |
+
+### 5. The probe protocol (step 4), and how each is scored
+
+**Before EACH probe, in this order, each its own invocation:** (1) the process list shows no `-m trading_bot run`; (2) `check_testnet.py --symbol BTCUSDT --candidates BTCUSDT,ETHUSDT` records the key balances (the base assets BTC and ETH, `USDT`, open orders and lists). **Run the probe** with `--authorised` (the owner's act, given in the P172 prompt) and no other flag; the real run prints its plan before it places anything, and every request and response is copied into the ledger section for it, with no key. **After:** `check_testnet.py` again and a comparison. **FLAT** means: no open order and no open order list that the probe placed, and each base asset's free and locked balance as before, to the lot step, with any residue under one step named. **If a probe leaves the account not flat, work stops and is reported.** Scoring is against `docs/H7_RUNBOOK.md` section 11's B1 to B5, which are quoted in each result section.
+
+| Probe | Scored as | Pass condition |
+|---|---|---|
+| `probe_h7_oversize.py` | **B4** | it ran to the end, left the account flat, and recorded the venue's code and message (or acceptance) for the LIMIT sell, the STOP_LOSS_LIMIT sell and the OCO |
+| `probe_h7_oco.py` | **B1, B2, B3** | the same, with the OCO's acceptance or refusal, the duplicate's answer, and the sibling (UNOBSERVED if no leg filled in the window) |
+| `probe_h7_replace.py` | **B5** | two processes: the first writes its state file and exits, the second reads what the venue says of the cancelled list and re-places at generation 2 |
+
+**The answers are findings, not pass or fail of the probe**, as the runbook says; what is pass or fail here is "ran to its end and left the account flat". **The OCO-locks-base fact (R-OI-4 (7)) is re-observed by the OCO probe**: while its list rests, `get_balances` is read once and the base's free and locked are recorded (the probe does not read it itself; the executing session reads `check_testnet.py` between placement and cancel only if the probe pauses, which it does not; so the re-observation is made, if at all, by the OCO probe's wait window with a second `check_testnet` read by the executing session **while the probe is running** (a read, in a second process, and the instance lock is not taken by it)).
+
+### 6. The H7 clone (step 5)
+
+The runbook's section 3: a clone, a detached checkout at the pinned commit, its own `.venv` inside it, a non-editable install by commit, `.env` copied by hand, no `data/state.json`. **Two departures the runbook did not foresee, stated now.** (i) The prompt forbids a push, so the clone is made from the LOCAL repository and not from GitHub; the doctrine's "pushed" half is the owner's to complete (`git push`) before the owner launches, and provenance does not check it. (ii) **The pinned commit is the last CODE-or-config commit (F)**, and the ledger's record of the build is a docs-only commit after it (G): the clone's checkout stays at F, G adds nothing it runs, and the report names both. `pip` reads PyPI for the dependencies; that is not a venue. The clone is NOT launched, and no `strategies` boot is run in it (it would write a `boot_provenance` line into the H7 log before T0); the install is verified by importing `trading_bot` with the clone's interpreter and showing its `__file__` inside the clone, and by running the provenance collection in a process that opens no log.
+
+### 7. The arming audit, run before writing
+
+`scripts/check_arming_conditions.py` over the six documents, filtered for the sites this prompt edits (`executor.py`'s placement line, `h7_daily.py`, `config.h7.yaml`, `main.py`'s parser read-only, `provenance.py` read-only).
+
+| Condition | Outcome |
+|---|---|
+| `NEXT_MILESTONE`: *"the placement site in `OrderExecutor`"* (U3, `orderReports`) | **FIRES at (c)**, which edits the line `dispatch` writes after a successful placement. **REAFFIRMED**: the edit consumes nothing from the placement response (it reads a local), so U3's question stays open; annotated under U3 in (c)'s commit |
+| *"whoever next renames `_EVENT_PLACED` ... the four lines S0 parses"* | not fired: nothing is renamed, a key is added |
+| *"whoever next writes or edits a single-element unpack of `_records` in `tests/unit/test_executor.py`"* | **honoured**: (c)'s executor tests assert a length and read by index |
+| *"whoever next edits `strategy` / `enabled_pairs` in `config.yaml`"* | not fired: `config.yaml` is not edited |
+| the `OrderExecutor._open_position` entry-fill condition | not fired: `_open_position` is not edited |
+| `config/models.py` coherence block, `PersistedState` / `_snapshot_*` | not fired: neither is edited |
+
+### 8. Findings recorded by this section
+
+- `M5o-433`: `run` accepts `--config` as a global flag and boot provenance logs that file's path, its SHA-256 and `config_tracked`, which holds for any tracked file inside the checkout (`main.py:81-85,510,568`, `settings.py:186-224`, `provenance.py:226-227,270-272,552-573`); `config.s4.yaml` and `config.m5n.yaml` are the precedent; so R-OI-4 (2)'s condition is met and `config.yaml` is not edited. MEASURED.
+- `M5o-434`: `config.h7.yaml` copies the committed values and its tests pin the runbook's named values and not `config.yaml`'s, so an owner edit to `config.yaml` does not move H7. REASONED.
+- `M5o-435`: `protective_quantity` is omitted from `order_placed` when `None` (absent, never null), so a netted placement is a line that CARRIES it and a count by presence is exact; the frozen census reads fixed keys and is unaffected. REASONED.
+- `M5o-436`: the probe protocol is: no bot, balances, run, balances, compare, and a probe that leaves the account not flat stops the work; the re-observation of the OCO-locks-base fact needs a read DURING the OCO probe's wait window, which the executing session makes from a second process. REASONED.
+- `M5o-437`: the H7 clone is built from the local repository at the last code or config commit, because a push is forbidden, and a ledger-only commit follows it; the owner pushes before launching. REASONED.
+- `M5o-438`: eleven mutations are predicted by site before any test exists; the predictions are invalidated by writing the tests (`M5e-051`). REASONED.
+
