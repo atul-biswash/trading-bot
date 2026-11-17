@@ -12008,3 +12008,50 @@ BTC free was zero, so the oversize quantity was the smallest that clears the fil
 - `M5o-453`: **B4 is answered for all three.** A LIMIT sell, a STOP_LOSS_LIMIT sell and an OCO each one step above the free base are refused `-2010` "Account has insufficient balance for requested action." AT PLACEMENT (run 2); run 1 answered it for the LIMIT sell only, because the band refused the other two first. MEASURED.
 - `M5o-454`: two real runs of the oversize probe left the account byte-for-byte as found (BTC, ETH and USDT balances, open orders, order lists), each read by `check_testnet.py` before and after. MEASURED.
 
+## 142. M5o P172 step 4, probe 2 of 3: the standalone OCO, B1 to B3 (P172 C9)
+
+An observation log, so this section only adds; a citation names its file (R-EG). Marks: MEASURED, REASONED, DOCUMENTED, UNMEASURED. The probe is `scripts/probe_h7_oco.py`, run at `ea8f767` from the development tree with the Testnet keys of `.env` (never printed), `--authorised --symbol BTCUSDT --wait-s 600 --poll-s 5`, **authorised by the owner in the P172 prompt**. **Venue: Binance Spot Testnet.** `ea8f767`'s survey: 5 mutations, **5 MATCH, no FEWER** (q1 3, q2 2, q3 1, q4 1, q5 4), baseline 49 passed, restores SHA-equal, one worktree afterwards.
+
+### 1. Before
+
+2026-11-17T09:52:49Z: no `trading_bot` python process; `check_testnet.py`: BTC free `0E-8` locked `0E-8`, ETH `0E-8` / `0E-8`, **USDT free `93307.09101730`**, 0 open orders on both symbols, 318 order lists all `ALL_DONE`, BTCUSDT last `64384.01`.
+
+### 2. The run, 2026-11-17T09:53:04Z to 09:53:32Z, exit 0 (the output, verbatim apart from the repeated mode line)
+
+Header: `seed 2026-11-17T09:53:07+00:00`; *"BTCUSDT PERCENT_PRICE_BY_SIDE over 5 min: ask 0.8 to 2 (a SELL), bid 0.5 to 1.2"*. The quantity was `0.00008000` (the smallest at the stop `64343.83`: `5 / 64343.83 = 0.0000777...` up to the step), and the free BTC was zero, so the probe acquired it.
+
+| # | Request (wire parameters) | Answer |
+|---|---|---|
+| 1 | `create_order`: `BTCUSDT BUY MARKET`, `quantity 0.00008000`, `newClientOrderId h7p-oco-buy-1794909187000` | **FILLED**, order `14909717`, `filled_quantity 0.00008000`, `filled_quote_quantity 5.15008160`, `average_price 64376.02`, `created_at 2026-11-17T09:53:06.252000Z` |
+| 2 | `create_oco_order_list`: `symbol BTCUSDT`, `listClientOrderId tb1-BTCUSDT-1794909187000-1-L`, `side SELL`, `quantity 0.00008000`, `aboveType TAKE_PROFIT`, `aboveStopPrice 64408.20000000`, `aboveClientOrderId tb1-BTCUSDT-1794909187000-1-TP`, `belowType STOP_LOSS`, `belowStopPrice 64343.83000000`, `belowClientOrderId tb1-BTCUSDT-1794909187000-1-SL` (the ten keys `oco_request_to_params` writes) | **ACCEPTED**: `order_list_id 508356`, `list_status_type EXEC_STARTED`, `list_order_status EXECUTING`, legs `...-1-SL` order `14909719` and `...-1-TP` order `14909720` |
+| 3 | the identical `create_oco_order_list` again, while the first is live | **REFUSED**, `DuplicateOrderError`, code `-2010`, *"Duplicate order sent."* |
+| 4, 5 | `get_order` of each leg by client order id every 5 s | after 20 s: **above (`TP`) `FILLED`, below (`SL`) `EXPIRED`**; read again, the same |
+| 6 | `cancel_order_list 508356` | `OrderNotFoundError`, code `-2011`, *"Unknown order list sent."* (the list was already terminal) |
+| 7 | the sell-back | **not made** (the list sold the base) |
+| 8 | `get_open_orders BTCUSDT` at the end | 0 |
+
+**The fill.** The market rose through the take-profit's trigger (`64408.20`) within seconds; the leg sold the position. The USDT balance's rise (below) fixes the sale at `64428.98` (`0.00008 x 64428.98 = 5.1543184`).
+
+### 3. After
+
+`check_testnet.py` at **2026-11-17T09:53:33Z**, one second after the probe ended (it was meant to be read DURING the wait and was read after; see `M5o-458`): BTC `0E-8` / `0E-8`, ETH `0E-8` / `0E-8`, **USDT free `93307.09525410`**, 0 open orders on both, **319** order lists all `ALL_DONE` (the OCO's list is the new one). The USDT change is `+0.00423680`, which is exactly the round trip: bought `5.15008160`, sold `5.15431840` implied. **FLAT**: no order or list of the probe's resting, both base assets as found.
+
+### 4. Scored against the runbook's B1 to B3
+
+| # | Behaviour | Answer | Meaning |
+|---|---|---|---|
+| **B1** | the OCO is accepted at `POST /api/v3/orderList/oco` with the ten keys `oco_request_to_params` writes | **ACCEPTED** (list `508356`, `EXEC_STARTED`, `EXECUTING`) | **the correction's primary path is viable**: the wire built against the documentation and never sent is accepted by the venue, and the placement answer carries both legs' ids |
+| **B2** | a byte-identical OCO is refused while the first is live | **`-2010` "Duplicate order sent."** | OCO re-places are idempotent by the venue, as an OTOCO's (section 125, arm 10): the recovery rule's "re-place under the same ids" is safe for an OCO while the first is live |
+| **B3** | one leg's fill expires its sibling | **sibling `EXPIRED`** | `M5k-080`'s observation holds for an OCO: no resting sell for base already sold |
+
+The three probe pass conditions (ran to its end, left the account flat, recorded verbatim): **MET.**
+
+### 5. Findings recorded by this section
+
+- `M5o-455`: **B1.** Binance Spot Testnet ACCEPTS `POST /api/v3/orderList/oco` with the ten keys `oco_request_to_params` writes (a SELL pair, `aboveType TAKE_PROFIT` with `aboveStopPrice`, `belowType STOP_LOSS` with `belowStopPrice`, three client ids), answering list `508356`, `EXEC_STARTED`, `EXECUTING`, with both legs' order ids. The OCO wire is no longer UNMEASURED. MEASURED.
+- `M5o-456`: **B2.** A byte-identical `create_oco_order_list` while the first list is live is refused `-2010` "Duplicate order sent.", classified `DuplicateOrderError`. MEASURED.
+- `M5o-457`: **B3.** The take-profit leg FILLED within 20 s when the market crossed its trigger, and the stop leg read `EXPIRED`: an OCO's sibling expires as an OTOCO's does. Cancelling the list afterwards answers `-2011` "Unknown order list sent.". MEASURED. (The near legs, 0.05 percent either side, triggered in seconds on this tape; a wait window of 600 s was not needed.)
+- `M5o-458`: **the OCO-locks-base fact was NOT re-observed** (R-OI-4 (7)). The fill came inside 20 s, and the second-process read the probe's design relied on was made one second after the list had gone `ALL_DONE`. The window was too short for a probe whose legs are meant to trigger. The re-observation stays for H7's run (the hourly `base_check` sums free plus locked) and for any later probe with far legs and a pause. MEASURED (the absence: the list read `ALL_DONE`).
+- `M5o-459`: the probe left the account flat: no open order, no open list, both base assets as found, and the USDT change `+0.00423680` equals the round trip. MEASURED.
+- `M5o-460`: `ea8f767`'s survey scored 5 of 5 MATCH with no FEWER (the predictions are in its message). MEASURED.
+
