@@ -52,8 +52,9 @@ with the action it gates is not a gate** (`CLAUDE.md`, `M5f-094`), so each is it
    ```
 
    The first prints nothing; the second prints the SHA you will record as the run's `code_commit`.
-2. **That commit's bare gate is green** (the executing session's last gate before the commits of P171 is recorded
-   in `docs/RUN_LEDGER.md` section 137). Do not deploy a commit nobody gated.
+2. **That commit's bare gate is green** (the executing session's last gates are recorded in `docs/RUN_LEDGER.md`
+   section 137 for P171 and sections 140 and 144 for P172: **6510 passed, 4 skipped at `ea8f767`, the last commit
+   that carries code or configuration**). Do not deploy a commit nobody gated.
 3. **No bot is running.** The instance lock excludes two bots started from the SAME directory, and **no lock
    spans two clones or a clone and the development tree**, so the check is yours:
 
@@ -77,10 +78,12 @@ other shape (`install_kind=vcs`, `code_intact=true`, `checkout_dirty=false`, `co
 `config_tracked=true`). In order:
 
 1. **The configuration is already committed**: `config.h7.yaml` is tracked at the repository root (section 4),
-   so the clone is pinned at **the last commit that carries code or configuration, F**, and nothing of yours
-   is needed first. `docs/RUN_LEDGER.md` records F and the docs-only commit G after it (G adds nothing the clone
-   runs). **The boot's refusal on a modified or untracked config is unchanged**: it accepts this file because it
-   is tracked, not because of its name.
+   so nothing of yours is needed first. **F is the commit the clone is pinned at**: the commit BEFORE the
+   ledger section that records the clone (`docs/RUN_LEDGER.md` section 144 names F and the clone's path). F
+   differs from `ea8f767`, the last commit that carries code or configuration, by documents only, and the docs-only
+   commit G after F (the ledger's record of the build) adds nothing the clone runs. **The boot's refusal on a
+   modified or untracked config is unchanged**: it accepts this file because it is tracked, not because of its
+   name.
    **The "pushed" half is yours.** P172 forbade a push, so the clone was built from the LOCAL repository, and the
    doctrine's guarantee that the run's commit exists on GitHub is not met until you run `git push` for F (and G).
    Provenance does not check the push; the clone's checkout is F whether or not it has been pushed.
