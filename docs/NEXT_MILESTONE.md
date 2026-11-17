@@ -3877,6 +3877,14 @@ Carried, unfired.
 
 *Arming condition:* **the placement site in `OrderExecutor`.**
 
+> **FIRED AT M5o P172 (the `order_placed` commit), AND REAFFIRMED BY CONTENT.** That commit edits the
+> log line `dispatch` writes after a successful placement (`execution/executor.py`, the `_log.info`
+> carrying `_EVENT_PLACED`), adding `protective_quantity` when it is not `None`
+> (R-OI-4 (3), `docs/M5O_CHARTER_DRAFT.md` section 24). **What survives, and it is the question this
+> item asks:** the edit reads a local (`protective_quantity`, the figure the legs were sent for) and
+> consumes nothing from the placement response, so whether to consume `orderReports` is exactly as
+> open as before. Recorded in `docs/RUN_LEDGER.md` section 139 part 7.
+
 ### U4. The per-call share — `M5f-009`
 
 Carried. **Its condition was repaired at M5k's rotation, because it was

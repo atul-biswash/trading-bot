@@ -1718,6 +1718,16 @@ class OrderExecutor:
                 "order_list_id": order_list.order_list_id,
                 "list_client_order_id": order_list.list_client_order_id,
                 "entry_bar_time": entry_bar_time.isoformat(),
+                # M5o P172 (R-OI-4 (3)): WHAT THE PROTECTIVE LEGS WERE SENT FOR, when it is not the
+                # whole entry. Before this the netted quantity was visible only in `data/state.json`
+                # and at the venue, so a log could not say which placements were netted. ABSENT, never
+                # null, when `protective_quantity` is `None` (a zero rate, or no rate book): the log
+                # schema's rule, and it makes a count by PRESENCE exact (`scripts/h7_daily.py`).
+                **(
+                    {}
+                    if protective_quantity is None
+                    else {"protective_quantity": protective_quantity}
+                ),
             },
         )
 

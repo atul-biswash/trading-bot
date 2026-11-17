@@ -44,7 +44,13 @@ def event_line(
 
 def _id(family: hd.Family) -> str:
     """A node id with no colon or space: the event, and the field value that narrows it."""
-    return "-".join([family.event, *(value for _, value in family.where)])
+    return "-".join(
+        [
+            family.event,
+            *(value for _, value in family.where),
+            *(f"with-{key}" for key in family.present),
+        ]
+    )
 
 
 class TestEveryFamilyIsCountedWithItsLastOccurrence:
@@ -54,7 +60,7 @@ class TestEveryFamilyIsCountedWithItsLastOccurrence:
 
         MUTATION: the last occurrence is the FIRST (survey ``c1``), which moves every id.
         """
-        extra = dict(family.where)
+        extra = dict(family.where) | dict.fromkeys(family.present, "0.499")
         capture = [
             event_line("2026-11-21T10:00:00Z", family.event, extra=extra),
             event_line("2026-11-21T10:30:00Z", "some_other_event"),
@@ -67,6 +73,28 @@ class TestEveryFamilyIsCountedWithItsLastOccurrence:
         assert found.count == 2
         assert found.last_line_no == 3
         assert found.last_stamp == datetime(2026, 11, 21, 11, 0, 0, tzinfo=UTC)
+
+    def test_n4_netted_placements_are_the_order_placed_lines_that_carry_protective_quantity(
+        self,
+    ) -> None:
+        """N4 (``docs/RUN_LEDGER.md`` section 139): two ``order_placed`` lines, the FIRST netted and the
+        second not. Placements 2 (last: line 2), netted 1 (last: line 1).
+
+        MUTATION: ``_matches`` ignores ``present`` (survey ``p4``), so the netted family counts both.
+        """
+        capture = [
+            event_line(
+                "2026-11-21T10:00:00Z", "order_placed", extra={"protective_quantity": "0.499"}
+            ),
+            event_line("2026-11-21T11:00:00Z", "order_placed", extra={"quantity": "0.5"}),
+        ]
+
+        counts = {c.family.label: c for c in hd.count_families(capture)}
+
+        placed = counts["orders placed"]
+        netted = counts["orders placed, netted (protective_quantity)"]
+        assert (placed.count, placed.last_line_no) == (2, 2)
+        assert (netted.count, netted.last_line_no) == (1, 1)
 
     def test_a_family_with_no_line_is_zero_and_never(self) -> None:
         counts = {c.family.label: c for c in hd.count_families([])}
@@ -127,7 +155,7 @@ class TestTheFamiliesAreTheEventsTheBotLogs:
         assert f'"{family.event}"' in source
 
     def test_no_two_families_are_the_same_reading(self) -> None:
-        readings = [(f.event, f.where) for f in hd.FAMILIES]
+        readings = [(f.event, f.where, f.present) for f in hd.FAMILIES]
 
         assert len(readings) == len(set(readings))
         assert len({f.label for f in hd.FAMILIES}) == len(hd.FAMILIES)

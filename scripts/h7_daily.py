@@ -22,9 +22,10 @@ at the S4 clone would answer last month's question.
 3. the M5o census of the frozen capture (``scripts/m5o_census.py``: whole closes, deferred bookings, parts,
    dust closes, orphan sales, pending records and the ones outstanding, hold durations, anomalies);
 4. the COUNT and the LAST occurrence of each family of events the run is watching, grouped, each beside
-   the event it is read from (``feed_backfilled`` and ``feed_backfill_failed``, pending settlements and
-   bookings, parts, dust, corrections, base-reconciliation warnings, fee blocks, latches), and every
-   ``CRITICAL`` line;
+   the event it is read from (orders placed and, of those, the NETTED ones, which are the ``order_placed``
+   lines that carry ``protective_quantity`` (M5o P172, R-OI-4 (3)); ``feed_backfilled`` and
+   ``feed_backfill_failed``, pending settlements and bookings, parts, dust, corrections,
+   base-reconciliation warnings, fee blocks, latches), and every ``CRITICAL`` line;
 5. the stop rule's arithmetic, with **no verdict**: days since ``--t0`` against 5 and 10, and bookings
    against 60.
 
@@ -97,6 +98,11 @@ class Family:
 
     ``module`` is the source module the event is logged from, which the tests use to pin the name to
     its emitter (``event`` must appear, quoted, in that module's source).
+
+    ``where`` names field VALUES a line must carry; ``present`` (M5o P172, R-OI-4 (3)) names fields it
+    must merely CARRY, whatever they hold. The second is what counts a netted placement: the
+    ``order_placed`` line writes ``protective_quantity`` when it is not the whole entry and omits it
+    otherwise, so presence is the whole fact.
     """
 
     group: str
@@ -104,6 +110,7 @@ class Family:
     event: str
     module: str
     where: tuple[tuple[str, str], ...] = ()
+    present: tuple[str, ...] = ()
 
 
 _EXE: Final = "trading_bot.execution.executor"
@@ -112,6 +119,14 @@ _MODES: Final = "trading_bot.engine.modes"
 
 #: Every family the daily check counts, in the order it prints them.
 FAMILIES: Final = (
+    Family("placements", "orders placed", "order_placed", _EXE),
+    Family(
+        "placements",
+        "orders placed, netted (protective_quantity)",
+        "order_placed",
+        _EXE,
+        present=("protective_quantity",),
+    ),
     Family("feed", "feed backfilled", "feed_backfilled", "trading_bot.data.market_data"),
     Family("feed", "feed backfill failed", "feed_backfill_failed", "trading_bot.data.market_data"),
     Family("pending settlements", "entry settlement pending", "entry_settlement_pending", _EXE),
@@ -266,12 +281,14 @@ def _matches(family: Family, line: str) -> bool:
     found = _EVENT.search(line)
     if found is None or found.group(1) != family.event:
         return False
-    if not family.where:
+    if not family.where and not family.present:
         return True
     fields: dict[str, str] = {}
     for key, value in _FIELD.findall(line):
         fields.setdefault(key, value)
-    return all(fields.get(key) == value for key, value in family.where)
+    return all(fields.get(key) == value for key, value in family.where) and all(
+        key in fields for key in family.present
+    )
 
 
 def count_families(
@@ -374,7 +391,9 @@ def _render_families(counts: Sequence[FamilyCount]) -> list[str]:
         if item.family.group != group:
             group = item.family.group
             out.append(f"  [{group}]")
-        where = "".join(f" {key}={value}" for key, value in item.family.where)
+        where = "".join(f" {key}={value}" for key, value in item.family.where) + "".join(
+            f" {key}=<present>" for key in item.family.present
+        )
         last = (
             "never"
             if item.last_line_no is None

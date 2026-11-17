@@ -793,6 +793,64 @@ class TestTheNettedProtectiveQuantity:
         assert first.protective_quantity is None
         assert portfolio.positions[SYMBOL].protective_quantity is None
 
+    async def test_n1_a_netted_otoco_placement_says_so_on_its_order_placed_line(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """N1 (``docs/RUN_LEDGER.md`` section 139): step 0.001, quantity 0.5, rate 0.001, so
+        ``floor_to_step(0.5 x 0.999) = 0.499`` and the line CARRIES ``protective_quantity``.
+
+        MUTATIONS: the key dropped (survey ``p1``); the whole entry written in its place (``p3``).
+        """
+        executor, _, _ = build(
+            commission_rates=_Rates({SYMBOL: D("0.001")}), symbol_infos=_btc_info()
+        )
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(buy(), entry_assessment(), candle())
+
+        placed = _records(caplog, "order_placed")
+        assert len(placed) == 1
+        assert vars(placed[0]).get("protective_quantity") == D("0.499")
+        assert vars(placed[0]).get("quantity") == D("0.5")
+
+    async def test_n2_a_netted_stop_only_placement_says_so_too(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """N2: the OTO shape, the same figures, the same key."""
+        executor, _, _ = build(
+            commission_rates=_Rates({SYMBOL: D("0.001")}), symbol_infos=_btc_info()
+        )
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(buy(), entry_assessment(target=None), candle())
+
+        placed = _records(caplog, "order_placed")
+        assert len(placed) == 1
+        assert vars(placed[0]).get("protective_quantity") == D("0.499")
+
+    @pytest.mark.parametrize("zero_rate", [True, False], ids=["zero-rate", "no-book"])
+    async def test_n3_a_placement_that_is_not_netted_omits_the_key_and_does_not_null_it(
+        self, caplog: pytest.LogCaptureFixture, zero_rate: bool
+    ) -> None:
+        """N3: a zero rate, and no rate book at all. ABSENT, never ``None`` (the log schema's rule), so
+        a count by presence is exact.
+
+        MUTATION: the key written even when it is ``None`` (survey ``p2``).
+        """
+        if zero_rate:
+            executor, _, _ = build(
+                commission_rates=_Rates({SYMBOL: D("0")}), symbol_infos=_btc_info()
+            )
+        else:
+            executor, _, _ = build()
+
+        with caplog.at_level(logging.INFO, logger=_EXEC_LOGGER):
+            await executor.dispatch(buy(), entry_assessment(), candle())
+
+        placed = _records(caplog, "order_placed")
+        assert len(placed) == 1
+        assert "protective_quantity" not in vars(placed[0])
+
     async def test_with_no_book_nothing_is_netted(self) -> None:
         executor, client, portfolio = build()
 
