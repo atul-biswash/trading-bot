@@ -1,0 +1,200 @@
+{
+  "copy": [],
+  "tests": [
+    "tests/unit/test_m5p_ranking.py",
+    "tests/unit/test_m5p_rebalance.py",
+    "tests/unit/test_m5p_candidates.py"
+  ],
+  "proof": [
+    "trading_bot",
+    "tests"
+  ],
+  "mutations": [
+    {
+      "label": "m1-trend-equal-is-off",
+      "file": "src/trading_bot/backtesting/m5p/ranking.py",
+      "old": "    return closes[decision_day] >= total / weeks",
+      "new": "    return closes[decision_day] > total / weeks",
+      "predict": [
+        "test_f2_the_trend_filter_at_every_sunday_with_a_four_week_window",
+        "test_a_close_equal_to_the_average_is_on_and_just_below_is_off",
+        "test_the_average_includes_the_decision_days_own_close",
+        "test_the_window_length_matters",
+        "test_a_hole_in_the_window_makes_the_filter_undefined",
+        "test_the_default_twenty_week_window_needs_twenty_sundays",
+        "test_f2_the_trend_filter_sends_the_portfolio_to_usdt_and_back"
+      ],
+      "abstain": [
+        "test_an_off_or_undefined_trend_filter_returns_an_empty_decision_with_k_slots: its on case is 120 against 110, strictly above, so equality is never reached",
+        "test_the_filter_needs_the_decision_days_own_close: expects None, which no comparison changes"
+      ]
+    },
+    {
+      "label": "m2-the-tie-keeps-insertion-order",
+      "file": "src/trading_bot/backtesting/m5p/ranking.py",
+      "old": "key=lambda symbol: (-returns[symbol], symbol)",
+      "new": "key=lambda symbol: (-returns[symbol], \"\")",
+      "predict": [
+        "test_f8_a_tie_is_broken_by_ascending_symbol",
+        "test_the_selection_does_not_depend_on_the_order_the_mapping_was_built_in",
+        "test_a_tie_among_negative_returns_breaks_the_same_way"
+      ],
+      "abstain": [
+        "every candidate test through the simulator: the policy builds its mapping in the order of its symbols, which is ascending symbol in every fixture, so insertion order equals the tie rule",
+        "test_the_highest_return_comes_first_and_a_lower_symbol_does_not_outrank_it: no tie"
+      ]
+    },
+    {
+      "label": "m3-the-lookback-is-always-one-week",
+      "file": "src/trading_bot/backtesting/m5p/ranking.py",
+      "old": "    base = closes.get(decision_day - weeks * WEEK)",
+      "new": "    base = closes.get(decision_day - WEEK)",
+      "predict": [
+        "test_the_lookback_return_is_close_over_base_close_less_one",
+        "test_the_base_day_is_exactly_the_lookback_weeks_back_and_nothing_closer_counts",
+        "prefix:test_f1_the_top_two_at_each_sunday|1",
+        "test_f1_no_pair_has_two_weeks_of_history_at_the_first_two_sundays",
+        "test_f1_the_momentum_policy_over_the_four_pair_world",
+        "test_f7_a_pair_enters_the_ranking_only_after_its_full_lookback"
+      ],
+      "abstain": [
+        "test_f1_the_momentum_values_at_week_two: at week 2 the one-week base level equals the two-week base level for all four pairs",
+        "test_f1_the_top_two_at_each_sunday at weeks 2 and 3: the one-week momentum picks the same two pairs",
+        "every one-week-lookback test: the mutation is the identity for weeks equal to 1"
+      ]
+    },
+    {
+      "label": "m4-no-cash-cap-on-a-buy",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "        quantity = min(rounded, affordable)",
+      "new": "        quantity = rounded",
+      "predict": [
+        "test_f4a_an_order_below_the_minimum_notional_is_skipped_and_the_position_stays",
+        "test_f4b_a_quantity_is_rounded_down_to_the_lot_step_and_a_buy_is_capped_by_cash",
+        "test_f5_a_pair_whose_data_ends_while_held_is_sold_at_its_last_close_less_slippage",
+        "test_f6_the_fee_alone_and_a_data_end_sale_that_pays_it",
+        "test_a_data_end_sale_ignores_the_minimum_notional",
+        "test_a_buy_with_no_cash_left_is_skipped_for_cash",
+        "test_costs_are_charged_on_both_sides",
+        "test_f5_the_policy_drops_a_pair_whose_data_ended_and_the_simulator_sells_it",
+        "test_f6_the_fee_alone_through_the_policy"
+      ],
+      "abstain": [
+        "test_f1, test_f2, test_f3 and test_f10 in every file: every buy there is exactly affordable, so the cap never binds",
+        "test_f4c_an_order_that_rounds_to_nothing_is_skipped_for_the_lot_step: the capped and the uncapped quantity are both 2"
+      ]
+    },
+    {
+      "label": "m5-a-pair-at-the-horizon-is-sold-as-ended",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "        if day >= self.book.horizon:",
+      "new": "        if day > self.book.horizon:",
+      "predict": [
+        "test_a_pair_that_reaches_the_datasets_last_day_has_not_ended",
+        "test_f1_the_four_pair_world_trade_by_trade",
+        "test_f5_a_pair_whose_data_ends_while_held_is_sold_at_its_last_close_less_slippage",
+        "test_f10_invest_mode_is_buy_and_hold_with_deposits",
+        "test_f2_the_trend_filter_sends_the_portfolio_to_usdt_and_back",
+        "test_f3_a_deposit_landing_mid_week_waits_for_the_next_monday"
+      ],
+      "abstain": [
+        "test_f6 in both files: the only holding is sold on its own last day before the horizon",
+        "test_a_data_end_sale_ignores_the_minimum_notional: the held pair ends before the horizon"
+      ]
+    },
+    {
+      "label": "m6-a-data-end-sale-obeys-the-minimum-notional",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "\"data_end\", forced=True",
+      "new": "\"data_end\", forced=False",
+      "predict": [
+        "test_a_data_end_sale_ignores_the_minimum_notional"
+      ],
+      "abstain": [
+        "test_f5 and test_f6 in both files: their minimum notional is 0, so the sale passes the check"
+      ]
+    },
+    {
+      "label": "m7-the-history-allows-the-trading-day",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "        if day >= self._cutoff:",
+      "new": "        if day > self._cutoff:",
+      "predict": [
+        "test_the_history_forbids_the_day_being_traded_and_everything_after",
+        "test_a_policy_that_reads_todays_close_is_stopped"
+      ],
+      "abstain": [
+        "every policy test through the simulator: the momentum policy reads the day before, never the cutoff"
+      ]
+    },
+    {
+      "label": "m8-a-deposit-counts-as-a-gain",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "        base = previous + deposit",
+      "new": "        base = previous",
+      "predict": [
+        "test_a_deposit_is_a_flow_and_not_a_return",
+        "test_f10_invest_mode_is_buy_and_hold_with_deposits",
+        "test_f3_a_deposit_landing_mid_week_waits_for_the_next_monday",
+        "test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells"
+      ],
+      "abstain": [
+        "test_f1, test_f5, test_f6 and test_f2: one deposit on the first day, where the previous equity is zero and the day's return is 0 either way",
+        "test_f9_time_weighted_return_is_unaffected_by_a_deposit: it tests the standalone function, which this line does not touch"
+      ]
+    },
+    {
+      "label": "m9-the-deposit-rounds-up",
+      "file": "src/trading_bot/backtesting/m5p/candidates.py",
+      "old": "rounding=ROUND_DOWN",
+      "new": "rounding=\"ROUND_UP\"",
+      "predict": [
+        "test_the_bdt_amounts_convert_at_122_and_round_down_to_eight_places",
+        "test_the_owners_deposit_schedule_over_the_in_sample_window"
+      ],
+      "abstain": [
+        "a rounding to nearest instead of down would survive every test: the quotients 245.9016393442, 81.9672131147 and 33.3333333333 all round down at the ninth place"
+      ]
+    },
+    {
+      "label": "m10-the-decision-is-two-days-before",
+      "file": "src/trading_bot/backtesting/m5p/candidates.py",
+      "old": "        decision_day = today.day - timedelta(days=1)",
+      "new": "        decision_day = today.day - timedelta(days=2)",
+      "predict": [
+        "test_the_momentum_policy_decides_on_mondays_only_and_from_the_sunday_before",
+        "test_a_pair_with_no_bar_to_fill_against_is_not_ranked",
+        "test_an_off_or_undefined_trend_filter_returns_an_empty_decision_with_k_slots"
+      ],
+      "abstain": [
+        "every simulation fixture (F1, F2, F3, F5, F6, F7, F10 and the F2 control): within a week the level is flat, so a Saturday close equals the Sunday close and the decision cannot tell them apart"
+      ]
+    },
+    {
+      "label": "m12-no-fee-on-a-buy",
+      "file": "src/trading_bot/backtesting/m5p/rebalance.py",
+      "old": "        self.cash -= notional + fee",
+      "new": "        self.cash -= notional",
+      "predict": [
+        "test_f6_the_fee_alone_and_a_data_end_sale_that_pays_it",
+        "test_costs_are_charged_on_both_sides",
+        "test_f6_the_fee_alone_through_the_policy"
+      ],
+      "abstain": [
+        "every test with a fee of 0: the fee is 0 in all of them but F6 and the cost test"
+      ]
+    },
+    {
+      "label": "m15-the-benchmark-invests-on-every-day",
+      "file": "src/trading_bot/backtesting/m5p/candidates.py",
+      "old": "        if today.deposit <= 0 or not all(",
+      "new": "        if today.deposit < 0 or not all(",
+      "predict": [
+        "test_the_benchmark_waits_for_a_deposit_and_for_both_pairs_to_trade"
+      ],
+      "abstain": [
+        "test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells: on a day with no cash the extra decisions skip below the lot step and place no fill, so the fills, the equity and the return are unchanged"
+      ]
+    }
+  ]
+}

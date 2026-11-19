@@ -235,3 +235,30 @@ Pairs BTCUSDT and ETHUSDT, weeks 0 to 5, deposits 1000 on 2019-12-30, **200 on 2
 ### The prediction rule in force
 
 A prediction that comes out wrong in either direction is recorded as a finding with its reach diagnosed; none is changed after the fact. A code or test commit passes the full bare gate before it is made, one gate at a time. The mutation survey's predictions are written after the tests exist, and a survey runs one spec at a time.
+
+## 7. M5p P174: the predictions for the one-spec mutation survey of the new tests, written before it ran (P174 C6, R-T, R-DQ)
+
+An observation log, so this section only adds. The code and the tests are committed (`146e088` ranking, `f877627` simulator, `1610e52` candidates), each behind a green full bare gate, so these predictions are made over the tests as they stand at `1610e52`. The survey is the repository's own `scripts/worktree_survey.py`: a detached worktree of HEAD outside the repository, each mutation applied byte-exact with exactly one match asserted, the failing tests compared with the predicted ones, **FEWER halting the survey and MORE recorded**, an unmutated baseline first and the import location of `trading_bot` and `tests` proven to be inside the worktree. **One spec, one run, with the H7 bot running:** `docs/research/m5p/SURVEY_SPEC_P174.json`, committed with this section, names twelve mutations over the three new test files (`test_m5p_ranking.py`, `test_m5p_rebalance.py`, `test_m5p_candidates.py`, 63 test functions, 65 cases). The mutated bytes are the committed bytes: `ruff format` ran over every file before its gate. Nothing is run in parallel.
+
+Each mutation says what it makes the code do, because the name must be the experiment. A prediction lists only the tests that **must** fail, and the abstentions are named in advance with the reason, because an undeclared pass is indistinguishable from coverage.
+
+| | Mutation, and what the mutated code now does | Predicted kills | Declared abstentions |
+|---|---|---|---|
+| m1 | `ranking.py`: the trend filter compares with `>` where it compared `>=`, so a close equal to the average is off | 7: six ranking tests whose window contains an equal case, and the F2 simulation | the off-or-undefined policy test (its on case is strictly above); the test expecting `None` |
+| m2 | `ranking.py`: the selection's sort key drops the symbol, so a tie keeps insertion order | 3: the F8 tie, the order-independence test, the negative tie | every candidate simulation test: the policy builds its mapping in symbol order, which is the tie rule; the no-tie test |
+| m3 | `ranking.py`: the lookback base is always one week back | 6: the return test, the exact-lag test, F1's week-4 ranking (one failing case), F1's no-history test, the F1 and F7 simulations | F1's week-2 values and the week-2 and week-3 rankings (the one-week and two-week bases coincide); every test with a one-week lookback |
+| m4 | `rebalance.py`: a buy is not capped by the cash left | 9: F4a (its buy would then skip below the notional, the reason I first predicted), F4b, F5 and F6 in both files, the data-end notional test, the no-cash test, the cost test | F1, F2, F3 and F10 (every buy is exactly affordable); F4c (both quantities are 2) |
+| m5 | `rebalance.py`: a pair whose last bar is the dataset's last day is sold as ended | 6: the horizon test, F1, F5, F10 (rebalance file), F2 and F3 (candidates file) | F6 in both files and the data-end notional test (their pair ends before the horizon) |
+| m6 | `rebalance.py`: the data-end sale obeys the minimum notional | 1: the data-end notional test | F5 and F6 (minimum notional 0) |
+| m7 | `rebalance.py`: the history allows the day being traded | 2: the history test and the look-ahead test | every policy test through the simulator (the policy reads the day before) |
+| m8 | `rebalance.py`: a deposit is not added to the previous equity in a day's return | 4: the deposit-flow test, F10 (rebalance file), F3 and F10 (candidates file) | F1, F2, F5, F6 (one deposit, on the first day, where the base is zero either way); F9 (a standalone function) |
+| m9 | `candidates.py`: a BDT amount rounds up where it rounded down | 2: the conversion test and the schedule test | **a round to nearest would survive every test**, because the three quotients all round down at the ninth place |
+| m10 | `candidates.py`: the decision day is two days before the Monday | 3: the three policy tests that key their closes by Sunday alone | **every simulation fixture**: a week is flat, so a Saturday close equals the Sunday close |
+| m12 | `rebalance.py`: a buy does not pay its fee | 3: F6 in the rebalance file, the cost test, F6 in the candidates file | every test with fee 0 |
+| m15 | `candidates.py`: the benchmark decides on a day with no deposit | 1: the benchmark gate test | F10 (the extra decisions place no fill, so fills, equity and return are unchanged) |
+
+**Total predicted: 47 kills over twelve mutations.** Predicted-but-not-failing halts; failing-but-not-predicted is recorded. Two of the declared abstentions are claims about the tests' blindness that the survey should confirm and that are worth a finding either way (m9's rounding to nearest, and m10's day offset).
+
+### The prediction rule in force
+
+A prediction that comes out wrong in either direction is recorded as a finding with its reach diagnosed; none is changed after the fact. F4a's buy-skip reason, predicted in section 6 as below the minimum notional and observed as no cash (`M5p-035`), is the one wrong prediction so far, and m4 is its mutation.
