@@ -223,6 +223,25 @@ def span_of(months: Sequence[str]) -> Span:
     )
 
 
+def render_listing(record: dict[str, Any]) -> str:
+    """The listing as JSON with one line per top-level key and one line per symbol.
+
+    ``indent=1`` writes a line per field, which makes the record four times as long as it is
+    wide and too long for one reviewable commit; this layout is the same data, keys sorted.
+    """
+    series = record["series"]
+    others = {key: value for key, value in sorted(record.items()) if key != "series"}
+    lines = ["{"]
+    lines += [f'"{key}": {json.dumps(value, sort_keys=True)},' for key, value in others.items()]
+    lines.append('"series": {')
+    names = sorted(series)
+    for position, name in enumerate(names):
+        comma = "," if position < len(names) - 1 else ""
+        lines.append(f'"{name}": {json.dumps(series[name], sort_keys=True)}{comma}')
+    lines += ["}", "}"]
+    return "\n".join(lines) + "\n"
+
+
 def build_listing(
     fetcher: Fetcher, *, quote: str = "USDT", taken_at: datetime | None = None
 ) -> dict[str, Any]:
@@ -460,7 +479,7 @@ def run(argv: Sequence[str], *, fetcher: Fetcher | None = None, out: TextIO = sy
     fetch = fetcher if fetcher is not None else with_retries(paced(fetch_url))
     if args.command == "list":
         record = build_listing(fetch)
-        text = json.dumps(record, sort_keys=True, indent=1) + "\n"
+        text = render_listing(record)
         write_atomic(Path(args.out), text.encode("ascii"))
         print(
             f"symbols {record['symbols_total']}, USDT-quoted {record['quoted_total']}, "

@@ -445,3 +445,27 @@ def test_the_month_helpers_cross_a_year_boundary() -> None:
     assert arc.month_bounds_ms("2019-12") == (_ms(2019, 12), _ms(2020, 1))
     with pytest.raises(arc.ArchiveToolError):
         arc.month_range("2019-13", "2020-01")
+
+
+def test_the_rendered_listing_is_the_same_data_with_one_line_per_symbol() -> None:
+    record = {
+        "interval": "1d",
+        "quote": "USDT",
+        "series": {
+            "BBBUSDT": {"first": "2019-09", "last": "2019-10", "months": 2, "contiguous": True},
+            "AAAUSDT": {"first": "2019-08", "last": "2019-08", "months": 1, "contiguous": True},
+        },
+        "symbols_total": 2,
+    }
+    text = arc.render_listing(record)
+    assert json.loads(text) == record
+    assert text.endswith("}\n") and "\r" not in text
+    lines = text.splitlines()
+    assert len(lines) == 2 + 3 + 1 + 2 + 1  # braces, three keys, series opener, two symbols, closer
+    assert [line.split('"')[1] for line in lines if line.startswith('"') and "{" in line] == [
+        "series",
+        "AAAUSDT",
+        "BBBUSDT",
+    ]
+    empty = arc.render_listing({"interval": "1d", "series": {}})
+    assert json.loads(empty) == {"interval": "1d", "series": {}}
