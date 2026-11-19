@@ -1,0 +1,55 @@
+# M5p charter: cross-sectional momentum research on a frozen universe of Binance USDT spot pairs
+
+**STATUS: DRAFT.** Written at P173, 2026-11-20, with `main` at `1508d33`, while the H7 bot runs from its own clone. Nothing in this file is a ruling except the text in sections 1 and 2, which the owner stated; sections 3 and 4 record the owner's design choices D1 to D6 as P173 gave them, and section 5 lists the readings the executing session had to make, each marked as the owner's to overrule. Nothing here has been run on a return.
+
+Marks used below follow the repository's: MEASURED (observed in this tree or a capture), REASONED (derived, not observed), DOCUMENTED (rests on a stated source), UNMEASURED (named so that nobody infers it).
+
+## 1. The owner's goal and capital, verbatim
+
+> "profit is my main goal" (the owner, 2026-11-14)
+
+> Capital: 30,000 BDT, plus 10,000 BDT a month.
+
+## 2. What this milestone is
+
+M5p is a research milestone that asks one question before any money moves: does a simple cross-sectional momentum rule, long-only on Binance spot, beat the cheapest alternative (holding BTC and ETH) on a fixed, pre-registered, cost-aware test? Its output is a PASS or FAIL decision gate, as M5m's and M5n's were. A PASS leads only to a forward paper test on Testnet (D6), never straight to real money.
+
+## 3. The owner's design choices, verbatim from P173
+
+> D1 Universe: Binance USDT spot pairs listed before 2019-10-01, excluding stablecoins, fiat-pegged, wrapped and leveraged tokens; the top 15 by mean daily quote volume over 2019-10-01 to 2020-01-01. Fixed by this rule before any return is read; a pair stays in the test until its data ends.
+
+> D2 Family: cross-sectional momentum, long-only spot. Weekly, hold the top k pairs by trailing return in equal weight; hold USDT whenever BTCUSDT's weekly close is below its 20-week simple average.
+
+> D3 Candidates: k in {3, 5} by lookback in {2, 4} weeks; four in all, standard values, no search.
+
+> D4 Benchmark: 50/50 BTCUSDT and ETHUSDT buy-and-hold with the same monthly deposits. A candidate must beat it on annualised net daily Sharpe in sample and out of sample.
+
+> D5 Gates: costs of 0.10 percent per side plus slippage (value fixed in the pre-registration); stationary-bootstrap lower bound above 0; deflated Sharpe ratio above 0.95 with N counting the cumulative trial ledger (milestone/M5n PHASE_HISTORY) plus M5p's four.
+
+> D6 Evidence: in sample [2020-01-01, 2024-01-01); one historical out-of-sample read of the selected candidate over [2024-01-01, 2026-10-01), unread by any M5p family; then a forward paper test of at least 3 months on Testnet before any real money, which also needs the owner's legal check.
+
+## 4. Honest expectations
+
+- **A FAIL is more likely than a pass.** M5m's shipped strategy and all six S6 candidates lost in sample, and M5n's six trend and breakout candidates all failed (the nearest had a deflated Sharpe ratio of 0.5692 against the 0.95 bar). Two things in this design are new: a cross-section (many pairs, so many more opportunities) and a market-regime filter (cash when BTC is weak). Neither is a reason to expect a pass.
+- **Momentum has long drawdowns.** A rule that holds the strongest recent performers can be down for a long stretch when leadership rotates, and a long-only spot rule cannot profit from a falling market; it can only sit in USDT.
+- **Costs are real on small capital.** 0.10 percent per side plus slippage, on a weekly rebalance of up to k pairs, is a measurable drag; the pre-registration fixes the slippage value.
+- **The number of tests matters.** D5's deflation counts the cumulative trial ledger: **223 distinct configurations** from M5m and M5n (`docs/RUN_LEDGER_M5N.md` section 112, as CLAUDE.md's M5n paragraph records it) plus M5p's four, which is **N = 227**. REASONED from those two figures; the ledger section is the authority.
+- **Nothing here is financial advice.** This is a research design for the owner's own decision. Trading can lose all of the capital, and a backtest, even a clean one, is not a forecast.
+
+## 5. Readings made by the executing session (each is the owner's to overrule)
+
+R1. **"Listed before 2019-10-01"** is read as: the pair's first monthly 1d archive on `data.binance.vision` is a month at or before 2019-09. The first stored bar's open time is the pair's listing date for this milestone. A delisted pair counts where its archives exist. REASONED: the archive begins at a pair's first trading day.
+
+R2. **"Mean daily quote volume over 2019-10-01 to 2020-01-01"** is read as the sum of the quote-asset volume over the 92 calendar days of that window divided by 92, where a day with no bar counts as zero. So a pair that did not trade through the window ranks lower, and none is excluded for a partial window. The alternative reading, the mean over the days that have a bar, is computed beside it as a sensitivity and reported as whether the top 15 differ; the rule's own output is the 92-day reading. Volumes only; no price column is read.
+
+R3. **The exclusions** (stablecoins, fiat-pegged, wrapped, leveraged tokens) are frozen as a table of base assets and one pattern in `scripts/m5p_universe.py`, reviewed against the candidate symbol names only, before any volume is read. A base asset not in the table is included.
+
+R4. **Ledger.** M5p's observation records go to `docs/RUN_LEDGER_M5P.md`, which this milestone opens, with its own numbering from section 1; every citation of a ledger section names its file (the same arrangement R-EG made for M5n). `docs/RUN_LEDGER.md` continues to take M5o's records. Findings use the namespace `M5p-NNN` from `M5p-001`.
+
+R5. **The out-of-sample window is "unread by any M5p family"**, which is what D6 says. It is not unread by every family in the repository: M5m's S5 baseline and M5n's scans touched BTCUSDT and ETHUSDT over parts of 2024 onward (`docs/M5N_CHARTER_DRAFT.md` and `docs/RUN_LEDGER_M5N.md` record which). That matters for D4's benchmark, which is made of exactly those two pairs. UNMEASURED here: how much of the benchmark's out-of-sample path those earlier reads covered. The pre-registration must state it.
+
+R6. **Data.** The 1d monthly archives are downloaded for the universe and for BTCUSDT and ETHUSDT from 2019-07-01 (so a 20-week average exists at 2020-01-01) to the latest complete month, each file verified against its published `.CHECKSUM`. The download covers months after 2026-09; D6's out-of-sample window ends at 2026-10-01, so later bars are stored and unread.
+
+## 6. What is not decided here
+
+The slippage value, the exact definitions of the weekly rebalance instant, the trailing-return window and the 20-week average, the treatment of the monthly deposits in the Sharpe calculation and the paper-test protocol belong to the pre-registration, which is written before any return is computed. The owner's legal check before real money (D6) is the owner's and is not something this repository can perform.
