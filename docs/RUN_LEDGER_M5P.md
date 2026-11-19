@@ -147,3 +147,91 @@ An observation log, so this section only adds.
 **Three finding IDs were withdrawn with that commit.** The undone commit's message declared `M5p-008`, `M5p-009` and `M5p-010`; its replacement declares the same three findings as `M5p-013`, `M5p-014` and `M5p-015`. The three IDs were on disk in a commit that existed, so they are declared here as withdrawn rather than reused or left as a gap, and `scripts/check_findings.py` reports the namespace contiguous with them.
 
 **Disclosures.** (1) Three full bare gates were run, one at a time, for the three code commits (`f5e4c3f`, `5e62cf7`, `66b0d7f`), with the testnet slots blanked; P173 says "a single bare gate is allowed", which was read as one at a time and not as one in total. If it meant one in total, two were over. (2) One first attempt to run the listing with the interpreter's `-I` flag failed at once on an import (`-I` drops the script's directory from the path) and made no request. (3) `docs/research/m5p/LISTING.json` was re-rendered from the run's own record by one Python invocation that asserted `json.loads` equality and wrote the bytes, and the three manifests were copied with `cp`; no file was written through a heredoc or edited with `sed`. (4) Every request was an unkeyed GET to the archive's listing host or `data.binance.vision`; no key, no venue endpoint, no H7 file or process, no Testnet call. (5) Nothing was pushed: `main` is eight commits ahead of `origin/main`.
+
+## 6. M5p P174: the fixtures of the portfolio rebalance backtester and the momentum family, each worked by hand, before any code (P174 C2, R-T, R-DQ)
+
+An observation log, so this section only adds. It is committed after P174 C1 (`9266102`, the rulings verbatim) and before any code, test or script of P174 exists, so every figure below is a prediction: each is worked by hand from the rules of `docs/M5P_CHARTER_DRAFT.md` section 9 (E1 to E11) and the owner's D7 to D12. P174's halts were checked first: the branch is `main`, `git status --porcelain` was empty and HEAD was `6dd5e7e` before C1. Nothing here touches the H7 clone, its store or the Testnet account, no command makes a venue call, no return or price of real data in `data/m5p` is read or printed, and the fixtures below are invented prices.
+
+### The fixture convention
+
+A week runs Monday to Sunday and week `w` starts on Monday 2019-12-30 + 7w, so week 0 is 2019-12-30 to 2020-01-05 and a Sunday decision falls on 2020-01-05 + 7w. A pair has one price level per week; on every day of the week its open and close both equal that level. So a Sunday close is the level of the week just ended and the next Monday's open is the level of the new week, which keeps every figure below a product of the levels. All levels and divisors are of the form 2^a x 5^b, so every quantity and ratio below is an exact terminating decimal. Unless a fixture says otherwise: fee 0, slippage 0, lot step 0.000001, minimum notional 0, no trend filter, a single deposit on 2019-12-30.
+
+### F1, the 4-pair 6-week world
+
+Pairs AAAUSDT, BBBUSDT, CCCUSDT, DDDUSDT; k = 2, lookback 2 weeks, 1,000 USDT at the start, weeks 0 to 5 (42 days, to 2020-02-09). Levels, weeks 0 to 5:
+
+| | w0 | w1 | w2 | w3 | w4 | w5 |
+|---|---|---|---|---|---|---|
+| AAAUSDT | 100 | 100 | 160 | 160 | 128 | 128 |
+| BBBUSDT | 100 | 100 | 100 | 200 | 200 | 250 |
+| CCCUSDT | 100 | 100 | 128 | 128 | 128 | 160 |
+| DDDUSDT | 200 | 200 | 250 | 250 | 400 | 500 |
+
+Momentum at each Sunday, `level(w) / level(w-2) - 1`: Sunday of w2 (2020-01-19): AAA 0.6, BBB 0, CCC 0.28, DDD 0.25, so the top 2 are **[AAAUSDT, CCCUSDT]**. Sunday of w3 (01-26): AAA 0.6, BBB 1.0, CCC 0.28, DDD 0.25, so **[BBBUSDT, AAAUSDT]**. Sunday of w4 (02-02): AAA -0.2, BBB 1.0, CCC 0, DDD 0.6, so **[BBBUSDT, DDDUSDT]**. The Sundays of w0 and w1 have no pair with two weeks of history, so the Mondays 2019-12-30, 2020-01-06 and 2020-01-13 trade nothing.
+
+| Monday | Equity at the open | Target per pair | Trades, in order |
+|---|---|---|---|
+| 2020-01-20 | 1000 | 500 | BUY AAA 3.125 at 160; BUY CCC 3.90625 at 128 |
+| 2020-01-27 | 3.125 x 128 + 3.90625 x 128 = 900 | 450 | SELL CCC 3.90625 at 128; BUY BBB 2.25 at 200; BUY AAA 0.390625 at 128 |
+| 2020-02-03 | 3.515625 x 128 + 2.25 x 250 = 1012.5 | 506.25 | SELL AAA 3.515625 at 128; SELL BBB 0.225 at 250; BUY DDD 1.0125 at 500 |
+
+Cash is exactly 0 after each rebalance. The daily equity series is **1000 for the first 28 days, 900 for the next 7, 1012.5 for the last 7**; the daily returns are 0 except **-0.1 on 2020-01-27 and +0.125 on 2020-02-03**; the time-weighted return is **0.0125**. Final holdings BBB 2.025 and DDD 1.0125, cash 0. No order is skipped.
+
+### F2, the trend filter flipping to cash and back
+
+Pairs BTCUSDT and ETHUSDT; k = 1, lookback 1 week, trend window 4 weeks (the parameter; the candidates use 20), 1,000 USDT, weeks 0 to 7 (56 days to 2020-02-23). Levels, weeks 0 to 7: BTC 100, 100, 100, 100, 80, 80, 160, 160; ETH 100, 100, 100, 125, 125, 160, 200, 250.
+
+The filter at each Sunday: 01-05, 01-12 and 01-19 **undefined** (fewer than four Sunday closes, so USDT); 01-26 **on** (100 against the average 100, equal is not below); 02-02 **off** (80 against (100+100+100+80)/4 = 95); 02-09 **off** (80 against 90); 02-16 **on** (160 against 105); 02-23 **on** (160 against 120). The top pair on 01-26 is ETH (0.25 against 0); on 02-16 it is BTC (1.0 against 0.25).
+
+Trades: Monday 2020-01-27, BUY ETH 8 at 125; Monday 2020-02-03, SELL ETH 8 at 160 (the filter is off, so the target is USDT); Monday 02-10, nothing; Monday 2020-02-17, BUY BTC 8 at 160 with all 1280 USDT. Equity series: **1000 for 35 days, 1280 for 21 days**; the only non-zero daily return is **+0.28 on 2020-02-03**; time-weighted return **0.28**; final holding BTC 8.
+
+### F3, a deposit landing mid-week
+
+One pair AAAUSDT; k = 1, lookback 1 week; levels weeks 0 to 5: 100, 125, 125, 160, 160, 200; lot step 0.01; deposits 1000 on 2019-12-30, **100 on Wednesday 2020-01-01** and **192 on Saturday 2020-02-01**. The Monday 2020-01-06 trades nothing (no pair has a week of history); the first selection is on Sunday 01-12 (125 against 100).
+
+Trades: Monday 2020-01-13, equity 1100, BUY 8.8 at 125. Mondays 01-20 and 01-27 hold (target equals holding, no order). Monday 2020-02-03, equity 8.8 x 200 + 192 = 1952, target 9.76, BUY 0.96 at 200. The deposit sits idle as cash from its day to the next Monday. Daily equity: **1000 (2 days), 1100 (5), 1100 (7), 1100 (7), 1408 (7), 1408 (5), 1600 (2), 1952 (7)**, 42 days. Non-zero daily returns: **+0.28 on 2020-01-20 and +0.22 on 2020-02-03**; the deposit days return 0. Time-weighted return **0.5616** (1.28 x 1.22 - 1). Final holding 9.76, cash 0.
+
+### F4, an order below the minimum notional (and below the lot step)
+
+Pairs AAAUSDT and BBBUSDT; k = 2, lookback 1 week, 1,000 USDT, weeks 0 to 4 (35 days). Levels: AAA 100, 100, 100, 125, 200; BBB 100 in every week. Both pairs are selected at every Sunday (AAA is ranked first only on 01-26).
+
+- **F4a, minimum notional 100, step 0.000001.** Monday 2020-01-13: BUY AAA 5 and BUY BBB 5 at 100. Monday 2020-01-20: equity 1125, target 562.5 each, so SELL AAA 0.5 at 125 and BUY BBB 0.625 at 100, each of notional 62.5: **both skipped, reason below the minimum notional**. Monday 2020-01-27: equity 1500, target 750, SELL AAA 1.25 at 200 (250) and BUY BBB 2.5 at 100 (250), both executed. Equity series 1000 (21 days), 1125 (7), 1500 (7); final AAA 3.75, BBB 7.5, cash 0.
+- **F4b, minimum notional 0, step 0.5.** Monday 01-20: SELL AAA 0.5 at 125 (62.5) and BUY BBB 0.625 rounded down to 0.5 at 100 (50), cash 12.5. Monday 01-27: equity 1462.5, target 731.25, AAA sells 0.84375 rounded down to 0.5 at 200 (cash 112.5), BBB wants 1.8125 and the cash allows 1.125, so it buys 1.0 at 100. Final AAA 4.0, BBB 6.5, cash 12.5, equity 1462.5.
+- **F4c, step 1.** Monday 01-20: both orders round to zero: **both skipped, reason below the lot step**. Monday 01-27: SELL AAA 1 at 200, BUY BBB 2 at 100. Final AAA 4, BBB 7, cash 0, equity 1500.
+
+### F5, a pair whose data ends while it is held
+
+Pairs AAAUSDT, BBBUSDT, CCCUSDT; k = 1, lookback 1 week, 1,200 USDT, **slippage 0.25, fee 0** (an exaggerated fixture value so the effect is visible), lot step 0.01, weeks 0 to 4 (to 2020-02-02). AAA 100 in every week; BBB 100, 100, 100, 125, 125; CCC 100, 125, 160, 200 with its **last bar on Wednesday 2020-01-22**. The dataset's last day is 2020-02-02, so CCC has ended and AAA and BBB have not.
+
+Trades: Monday 2020-01-13, CCC ranked first (0.25), the target 7.5 at 160, the buy price 200, the cash allows 6: **BUY CCC 6 at 200**. Monday 01-20: equity 6 x 200 = 1200, target 6, no order. **Wednesday 2020-01-22 close: SELL CCC 6 at 200 x 0.75 = 150, reason data end, proceeds 900.** Monday 2020-01-27: CCC is not ranked (no bar on 01-26); BBB (0.25) beats AAA (0); the target 7.2 at 125, the buy price 156.25, the cash allows 5.76: **BUY BBB 5.76 at 156.25**. Daily equity: **1200 (14 days), 960 (7), 1200 (2), 900 (5), 720 (7)**; daily returns -0.2 on 01-13, +0.25 on 01-20, -0.25 on 01-22, -0.2 on 01-27; time-weighted return **-0.4**. Final BBB 5.76, cash 0.
+
+### F6, the fee alone, and a data-end sale that pays it
+
+Pairs AAAUSDT and ZZZUSDT; k = 1, lookback 1 week, 1,000 USDT, **fee 0.25, slippage 0**, step 0.01, weeks 0 to 3 (to 2020-01-26). AAA 100, 125, 160, 200 with its **last bar on 2020-01-22**; ZZZ 100 in every week, bars to 01-26. Monday 2020-01-13: AAA (0.25 against 0), target 6.25, the cost per unit 160 x 1.25 = 200, the cash allows 5: **BUY AAA 5 at 160, fee 200**, cash 0. Monday 01-20: hold. **2020-01-22 close: SELL AAA 5 at 200, fee 250, proceeds 750.** Daily equity: **1000 (14 days), 800 (7), 1000 (2), 750 (5)**; time-weighted return **-0.25** (0.8 x 1.25 x 0.75 - 1).
+
+### F7, a pair entering the ranking only after its lookback
+
+Pairs AAAUSDT and NEWUSDT; k = 1, lookback 2 weeks, 1,000 USDT, weeks 0 to 5. AAA 100, 100, 100, 125, 125, 125. NEW **first trades on Tuesday 2020-01-14** (week 2) at 100, then 400, 800, 1000 in weeks 3 to 5. Sunday 01-19: base Sunday 01-05, NEW has no bar there, so NEW is **not ranked** and the ranking is [AAA]. Sunday 01-26: base 01-12, NEW still has no bar there (it started 01-14), so **not ranked** and AAA is held. Sunday 02-02: base 01-19, NEW has its first Sunday bar, so NEW is ranked (800 / 100 - 1 = 7) and the ranking is **[NEWUSDT, AAAUSDT]** (AAA 0.25). Trades: Monday 2020-01-20 BUY AAA 8 at 125; Monday 01-27 hold; Monday 2020-02-03 SELL AAA 8 at 125 and BUY NEW 1 at 1000. Equity 1000 on every day; time-weighted return 0.
+
+### F8, a tie in momentum
+
+Pure ranking: returns AAA 0.1, BBB 0.1, CCC 0.1, DDD 0.2. **The rule: equal momentum is broken by symbol, ascending in plain string order.** k = 2 gives **[DDDUSDT, AAAUSDT]**; k = 3 gives **[DDDUSDT, AAAUSDT, BBBUSDT]**; k = 4 gives all four with CCC last; k = 6 gives the four. A tie among negative returns breaks the same way.
+
+### F9, time-weighted return unaffected by a deposit
+
+Pure function: end-of-day equity 1000, 1100, 1760, 1760 with deposits 1000, 0, 500, 0. The daily returns are **0, 0.1, 0.1, 0**, the day-2 return being 1760 / (1100 + 500) - 1, and the cumulative return is **0.21**. The same path without the 500 deposit (equity 1000, 1100, 1210, 1210) gives the same **0.21**. A return computed on the end equity over the start equity less the deposits would differ.
+
+### F10, the benchmark on the same deposits
+
+Pairs BTCUSDT and ETHUSDT, weeks 0 to 5, deposits 1000 on 2019-12-30, **200 on 2020-01-01 and 200 on 2020-02-01**, no costs. Levels: BTC 100, 100, 125, 125, 160, 200; ETH 50, 50, 62.5, 87.5, 100, 125. Buy-and-hold, half of each deposit into each pair at that day's open: 2019-12-30 BTC 5 and ETH 10; 2020-01-01 BTC 1 and ETH 2; 2020-02-01 BTC 0.625 at 160 and ETH 1 at 100; nothing is ever sold. Final **BTC 6.625, ETH 13**, cash 0. Daily equity: **1000 (2 days), 1200 (5), 1200 (7), 1500 (7), 1800 (7), 2160 (5), 2360 (2), 2950 (7)**, 42 days; **time-weighted return 1.25** (1.25 x 1.2 x 1.2 x 1.25 - 1); total deposited 1400. A momentum run on the same world with the same deposit schedule credits the same 1400.
+
+### The pure modules
+
+- **Momentum.** Closes 2020-01-05 = 100 and 2020-01-19 = 125 give 0.25 at decision 01-19 with two weeks; a missing base day or decision day gives none.
+- **Deposits.** 30,000 BDT is **245.90163934** USDT and 10,000 BDT is **81.96721311** at 122; 12,200 BDT is exactly 100. Over 2020-01-01 to 2023-12-31 the schedule is **48 entries, one initial on 2020-01-01 and 47 monthly from 2020-02-01 to 2023-12-01, totalling 4098.36065551 USDT** (245.90163934 + 47 x 81.96721311). Starting 2019-12-30 puts the first monthly deposit on 2020-01-01.
+- **The view.** Asking the history for a close on or after the fill day raises; asking for the day before returns it.
+- **The candidates.** Four, (k, lookback weeks) = (3, 2), (3, 4), (5, 2), (5, 4), each with a 20-week trend filter on BTCUSDT, over the 15 frozen symbols (the committed `UNIVERSE.json`); the benchmark is half BTCUSDT and half ETHUSDT; the base costs are fee 0.001 and slippage 0.001, the sensitivity slippage 0.0025.
+
+### The prediction rule in force
+
+A prediction that comes out wrong in either direction is recorded as a finding with its reach diagnosed; none is changed after the fact. A code or test commit passes the full bare gate before it is made, one gate at a time. The mutation survey's predictions are written after the tests exist, and a survey runs one spec at a time.
