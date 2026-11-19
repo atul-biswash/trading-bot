@@ -48,12 +48,37 @@ R4. **Ledger.** M5p's observation records go to `docs/RUN_LEDGER_M5P.md`, which 
 
 R5. **The out-of-sample window is "unread by any M5p family"**, which is what D6 says. It is not unread by every family in the repository: M5m's S5 baseline and M5n's scans touched BTCUSDT and ETHUSDT over parts of 2024 onward (`docs/M5N_CHARTER_DRAFT.md` and `docs/RUN_LEDGER_M5N.md` record which). That matters for D4's benchmark, which is made of exactly those two pairs. UNMEASURED here: how much of the benchmark's out-of-sample path those earlier reads covered. The pre-registration must state it.
 
+> **ANNOTATED AT P174 (C1): R-PA (4) RULES THE DISCLOSURE.** *"Earlier families read BTCUSDT and ETHUSDT from 2024 on; buy-and-hold is a fixed benchmark, not a fitted strategy, and the out-of-sample report states this."* R4 above is confirmed by R-PA (5): `docs/RUN_LEDGER_M5P.md` is M5p's own ledger. **What survives:** the UNMEASURED extent of those earlier reads, which the ruling does not measure.
+
 R6. **Data.** The 1d monthly archives are downloaded for the universe and for BTCUSDT and ETHUSDT from 2019-07-01 (so a 20-week average exists at 2020-01-01) to the latest complete month, each file verified against its published `.CHECKSUM`. The download covers months after 2026-09; D6's out-of-sample window ends at 2026-10-01, so later bars are stored and unread.
 
 ## 6. Recorded at P173 C8: the universe is frozen, and what it needs from the owner
 
 D1 was applied at P173 under readings R1 to R3. The frozen universe is, by rank of mean daily quote volume over 2019-10-01 to 2020-01-01: BTCUSDT, ETHUSDT, BNBUSDT, XRPUSDT, EOSUSDT, BCHABCUSDT, LTCUSDT, TRXUSDT, LINKUSDT, MATICUSDT, VETUSDT, ADAUSDT, ETCUSDT, ONTUSDT, NEOUSDT (`docs/research/m5p/UNIVERSE.json`; `docs/RUN_LEDGER_M5P.md` section 3 holds the table and the evidence, and section 4 the 1d research store, 15 pairs, 1,195 files, no gaps). No return was read. Three consequences of the rule as written are the owner's to rule on before the pre-registration: BCHABCUSDT's archive ends 2019-11, before the in-sample window, so the effective universe is 14 (`M5p-020`); MATICUSDT and EOSUSDT end inside the out-of-sample window and D2 does not say what a held pair does when its data ends; and the 15th slot is a 0.19 percent margin (`M5p-021`). Nothing was changed to avoid them.
 
+> **ANNOTATED AT P174 (C1): ALL THREE ARE RULED, BY R-PA (1), (2) AND (3), recorded verbatim in section 8.** BCHABCUSDT stays and the effective universe is 14; a pair whose data ends while held is sold at its last daily close less slippage and leaves the ranking; NEOUSDT stays at rank 15. **What survives:** the paragraph above as the record of what P173 found and left unchanged.
+
 ## 7. What is not decided here
 
 The slippage value, the exact definitions of the weekly rebalance instant, the trailing-return window and the 20-week average, the treatment of the monthly deposits in the Sharpe calculation and the paper-test protocol belong to the pre-registration, which is written before any return is computed. The owner's legal check before real money (D6) is the owner's and is not something this repository can perform.
+
+> **ANNOTATED AT P174 (C1): D7 TO D12, RECORDED VERBATIM IN SECTION 8, SETTLE MOST OF THE FIRST SENTENCE.** D7 fixes the weekly rebalance instant, the trailing-return window and the trend filter's average; D9 fixes the slippage value at 0.10 percent per side, with 0.25 percent as a sensitivity only; D10 fixes the capital, the deposits, the rate and time-weighted returns; R-PA (2) says what a held pair does when its data ends. **What survives:** the paper-test protocol, the owner's legal check, and the pre-registration as the document that fixes the remaining readings before any return is computed. The same annotation applies to D5's *"(value fixed in the pre-registration)"* for slippage, which D9 now fixes.
+
+## 8. The owner's rulings and design choices of P174, verbatim
+
+> R-PA  (1) BCHABCUSDT stays in the universe under D1; its data ends before the in-sample window, so the effective universe is 14. (2) A pair whose data ends while held is sold at its last daily close less slippage, and leaves the ranking. (3) NEOUSDT stays at rank 15 (D1 applied as written). (4) Disclosure: earlier families read BTCUSDT and ETHUSDT from 2024 on; buy-and-hold is a fixed benchmark, not a fitted strategy, and the out-of-sample report states this. (5) docs/RUN_LEDGER_M5P.md is M5p's own ledger. (6) Gates run one at a time.
+
+> D7 Timing: the weekly decision at the Sunday daily close (00:00 UTC Monday); fills at Monday's daily open plus slippage; momentum is the close-to-close return over the lookback ending at that close; the trend filter compares BTCUSDT's Sunday close with the 20-week simple average of Sunday closes.
+
+> D8 Rebalance fully to equal weight among the top k weekly; skip any order below the venue's minimum notional or lot step.
+
+> D9 Costs: 0.10 percent fee and 0.10 percent slippage per side; 0.25 percent slippage reported as a sensitivity only.
+
+> D10 Capital: 30,000 BDT at start and 10,000 BDT on the first day of each month, at a fixed 122 BDT per USDT; time-weighted returns.
+
+> D11 A pair is ranked only once it has the full lookback of data.
+
+> D12 No per-position stops; risk is diversification plus the trend filter.
+
+R-PA (6) is the reading P173 took and P174 confirms: a gate is run one at a time, and no mutation survey of more than one spec is run at a time while the H7 bot runs.
+
