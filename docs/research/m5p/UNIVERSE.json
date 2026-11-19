@@ -1,0 +1,232 @@
+{
+ "candidates": 80,
+ "excluded": {
+  "BUSDUSDT": "stablecoin",
+  "PAXUSDT": "stablecoin",
+  "TUSDUSDT": "stablecoin",
+  "USDCUSDT": "stablecoin",
+  "USDSBUSDT": "stablecoin",
+  "USDSUSDT": "stablecoin"
+ },
+ "listing_sha256": "c83b99ff856de5be444ca1da19587997c346e2d38eb87f7bc628f50f5a1c012d",
+ "next_in_rank": [
+  {
+   "mean_daily_quote_volume": "4383169.81816921",
+   "rank": 16,
+   "symbol": "XLMUSDT"
+  },
+  {
+   "mean_daily_quote_volume": "4187560.76236632",
+   "rank": 17,
+   "symbol": "BTTUSDT"
+  },
+  {
+   "mean_daily_quote_volume": "3867631.47997946",
+   "rank": 18,
+   "symbol": "ATOMUSDT"
+  },
+  {
+   "mean_daily_quote_volume": "3399475.95198991",
+   "rank": 19,
+   "symbol": "FETUSDT"
+  },
+  {
+   "mean_daily_quote_volume": "3243439.62206001",
+   "rank": 20,
+   "symbol": "IOSTUSDT"
+  }
+ ],
+ "quote_asset": "USDT",
+ "ranked_pool": 74,
+ "rule": "D1 of P173; readings R1 to R3 of docs/M5P_CHARTER_DRAFT.md section 5",
+ "sensitivity_present_day_mean_same_set": true,
+ "sensitivity_present_day_mean_top": [
+  "BTCUSDT",
+  "ETHUSDT",
+  "BCHABCUSDT",
+  "BNBUSDT",
+  "XRPUSDT",
+  "EOSUSDT",
+  "LTCUSDT",
+  "TRXUSDT",
+  "LINKUSDT",
+  "MATICUSDT",
+  "VETUSDT",
+  "ADAUSDT",
+  "ETCUSDT",
+  "ONTUSDT",
+  "NEOUSDT"
+ ],
+ "universe": [
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2017-08-17",
+   "listing_month": "2017-08",
+   "mean_daily_quote_volume": "369042468.47598192",
+   "rank": 1,
+   "symbol": "BTCUSDT",
+   "total_quote_volume": "33951907099.79033632",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2017-08-17",
+   "listing_month": "2017-08",
+   "mean_daily_quote_volume": "58991014.62053206",
+   "rank": 2,
+   "symbol": "ETHUSDT",
+   "total_quote_volume": "5427173345.08894930",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2017-11-06",
+   "listing_month": "2017-11",
+   "mean_daily_quote_volume": "25515468.07605652",
+   "rank": 3,
+   "symbol": "BNBUSDT",
+   "total_quote_volume": "2347423062.99720000",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-05-04",
+   "listing_month": "2018-05",
+   "mean_daily_quote_volume": "24527892.03724889",
+   "rank": 4,
+   "symbol": "XRPUSDT",
+   "total_quote_volume": "2256566067.42689800",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2025-05",
+   "listing_date": "2018-05-28",
+   "listing_month": "2018-05",
+   "mean_daily_quote_volume": "20981717.70962733",
+   "rank": 5,
+   "symbol": "EOSUSDT",
+   "total_quote_volume": "1930318029.28571400",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 59,
+   "last_archive_month": "2019-11",
+   "listing_date": "2018-11-16",
+   "listing_month": "2018-11",
+   "mean_daily_quote_volume": "16850471.60088992",
+   "rank": 6,
+   "symbol": "BCHABCUSDT",
+   "total_quote_volume": "1550243387.28187310",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2017-12-13",
+   "listing_month": "2017-12",
+   "mean_daily_quote_volume": "15689201.42510423",
+   "rank": 7,
+   "symbol": "LTCUSDT",
+   "total_quote_volume": "1443406531.10958880",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-06-11",
+   "listing_month": "2018-06",
+   "mean_daily_quote_volume": "15557708.81512597",
+   "rank": 8,
+   "symbol": "TRXUSDT",
+   "total_quote_volume": "1431309210.99158900",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2019-01-16",
+   "listing_month": "2019-01",
+   "mean_daily_quote_volume": "13392053.73243373",
+   "rank": 9,
+   "symbol": "LINKUSDT",
+   "total_quote_volume": "1232068943.38390300",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2024-09",
+   "listing_date": "2019-04-26",
+   "listing_month": "2019-04",
+   "mean_daily_quote_volume": "8948596.35345713",
+   "rank": 10,
+   "symbol": "MATICUSDT",
+   "total_quote_volume": "823270864.51805600",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-07-25",
+   "listing_month": "2018-07",
+   "mean_daily_quote_volume": "7424221.40664365",
+   "rank": 11,
+   "symbol": "VETUSDT",
+   "total_quote_volume": "683028369.41121600",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-04-17",
+   "listing_month": "2018-04",
+   "mean_daily_quote_volume": "5262599.62549562",
+   "rank": 12,
+   "symbol": "ADAUSDT",
+   "total_quote_volume": "484159165.54559700",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-06-12",
+   "listing_month": "2018-06",
+   "mean_daily_quote_volume": "4573335.77510242",
+   "rank": 13,
+   "symbol": "ETCUSDT",
+   "total_quote_volume": "420746891.30942300",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2018-06-08",
+   "listing_month": "2018-06",
+   "mean_daily_quote_volume": "4497324.98505225",
+   "rank": 14,
+   "symbol": "ONTUSDT",
+   "total_quote_volume": "413753898.62480700",
+   "window_months_missing": []
+  },
+  {
+   "days_with_bar_in_window": 92,
+   "last_archive_month": "2026-10",
+   "listing_date": "2017-11-20",
+   "listing_month": "2017-11",
+   "mean_daily_quote_volume": "4391525.71978503",
+   "rank": 15,
+   "symbol": "NEOUSDT",
+   "total_quote_volume": "404020366.22022300",
+   "window_months_missing": []
+  }
+ ],
+ "window": {
+  "days": 92,
+  "end_exclusive": "2020-01-01",
+  "start": "2019-10-01"
+ }
+}

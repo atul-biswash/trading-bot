@@ -50,3 +50,53 @@ Read by name, before any volume was fetched or read: **stablecoin bases: BUSD, P
 | e (part) | BCHABCUSDT in the universe, archive ends in or just after the window | its archive ends **2019-11** (listing); whether it ranks in the top 15 is scored after the volumes |
 
 c, d, f, g and h are scored when the volumes are read and the files are downloaded.
+
+## 3. M5p P173 step 4: the frozen universe, from the 1d quote-volume column alone (P173 C7)
+
+An observation log, so this section only adds. It records one run of `scripts/m5p_universe.py build` (committed at `66b0d7f`, P173 C6, gate green: 6,584 passed, 4 skipped), over the listing of section 2 and the window archives fetched by `scripts/m5p_archive.py fetch`. **No price column was read or printed:** both tools read `open_time` and `quote_asset_volume` only, and `read_columns` refuses any other index in code. Every request was an unkeyed GET to the public archive; the H7 clone, its store and the Testnet account were not touched.
+
+### What was downloaded for the ranking
+
+The eligible candidates are the 74 of section 2 that D1's exclusions leave (80 less the six stablecoins); three of them end before the window (BCCUSDT, BCHSVUSDT, VENUSDT) and have no bar in it, so **71 series** were fetched for 2019-10 to 2019-12: **212 zips, 0 failures**, each verified against its published `.CHECKSUM` before it was written, all 92 days present for 70 series and 59 for BCHABCUSDT, no off-grid or outside-month row. The ranking then needed each top-15 pair's first month for its listing date, and 15 more zips were fetched, **227 in all, 0 failures**. They are kept at `data/m5p_window/_zips/` (ignored by git, a staging store separate from `data/historical` and from the research store of step 5), and their digest manifest is committed as `docs/research/m5p/WINDOW_MANIFEST_1d.jsonl` (227 lines, SHA-256 `da4f9b518cc5ece55e5c812dd342b3f96a73710cac29740a992686d3007f1ecd`, equal to the tool's own `MANIFEST_1d.jsonl`). `report` over that store prints missing months and days only because it joins each top-15 pair's first month to its window months years apart: that is the staging layout and not a gap in the archive.
+
+### The frozen universe
+
+`docs/research/m5p/UNIVERSE.json`, 232 lines, SHA-256 `613631761546d5f6a82a2d8d050ad77a574fdbe8930adfa2c9a6afb9ae00e747`, LF only, listing digest `c83b99ff...` recorded inside it. Mean daily quote volume is the 92-day sum over 92, in USDT, to eight places; the listing date is the UTC date of the first bar in the pair's first archive month.
+
+| Rank | Symbol | Listing date | Last archive month | Mean daily quote volume (USDT) | Days with a bar in the window |
+|---|---|---|---|---|---|
+| 1 | BTCUSDT | 2017-08-17 | 2026-10 | 369,042,468.47598192 | 92 |
+| 2 | ETHUSDT | 2017-08-17 | 2026-10 | 58,991,014.62053206 | 92 |
+| 3 | BNBUSDT | 2017-11-06 | 2026-10 | 25,515,468.07605652 | 92 |
+| 4 | XRPUSDT | 2018-05-04 | 2026-10 | 24,527,892.03724889 | 92 |
+| 5 | EOSUSDT | 2018-05-28 | 2025-05 | 20,981,717.70962733 | 92 |
+| 6 | BCHABCUSDT | 2018-11-16 | **2019-11** | 16,850,471.60088992 | **59** |
+| 7 | LTCUSDT | 2017-12-13 | 2026-10 | 15,689,201.42510423 | 92 |
+| 8 | TRXUSDT | 2018-06-11 | 2026-10 | 15,557,708.81512597 | 92 |
+| 9 | LINKUSDT | 2019-01-16 | 2026-10 | 13,392,053.73243373 | 92 |
+| 10 | MATICUSDT | 2019-04-26 | **2024-09** | 8,948,596.35345713 | 92 |
+| 11 | VETUSDT | 2018-07-25 | 2026-10 | 7,424,221.40664365 | 92 |
+| 12 | ADAUSDT | 2018-04-17 | 2026-10 | 5,262,599.62549562 | 92 |
+| 13 | ETCUSDT | 2018-06-12 | 2026-10 | 4,573,335.77510242 | 92 |
+| 14 | ONTUSDT | 2018-06-08 | 2026-10 | 4,497,324.98505225 | 92 |
+| 15 | NEOUSDT | 2017-11-20 | 2026-10 | 4,391,525.71978503 | 92 |
+
+Next in rank, not in the universe: XLMUSDT 4,383,169.81816921, BTTUSDT 4,187,560.76236632, ATOMUSDT 3,867,631.47997946, FETUSDT 3,399,475.95198991, IOSTUSDT 3,243,439.62206001. **The sensitivity agrees:** the top 15 by the mean over the days that have a bar is the same set.
+
+### What the owner should see before the pre-registration
+
+1. **BCHABCUSDT, rank 6, has no data inside the in-sample window.** Its archive ends 2019-11 and D6's in-sample window opens 2020-01-01, so under D1's "a pair stays in the test until its data ends" it contributes nothing the strategy can trade and the effective universe is 14. Section 1's prediction e said so; the rule as written admits it, because the window is a trailing one and the venue renamed the asset. Not repaired here: replacing it would be a second rule.
+2. **Two more pairs end before the out-of-sample window does:** MATICUSDT at 2024-09 and EOSUSDT at 2025-05. The strategy's cross-section therefore shrinks over the test, and a held pair whose data ends is a case the pre-registration must define (D2 does not).
+3. **Rank 15 is a near tie.** NEOUSDT beats XLMUSDT by 0.19 percent of the mean (4,391,525.72 against 4,383,169.82). The rule is applied as written and ties break by symbol only on exact equality, so XLMUSDT is out; a different reading of "mean daily quote volume" could have swapped them (the present-day reading did not).
+4. **Survivorship runs the other way, on purpose:** the universe is fixed by 2019-Q4 volume, so it holds pairs that later fell away and excludes pairs that rose later, which is the point of fixing it before any return is read.
+
+### Section 1's predictions, scored
+
+| | Predicted | Observed |
+|---|---|---|
+| c | BTCUSDT rank 1 and ETHUSDT rank 2; at least 12 of 14 named pairs in the top 15 | BTCUSDT 1 and ETHUSDT 2, **yes**. **11 of the 14** are in (BNBUSDT, XRPUSDT, EOSUSDT, LTCUSDT, TRXUSDT, BCHABCUSDT, ADAUSDT, ETCUSDT, LINKUSDT, NEOUSDT, ONTUSDT); **three are out**: BCHSVUSDT (its archive ends 2019-04, which the listing already showed and the prediction ignored), XLMUSDT (rank 16, by the 0.19 percent above) and ATOMUSDT (rank 18). **One fewer than predicted: a miss in the costly direction**, diagnosed above. Two pairs not predicted are in: MATICUSDT and VETUSDT |
+| d | the top 15 by the present-day mean equals the top 15 by the 92-day mean | **equal as a set**, as predicted |
+| e | BCHABCUSDT in the top 15, its archive ending in or just after the window | **rank 6, last archive month 2019-11, 59 window days**, as predicted |
+| h | no price column read; the manifest builder reads `open_time` only | **held**: the tests pin it and no price was printed; the window manifest holds sizes, digests, row counts and times |
+
+f and g are scored with the research store's download (section 4).
