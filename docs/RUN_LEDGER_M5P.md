@@ -100,3 +100,40 @@ Next in rank, not in the universe: XLMUSDT 4,383,169.81816921, BTTUSDT 4,187,560
 | h | no price column read; the manifest builder reads `open_time` only | **held**: the tests pin it and no price was printed; the window manifest holds sizes, digests, row counts and times |
 
 f and g are scored with the research store's download (section 4).
+
+## 4. M5p P173 step 5: the 1d research store, 15 pairs from 2019-07 to 2026-10, every file checked against its published checksum (P173 C8)
+
+An observation log, so this section only adds. It records one run of `scripts/m5p_archive.py fetch --root data/m5p --from 2019-07 --through 2026-10` over the 15 symbols of section 3's universe (BTCUSDT and ETHUSDT are among them, so the "plus BTCUSDT and ETHUSDT" adds none), made at `4767d18`. Every request was an unkeyed GET to the public archive. No price column was read or printed, and neither the canonical BTC and ETH store (`data/historical`) nor the H7 clone, its store or the Testnet account was touched: the store is `data/m5p`, separate, ignored by git. "The latest complete month" is 2026-10 (the run was made on 2026-11-20, and the listing of section 2 shows 2026-10 as the last month of 12 of the 15).
+
+### The counts
+
+| Series | Months | | Series | Months |
+|---|---|---|---|---|
+| ADAUSDT | 88 | | LTCUSDT | 88 |
+| BCHABCUSDT | 5 (2019-07..2019-11) | | MATICUSDT | 63 (..2024-09) |
+| BNBUSDT | 88 | | NEOUSDT | 88 |
+| BTCUSDT | 88 | | ONTUSDT | 88 |
+| EOSUSDT | 71 (..2025-05) | | TRXUSDT | 88 |
+| ETCUSDT | 88 | | VETUSDT | 88 |
+| ETHUSDT | 88 | | XRPUSDT | 88 |
+| LINKUSDT | 88 | | | |
+
+**15 series, 1,195 zips, 1,195 `.CHECKSUM` files, 0 download failures, 0 checksum mismatches.** Each zip was verified against its published SHA-256 before it was written; the offline `report` then re-verified all 1,195 against the stored `.CHECKSUM` files. Their manifest is `docs/research/m5p/MANIFEST_1d.jsonl`, 1,195 lines (size, digest, row count, first and last bar time per zip, from `open_time` alone), SHA-256 `005e4acaa384f5670e92e57338df2797e8b3f5fe24239a057b2d38d664be7603`, equal to the tool's own `data/m5p/MANIFEST_1d.jsonl`; the zips are 6.8 MB.
+
+### The gaps
+
+**Months missing between a series' first and last file: 0. Days missing between its first and last bar: 0. Rows off the UTC day grid: 0. Rows outside their file's month: 0.** Every full series holds 2,680 rows, one per day from 2019-07-01 to 2026-10-31. The three series that end early are not gaps: BCHABCUSDT 151 rows to 2019-11, EOSUSDT 2,157 to 2025-05, MATICUSDT 1,899 to 2024-09. This holds for the archive as listed on 2026-11-20; it says nothing about whether the venue traded in a day the archive records, only that the archive has a bar for every day in these spans.
+
+### Section 1's predictions, scored
+
+| | Predicted | Observed |
+|---|---|---|
+| f | 15 to 17 distinct series; between 1,100 and 1,496 files; every checksum equals its published one | **15 series, 1,195 files, 100 percent**, no retry changed a digest (no retry was needed) |
+| g | no month missing from a live series; 0 to 10 days missing in all | **0 months, 0 days** |
+| h | no price column read | **held**, as in section 3 |
+
+All eight of section 1's predictions are now scored: a, b, d, e, f, g and h as stated, and c missed by one pair (section 3).
+
+### What is not yet done
+
+No return, price change, Sharpe or P&L has been computed for any pair or period, and none is computed by this milestone's data steps. The pre-registration (slippage value, the weekly rebalance instant, the trailing-return and 20-week-average definitions, the treatment of deposits and of a held pair whose data ends, section 3 item 2) comes next and is written before any return is read.

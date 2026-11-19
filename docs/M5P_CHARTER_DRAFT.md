@@ -50,6 +50,10 @@ R5. **The out-of-sample window is "unread by any M5p family"**, which is what D6
 
 R6. **Data.** The 1d monthly archives are downloaded for the universe and for BTCUSDT and ETHUSDT from 2019-07-01 (so a 20-week average exists at 2020-01-01) to the latest complete month, each file verified against its published `.CHECKSUM`. The download covers months after 2026-09; D6's out-of-sample window ends at 2026-10-01, so later bars are stored and unread.
 
-## 6. What is not decided here
+## 6. Recorded at P173 C8: the universe is frozen, and what it needs from the owner
+
+D1 was applied at P173 under readings R1 to R3. The frozen universe is, by rank of mean daily quote volume over 2019-10-01 to 2020-01-01: BTCUSDT, ETHUSDT, BNBUSDT, XRPUSDT, EOSUSDT, BCHABCUSDT, LTCUSDT, TRXUSDT, LINKUSDT, MATICUSDT, VETUSDT, ADAUSDT, ETCUSDT, ONTUSDT, NEOUSDT (`docs/research/m5p/UNIVERSE.json`; `docs/RUN_LEDGER_M5P.md` section 3 holds the table and the evidence, and section 4 the 1d research store, 15 pairs, 1,195 files, no gaps). No return was read. Three consequences of the rule as written are the owner's to rule on before the pre-registration: BCHABCUSDT's archive ends 2019-11, before the in-sample window, so the effective universe is 14 (`M5p-020`); MATICUSDT and EOSUSDT end inside the out-of-sample window and D2 does not say what a held pair does when its data ends; and the 15th slot is a 0.19 percent margin (`M5p-021`). Nothing was changed to avoid them.
+
+## 7. What is not decided here
 
 The slippage value, the exact definitions of the weekly rebalance instant, the trailing-return window and the 20-week average, the treatment of the monthly deposits in the Sharpe calculation and the paper-test protocol belong to the pre-registration, which is written before any return is computed. The owner's legal check before real money (D6) is the owner's and is not something this repository can perform.
