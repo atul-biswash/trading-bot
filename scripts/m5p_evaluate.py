@@ -24,24 +24,60 @@ then the smaller k; a tie that survives all three is ``INDETERMINATE``.
 Sharpe ratios as trials, and the pre-registration asks for N = 227 with V over ten. :func:`deflated_sharpe_pooled`
 takes the expected maximum from ``sharpe_stats._expected_maximum_sharpe`` and applies ``deflated_sharpe``'s own
 closing expression; a test pins the two equal wherever the counts agree (``M5p-059``).
+
+**What it reads.** Only the zips the archive manifest lists, for the months from 2019-07 to the span's last month,
+each checked against the manifest's SHA-256 and row count before it is parsed, and from each row only
+``open_time``, ``open`` and ``close``. The venue's lot step and minimum notional come from ``RULES.json``, which is
+a frozen input and which does not exist until the owner supplies it, so until then the guard refuses every run.
+
+**What it writes.** One result file (``--out``, refused if it exists), canonical JSON, whose SHA-256 is printed
+beside the report. Exit codes: 0 a verdict (a candidate selected, or FAIL); 1 no verdict (a tie, or a candidate
+with no Sharpe ratio); 2 refused (the guard, an existing result file, an input that is not accepted, or an error).
+
+Usage:
+    python scripts/m5p_evaluate.py --out RESULT.json
+    python scripts/m5p_evaluate.py --data-dir DIR --out RESULT.json
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import io
+import json
 import math
 import re
 import shutil
 import subprocess
+import sys
+import traceback
+import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 from pathlib import Path
 from statistics import NormalDist
-from typing import Final
+from typing import Final, TextIO
 
-from trading_bot.backtesting.m5p.rebalance import CostModel, Fill, Side
+from trading_bot.backtesting.m5p.candidates import (
+    BASE_COSTS,
+    SENSITIVITY_COSTS,
+    UNIVERSE,
+    BuyAndHoldPolicy,
+    momentum_candidates,
+    owner_deposits,
+)
+from trading_bot.backtesting.m5p.rebalance import (
+    CostModel,
+    DailyBar,
+    Fill,
+    Side,
+    SimulationConfig,
+    SymbolRules,
+    simulate,
+)
 from trading_bot.backtesting.sharpe_stats import (
     _expected_maximum_sharpe,
     sharpe,
@@ -70,6 +106,14 @@ IN_SAMPLE_BEGIN: Final = date(2020, 1, 1)
 IN_SAMPLE_END: Final = date(2024, 1, 1)
 RESERVED_BEGIN: Final = date(2024, 1, 1)
 RESERVED_END: Final = date(2026, 10, 1)
+
+ARCHIVE_FIRST_MONTH: Final = "2019-07"
+DEFAULT_DATA_DIR: Final = "data/m5p"
+FEE_SENSITIVITY: Final = CostModel(fee=Decimal("0.00075"), slippage=Decimal("0.001"))
+SENSITIVITIES: Final = (("slip_0.25", SENSITIVITY_COSTS), ("fee_0.075", FEE_SENSITIVITY))
+ARCHIVE_FIELDS: Final = 12
+DAY_MS: Final = 86_400_000
+MAX_MEMBER_BYTES: Final = 50_000_000
 
 MIN_INVESTED_WEEKS: Final = 52
 DSR_MIN: Final = 0.95
@@ -512,6 +556,9 @@ class Evaluation:
     judgement: Judgement
     sensitivities: tuple[Sensitivity, ...]
     frozen: Mapping[str, str]
+    resamples: int = RESAMPLES
+    seed: int = SEED
+    p: float = BOOTSTRAP_P
 
 
 def assemble_evaluation(
@@ -531,9 +578,504 @@ def assemble_evaluation(
     for name, costs, world in sensitivities:
         other = judge(world.runs, world.benchmark_returns, resamples=resamples, seed=seed, p=p)
         beside.append(Sensitivity(name, costs, world, other, flips_between(judgement, other)))
-    return Evaluation(begin, end_exclusive, base, judgement, tuple(beside), dict(frozen))
+    return Evaluation(
+        begin, end_exclusive, base, judgement, tuple(beside), dict(frozen), resamples, seed, p
+    )
 
 
 def exit_code(evaluation: Evaluation) -> int:
     """0 a verdict (a candidate selected, or FAIL); 1 no verdict (a tie the pre-registration does not break)."""
     return 1 if evaluation.judgement.outcome == "INDETERMINATE" else 0
+
+
+@dataclass(frozen=True)
+class ManifestEntry:
+    """One zip the archive manifest lists: its pair, its month, its SHA-256 and its row count."""
+
+    symbol: str
+    month: str
+    sha256: str
+    rows: int
+
+
+_MONTH = re.compile(r"(\d{4})-(0[1-9]|1[0-2])")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_DIGITS = re.compile(r"[0-9]+")
+_EPOCH = date(1970, 1, 1)
+
+
+def month_start(month: str) -> date:
+    found = _MONTH.fullmatch(month)
+    if found is None:
+        raise InputError(f"not a month, YYYY-MM: {month!r}")
+    return date(int(found.group(1)), int(found.group(2)), 1)
+
+
+def month_end(month: str) -> date:
+    """The first day of the month after ``month``."""
+    first = month_start(month)
+    if first.month == 12:
+        return date(first.year + 1, 1, 1)
+    return date(first.year, first.month + 1, 1)
+
+
+def month_range(first: str, last: str) -> tuple[str, ...]:
+    """Every month from ``first`` to ``last`` inclusive; empty if ``last`` precedes ``first``."""
+    months: list[str] = []
+    current = month_start(first)
+    stop = month_start(last)
+    while current <= stop:
+        name = f"{current.year:04d}-{current.month:02d}"
+        months.append(name)
+        current = month_end(name)
+    return tuple(months)
+
+
+def check_month(month: str) -> None:
+    """Refuse a month that overlaps the reserved window, before any file of it is opened."""
+    if month_start(month) < RESERVED_END and month_end(month) > RESERVED_BEGIN:
+        raise GuardError(
+            "reserved_window_data",
+            f"the month {month} overlaps the reserved window [{RESERVED_BEGIN}, {RESERVED_END})",
+        )
+
+
+def read_manifest(root: Path) -> dict[tuple[str, str], ManifestEntry]:
+    """The archive manifest under ``root``, one entry per ``(symbol, month)``.
+
+    :raises InputError: the file cannot be read, a line is not a JSON object with a symbol, a month, a lower-case
+        SHA-256 and a positive row count, or a pair and month appear twice.
+    """
+    path = root / MANIFEST_PATH
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"{MANIFEST_PATH} cannot be read: {type(exc).__name__}") from exc
+    entries: dict[tuple[str, str], ManifestEntry] = {}
+    for number, line in enumerate(text.splitlines(), start=1):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise InputError(f"{MANIFEST_PATH} line {number} is not JSON") from exc
+        if not isinstance(record, dict):
+            raise InputError(f"{MANIFEST_PATH} line {number} is not an object")
+        symbol, month = record.get("symbol"), record.get("month")
+        digest, rows = record.get("sha256"), record.get("rows")
+        if not isinstance(symbol, str) or not symbol:
+            raise InputError(f"{MANIFEST_PATH} line {number} has no symbol")
+        if not isinstance(month, str) or _MONTH.fullmatch(month) is None:
+            raise InputError(f"{MANIFEST_PATH} line {number} has no month")
+        if not isinstance(digest, str) or _HEX64.fullmatch(digest) is None:
+            raise InputError(f"{MANIFEST_PATH} line {number} has no SHA-256")
+        if isinstance(rows, bool) or not isinstance(rows, int) or rows < 1:
+            raise InputError(f"{MANIFEST_PATH} line {number} has no row count")
+        if (symbol, month) in entries:
+            raise InputError(f"{MANIFEST_PATH} lists {symbol} {month} twice")
+        entries[(symbol, month)] = ManifestEntry(symbol, month, digest, rows)
+    return entries
+
+
+def _open_day(raw: str, where: str) -> date:
+    """The UTC day of an ``open_time``: 13 digits are milliseconds and 16 are microseconds."""
+    if _DIGITS.fullmatch(raw) is None:
+        raise InputError(f"{where}: open_time is not an integer: {raw!r}")
+    if len(raw) == 13:
+        milliseconds = int(raw)
+    elif len(raw) == 16:
+        if raw[-3:] != "000":
+            raise InputError(f"{where}: open_time is not a whole millisecond: {raw!r}")
+        milliseconds = int(raw) // 1000
+    else:
+        raise InputError(f"{where}: open_time has {len(raw)} digits, neither 13 nor 16")
+    if milliseconds % DAY_MS != 0:
+        raise InputError(f"{where}: open_time {raw} is off the UTC day grid")
+    return _EPOCH + timedelta(days=milliseconds // DAY_MS)
+
+
+def parse_zip(data: bytes, symbol: str, month: str) -> list[DailyBar]:
+    """The bars of one monthly 1d zip, reading ``open_time``, ``open`` and ``close`` and no other field.
+
+    :raises GuardError: ``reserved_window_data``, a row dated inside the reserved window.
+    :raises InputError: the zip, a row, a date or a price is not what the archive writes.
+    """
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise InputError(f"{symbol} {month}: not a zip: {exc}") from exc
+    with archive:
+        members = archive.infolist()
+        if len(members) != 1:
+            raise InputError(f"{symbol} {month}: a zip holds one file, this one {len(members)}")
+        if members[0].file_size > MAX_MEMBER_BYTES:
+            raise InputError(f"{symbol} {month}: the file inside is {members[0].file_size} bytes")
+        try:
+            text = archive.read(members[0]).decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise InputError(f"{symbol} {month}: the file inside is not UTF-8") from exc
+    first, following = month_start(month), month_end(month)
+    bars: list[DailyBar] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        where = f"{symbol} {month} line {number}"
+        fields = line.split(",")
+        if len(fields) != ARCHIVE_FIELDS:
+            raise InputError(f"{where}: {len(fields)} fields, not {ARCHIVE_FIELDS}")
+        day = _open_day(fields[0], where)
+        if RESERVED_BEGIN <= day < RESERVED_END:
+            raise GuardError(
+                "reserved_window_data", f"{where}: a row dated {day} is inside the reserved window"
+            )
+        if not first <= day < following:
+            raise InputError(f"{where}: the day {day} is outside the month")
+        try:
+            bars.append(
+                DailyBar(symbol=symbol, day=day, open=Decimal(fields[1]), close=Decimal(fields[4]))
+            )
+        except (InvalidOperation, ValueError) as exc:
+            raise InputError(f"{where}: an open or close is not a positive decimal") from exc
+    if not bars:
+        raise InputError(f"{symbol} {month}: the archive holds no rows")
+    return bars
+
+
+def load_bars(
+    data_dir: Path,
+    manifest: Mapping[tuple[str, str], ManifestEntry],
+    symbols: Sequence[str],
+    *,
+    first_month: str,
+    last_month: str,
+    end_exclusive: date,
+) -> dict[str, list[DailyBar]]:
+    """Every pair's daily bars from the zips the manifest lists, before ``end_exclusive``.
+
+    Every month is checked against the reserved window before any file is opened. A zip is hashed and compared
+    with the manifest before it is parsed, and its row count compared after.
+
+    :raises GuardError: a month or a row inside the reserved window.
+    :raises InputError: a pair with no listed file, a listed file that is missing, a hash or a row count that
+        differs from the manifest, or days that do not increase.
+    """
+    months = month_range(first_month, last_month)
+    for month in months:
+        check_month(month)
+    world: dict[str, list[DailyBar]] = {}
+    for symbol in symbols:
+        listed = [month for month in months if (symbol, month) in manifest]
+        if not listed:
+            raise InputError(
+                f"the manifest lists no file of {symbol} from {first_month} to {last_month}"
+            )
+        bars: list[DailyBar] = []
+        for month in listed:
+            entry = manifest[(symbol, month)]
+            path = data_dir / "_zips" / symbol / "1d" / f"{symbol}-1d-{month}.zip"
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise InputError(
+                    f"{symbol} {month}: the zip cannot be read: {type(exc).__name__}"
+                ) from exc
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != entry.sha256:
+                raise InputError(
+                    f"{symbol} {month}: the zip hashes to {actual}, not the manifest's {entry.sha256}"
+                )
+            parsed = parse_zip(data, symbol, month)
+            if len(parsed) != entry.rows:
+                raise InputError(
+                    f"{symbol} {month}: {len(parsed)} rows, the manifest says {entry.rows}"
+                )
+            bars.extend(parsed)
+        for earlier, later in pairwise(bars):
+            if later.day <= earlier.day:
+                raise InputError(f"{symbol}: the day {later.day} does not follow {earlier.day}")
+        kept = [bar for bar in bars if bar.day < end_exclusive]
+        if not kept:
+            raise InputError(f"{symbol} has no bar before {end_exclusive}")
+        world[symbol] = kept
+    return world
+
+
+def load_rules(root: Path, symbols: Sequence[str]) -> dict[str, SymbolRules]:
+    """The lot step and minimum notional of each pair from ``RULES.json``, each a string and never a number.
+
+    :raises InputError: the file cannot be read, a pair is missing, a figure is not a string or not a decimal, or
+        it fails the rule's own bounds (a positive step, a non-negative minimum).
+    """
+    path = root / RULES_PATH
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InputError(f"{RULES_PATH} cannot be read: {type(exc).__name__}") from exc
+    if not isinstance(document, dict):
+        raise InputError(f"{RULES_PATH} is not an object")
+    rules: dict[str, SymbolRules] = {}
+    for symbol in symbols:
+        entry = document.get(symbol)
+        if not isinstance(entry, dict):
+            raise InputError(f"{RULES_PATH} has no rules for {symbol}")
+        step, minimum = entry.get("step_size"), entry.get("min_notional")
+        if not isinstance(step, str) or not isinstance(minimum, str):
+            raise InputError(f"{RULES_PATH}: the rules of {symbol} must be strings")
+        try:
+            rules[symbol] = SymbolRules(step_size=Decimal(step), min_notional=Decimal(minimum))
+        except (InvalidOperation, ValueError) as exc:
+            raise InputError(f"{RULES_PATH}: the rules of {symbol} are not valid") from exc
+    return rules
+
+
+def decimals_to_floats(values: Sequence[Decimal]) -> tuple[float, ...]:
+    """The one ``Decimal`` to ``float`` boundary of this runner: a day's time-weighted return becomes the float
+    the estimators take."""
+    return tuple(float(value) for value in values)
+
+
+def simulate_world(
+    bars: Mapping[str, Sequence[DailyBar]],
+    rules: Mapping[str, SymbolRules],
+    costs: CostModel,
+    *,
+    begin: date,
+    end_exclusive: date,
+    symbols: Sequence[str],
+) -> World:
+    """Run the four candidates and the benchmark over ``[begin, end_exclusive)`` at ``costs``, with the owner's
+    deposits (D10), and keep each one's daily returns and invested weeks."""
+    end = end_exclusive - timedelta(days=1)
+    config = SimulationConfig(
+        start=begin,
+        end=end,
+        deposits=owner_deposits(begin, end),
+        costs=costs,
+        rules={symbol: rules[symbol] for symbol in bars},
+    )
+    runs: list[CandidateRun] = []
+    for name, policy in momentum_candidates(tuple(symbols)).items():
+        result = simulate(bars, policy, config)
+        runs.append(
+            CandidateRun(
+                name=name,
+                k=policy.k,
+                lookback_weeks=policy.lookback_weeks,
+                invested_weeks=invested_weeks(result.fills, begin, end_exclusive),
+                returns=decimals_to_floats([day.daily_return for day in result.days]),
+            )
+        )
+    held = simulate(bars, BuyAndHoldPolicy(), config)
+    return World(tuple(runs), decimals_to_floats([day.daily_return for day in held.days]))
+
+
+def evaluate(
+    root: Path,
+    data_dir: Path,
+    frozen: Mapping[str, str],
+    *,
+    begin: date,
+    end_exclusive: date,
+    symbols: Sequence[str],
+    resamples: int = RESAMPLES,
+    seed: int = SEED,
+    p: float = BOOTSTRAP_P,
+) -> Evaluation:
+    """Load the span's bars, run the base world and each sensitivity, and judge them.
+
+    :raises GuardError: ``reserved_window_span`` or ``reserved_window_data``, before any file is opened.
+    :raises InputError: an input is not accepted.
+    :raises RunnerError: no verdict can be given.
+    """
+    check_span(begin, end_exclusive)
+    last_day = end_exclusive - timedelta(days=1)
+    manifest = read_manifest(root)
+    bars = load_bars(
+        data_dir,
+        manifest,
+        symbols,
+        first_month=ARCHIVE_FIRST_MONTH,
+        last_month=f"{last_day.year:04d}-{last_day.month:02d}",
+        end_exclusive=end_exclusive,
+    )
+    rules = load_rules(root, symbols)
+
+    def world(costs: CostModel) -> World:
+        return simulate_world(
+            bars, rules, costs, begin=begin, end_exclusive=end_exclusive, symbols=symbols
+        )
+
+    return assemble_evaluation(
+        begin,
+        end_exclusive,
+        world(BASE_COSTS),
+        [(name, costs, world(costs)) for name, costs in SENSITIVITIES],
+        frozen,
+        resamples=resamples,
+        seed=seed,
+        p=p,
+    )
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 10)
+
+
+def _plain(value: Decimal) -> str:
+    return format(value, "f")
+
+
+def _judgement_document(judgement: Judgement) -> dict[str, object]:
+    return {
+        "outcome": judgement.outcome,
+        "selected": judgement.selected,
+        "tied": list(judgement.tied),
+        "trials": judgement.trials,
+        "sr0_daily": _rounded(judgement.sr0_daily),
+        "benchmark_sharpe_annual": _rounded(judgement.benchmark_annual),
+        "candidates": [
+            {
+                "name": c.name,
+                "k": c.k,
+                "lookback_weeks": c.lookback_weeks,
+                "invested_weeks": c.invested_weeks,
+                "days": c.days,
+                "sharpe_annual": _rounded(c.sharpe_annual),
+                "sharpe_daily": _rounded(c.sharpe_daily),
+                "skew": _rounded(c.skew),
+                "kurtosis": _rounded(c.kurt),
+                "boot_p5": _rounded(c.boot_p5),
+                "boot_error": c.boot_error,
+                "dsr": _rounded(c.dsr),
+                "gates": c.gates.by_name(),
+                "status": c.status,
+            }
+            for c in judgement.candidates
+        ],
+    }
+
+
+def result_document(evaluation: Evaluation) -> dict[str, object]:
+    """The result file's content, JSON-ready. A float is rounded to 10 places and a cost is a decimal string."""
+    return {
+        "schema": 1,
+        "window": [evaluation.begin.isoformat(), evaluation.end_exclusive.isoformat()],
+        "parameters": {
+            "bootstrap_p": evaluation.p,
+            "resamples": evaluation.resamples,
+            "seed": evaluation.seed,
+            "dsr_min": DSR_MIN,
+            "min_invested_weeks": MIN_INVESTED_WEEKS,
+            "ledger_trials": LEDGER_TRIALS,
+            "m5p_trials": M5P_TRIALS,
+            "fee": _plain(BASE_COSTS.fee),
+            "slippage": _plain(BASE_COSTS.slippage),
+        },
+        "frozen": dict(sorted(evaluation.frozen.items())),
+        "judgement": _judgement_document(evaluation.judgement),
+        "sensitivities": [
+            {
+                "name": s.name,
+                "fee": _plain(s.costs.fee),
+                "slippage": _plain(s.costs.slippage),
+                "would_select": s.would_select,
+                "flips": [
+                    {"name": f.name, "gate": f.gate, "before": f.before, "after": f.after}
+                    for f in s.flips
+                ],
+                "judgement": _judgement_document(s.judgement),
+            }
+            for s in evaluation.sensitivities
+        ],
+    }
+
+
+def canonical_json(document: Mapping[str, object]) -> bytes:
+    """The bytes the result file holds and the digest covers: sorted keys, ASCII, one trailing LF."""
+    return (json.dumps(document, sort_keys=True, indent=1, ensure_ascii=True) + "\n").encode(
+        "ascii"
+    )
+
+
+def _fixed(value: float | None, places: int = 4) -> str:
+    return "none" if value is None else f"{value:.{places}f}"
+
+
+def render(evaluation: Evaluation) -> list[str]:
+    """The report: the pool's figures, one line per candidate, the outcome, then the sensitivities."""
+    judgement = evaluation.judgement
+    lines = [
+        f"M5p in-sample evaluation [{evaluation.begin}, {evaluation.end_exclusive})",
+        f"trials N={judgement.trials} (ledger {LEDGER_TRIALS} + {M5P_TRIALS}); SR0 daily "
+        f"{_fixed(judgement.sr0_daily, 6)}, annualised {_fixed(judgement.sr0_daily * math.sqrt(365))}",
+        f"benchmark annualised Sharpe {_fixed(judgement.benchmark_annual)}",
+    ]
+    for c in judgement.candidates:
+        lines.append(
+            f"{c.name} k={c.k} lookback={c.lookback_weeks}w weeks={c.invested_weeks} "
+            f"sharpe={_fixed(c.sharpe_annual)} boot_p5={_fixed(c.boot_p5)} dsr={_fixed(c.dsr, 6)} "
+            f"{c.status}"
+        )
+    lines.append(f"outcome={judgement.outcome} selected={judgement.selected}")
+    for s in evaluation.sensitivities:
+        lines.append(f"sensitivity {s.name}: would_select={s.would_select} flips={len(s.flips)}")
+        lines.extend(f"  flip {f.name} {f.gate} {f.before} -> {f.after}" for f in s.flips)
+    return lines
+
+
+def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
+    stream = out if out is not None else sys.stdout
+    parser = argparse.ArgumentParser(
+        description="The M5p runner: judge the four momentum candidates in sample."
+    )
+    parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
+    parser.add_argument(
+        "--out", required=True, help="the result file; refused if it already exists"
+    )
+    args = parser.parse_args(argv)
+    try:
+        frozen = check_guard(REPO_ROOT)
+    except GuardError as exc:
+        print(f"refused: {exc.code}: {exc}", file=sys.stderr)
+        return 2
+    target = Path(args.out)
+    if target.exists():
+        print(
+            f"refused: result_exists: {target} already exists; there is one result file",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        evaluation = evaluate(
+            REPO_ROOT,
+            Path(args.data_dir),
+            frozen,
+            begin=IN_SAMPLE_BEGIN,
+            end_exclusive=IN_SAMPLE_END,
+            symbols=UNIVERSE,
+        )
+    except GuardError as exc:
+        print(f"refused: {exc.code}: {exc}", file=sys.stderr)
+        return 2
+    except InputError as exc:
+        print(f"refused: input: {exc}", file=sys.stderr)
+        return 2
+    except RunnerError as exc:
+        print(f"no verdict: {exc}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        frame = traceback.extract_tb(exc.__traceback__)[-1]
+        print(
+            f"error: {type(exc).__name__} at {Path(frame.filename).name}:{frame.lineno}",
+            file=sys.stderr,
+        )
+        return 2
+    payload = canonical_json(result_document(evaluation))
+    with open(target, "xb") as handle:
+        handle.write(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    for line in render(evaluation):
+        print(line, file=stream)
+    print(f"result_file={target}", file=stream)
+    print(f"result_sha256={digest}", file=stream)
+    return exit_code(evaluation)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

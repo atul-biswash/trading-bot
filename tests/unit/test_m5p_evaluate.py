@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import io
+import json
 import re
 import subprocess
 import sys
-from collections.abc import Sequence
-from datetime import date
+import zipfile
+from collections.abc import Mapping, Sequence
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -709,15 +712,21 @@ def charter_lines(
 
 
 def make_repo(
-    tmp_path: Path, *, lines: list[str] | None = None, charter: bytes | None = None
+    tmp_path: Path,
+    *,
+    lines: list[str] | None = None,
+    charter: bytes | None = None,
+    files: dict[str, bytes] | None = None,
 ) -> Repo:
     repo = Repo(tmp_path / "repo")
     repo.path.mkdir(parents=True)
     repo.git("init", "-q")
     repo.git("symbolic-ref", "HEAD", "refs/heads/main")
-    for path, data in FILES.items():
+    source = files if files is not None else FILES
+    for path, data in source.items():
         repo.write(path, data)
-    body = charter if charter is not None else "\n".join(lines or charter_lines()).encode("utf-8")
+    recorded = charter_lines(files=source) if lines is None else lines
+    body = charter if charter is not None else "\n".join(recorded).encode("utf-8")
     repo.write(ev.CHARTER_PATH, body)
     repo.commit("frozen files and the charter")
     return repo
@@ -864,3 +873,731 @@ class TestTheGuardFailsClosed:
         repo = make_repo(tmp_path, charter=b"\xff\xfe")
         repo.write(ev.RULES_PATH, b"edited\n")
         assert refusal(repo.path) == "charter_unreadable"
+
+
+# ---- the data path, on invented zips ---------------------------------------------------------------------
+
+
+def ms_of(day: date) -> int:
+    return int(datetime(day.year, day.month, day.day, tzinfo=timezone.utc).timestamp()) * 1000
+
+
+def csv_row(day: date, open_: str, close: str, *, unit: int = 1) -> str:
+    fields = ["JUNK"] * 12
+    fields[0] = str(ms_of(day) * unit)
+    fields[1] = open_
+    fields[4] = close
+    return ",".join(fields)
+
+
+def zip_of(rows: Sequence[str], names: Sequence[str] = ("X.csv",)) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name in names:
+            archive.writestr(name, "\n".join(rows) + "\n")
+    return buffer.getvalue()
+
+
+def days_of(month: str) -> list[date]:
+    first, following = ev.month_start(month), ev.month_end(month)
+    return [first + timedelta(days=offset) for offset in range((following - first).days)]
+
+
+def month_zip(month: str, price: str) -> bytes:
+    return zip_of([csv_row(day, price, price) for day in days_of(month)])
+
+
+SYMBOLS = ("BTCUSDT", "ETHUSDT", "XRPUSDT")
+LEVELS = {"BTCUSDT": "100", "ETHUSDT": "50", "XRPUSDT": "25"}
+
+
+class Store:
+    """A throwaway store: flat-priced monthly zips, the manifest that lists them and a rules file."""
+
+    def __init__(self, tmp_path: Path, last: str = "2020-06") -> None:
+        self.data_dir = tmp_path / "store"
+        lines: list[str] = []
+        for symbol in SYMBOLS:
+            for month in ev.month_range("2019-07", last):
+                data = month_zip(month, LEVELS[symbol])
+                target = self.data_dir / "_zips" / symbol / "1d" / f"{symbol}-1d-{month}.zip"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+                record = {
+                    "symbol": symbol,
+                    "month": month,
+                    "sha256": digest_of(data),
+                    "rows": len(days_of(month)),
+                }
+                lines.append(json.dumps(record, sort_keys=True))
+        self.manifest = ("\n".join(lines) + "\n").encode("utf-8")
+        rules = {s: {"step_size": "0.001", "min_notional": "10"} for s in SYMBOLS}
+        self.rules = json.dumps(rules, sort_keys=True).encode("utf-8")
+
+    def files(self) -> dict[str, bytes]:
+        return {**FILES, ev.MANIFEST_PATH: self.manifest, ev.RULES_PATH: self.rules}
+
+    def root(self, tmp_path: Path) -> Path:
+        base = tmp_path / "root"
+        for path, data in (
+            (ev.MANIFEST_PATH, self.manifest),
+            (ev.RULES_PATH, self.rules),
+        ):
+            target = base / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+        return base
+
+
+class TestMonths:
+    def test_a_range_is_inclusive_and_crosses_a_year(self) -> None:
+        assert ev.month_range("2019-11", "2020-02") == ("2019-11", "2019-12", "2020-01", "2020-02")
+        assert ev.month_range("2020-03", "2020-03") == ("2020-03",)
+        assert ev.month_range("2020-04", "2020-03") == ()
+
+    def test_the_end_of_december_is_the_first_of_january(self) -> None:
+        assert ev.month_end("2019-12") == date(2020, 1, 1)
+        assert ev.month_end("2020-02") == date(2020, 3, 1)
+        assert ev.month_start("2020-02") == date(2020, 2, 1)
+
+    @pytest.mark.parametrize("bad", ["2020-13", "2020-00", "20-01", "2020-1", "2020/01", ""])
+    def test_a_malformed_month_is_refused(self, bad: str) -> None:
+        with pytest.raises(ev.InputError):
+            ev.month_start(bad)
+
+    @pytest.mark.parametrize("month", ["2019-07", "2023-12", "2026-10", "2027-01"])
+    def test_a_month_clear_of_the_window_is_accepted(self, month: str) -> None:
+        ev.check_month(month)
+
+    @pytest.mark.parametrize("month", ["2024-01", "2024-12", "2025-06", "2026-09"])
+    def test_a_month_inside_the_window_is_refused(self, month: str) -> None:
+        with pytest.raises(ev.GuardError) as caught:
+            ev.check_month(month)
+        assert caught.value.code == "reserved_window_data"
+
+
+def manifest_text(*records: Mapping[str, object]) -> bytes:
+    return ("\n".join(json.dumps(record) for record in records) + "\n").encode("utf-8")
+
+
+GOOD = {"symbol": "BTCUSDT", "month": "2020-01", "sha256": "a" * 64, "rows": 31}
+
+
+class TestTheManifest:
+    def write(self, tmp_path: Path, data: bytes) -> Path:
+        target = tmp_path / ev.MANIFEST_PATH
+        target.parent.mkdir(parents=True)
+        target.write_bytes(data)
+        return tmp_path
+
+    def test_a_listing_is_read_by_pair_and_month(self, tmp_path: Path) -> None:
+        other = {**GOOD, "month": "2020-02", "rows": 29, "bytes": 99}
+        read = ev.read_manifest(self.write(tmp_path, manifest_text(GOOD, other)))
+        assert read[("BTCUSDT", "2020-01")] == ev.ManifestEntry("BTCUSDT", "2020-01", "a" * 64, 31)
+        assert read[("BTCUSDT", "2020-02")].rows == 29
+
+    @pytest.mark.parametrize(
+        "record",
+        [
+            {**GOOD, "symbol": ""},
+            {**GOOD, "symbol": 7},
+            {**GOOD, "month": "2020-13"},
+            {**GOOD, "month": None},
+            {**GOOD, "sha256": "A" * 64},
+            {**GOOD, "sha256": "a" * 63},
+            {**GOOD, "rows": 0},
+            {**GOOD, "rows": True},
+            {**GOOD, "rows": "31"},
+        ],
+    )
+    def test_a_line_that_is_not_a_complete_entry_is_refused(
+        self, tmp_path: Path, record: dict[str, object]
+    ) -> None:
+        with pytest.raises(ev.InputError):
+            ev.read_manifest(self.write(tmp_path, manifest_text(record)))
+
+    def test_a_pair_and_month_listed_twice_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ev.InputError, match="twice"):
+            ev.read_manifest(self.write(tmp_path, manifest_text(GOOD, GOOD)))
+
+    @pytest.mark.parametrize("text", [b"not json\n", b"[1, 2]\n", b"\n"])
+    def test_a_line_that_is_not_a_json_object_is_refused(self, tmp_path: Path, text: bytes) -> None:
+        with pytest.raises(ev.InputError):
+            ev.read_manifest(self.write(tmp_path, text))
+
+    def test_a_missing_manifest_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ev.InputError, match="cannot be read"):
+            ev.read_manifest(tmp_path)
+
+
+class TestParseZip:
+    def parse(self, rows: Sequence[str], month: str = "2020-01", **kwargs: object) -> list:
+        return ev.parse_zip(zip_of(rows, **kwargs), "BTCUSDT", month)  # type: ignore[arg-type]
+
+    def test_a_row_is_its_day_its_open_and_its_close(self) -> None:
+        bars = self.parse([csv_row(date(2020, 1, 1), "7195.24", "7230.00")])
+        assert len(bars) == 1
+        assert (bars[0].symbol, bars[0].day) == ("BTCUSDT", date(2020, 1, 1))
+        assert (bars[0].open, bars[0].close) == (Decimal("7195.24"), Decimal("7230.00"))
+
+    def test_no_other_column_is_parsed(self) -> None:
+        row = csv_row(date(2020, 1, 1), "10", "11")
+        assert row.count("JUNK") == 9
+        assert len(self.parse([row])) == 1
+
+    def test_a_microsecond_open_time_is_the_same_day(self) -> None:
+        milli = self.parse([csv_row(date(2020, 1, 3), "1", "1")])
+        micro = self.parse([csv_row(date(2020, 1, 3), "1", "1", unit=1000)])
+        assert milli == micro
+
+    def test_rows_keep_the_files_order(self) -> None:
+        rows = [csv_row(date(2020, 1, d), "1", "1") for d in (1, 2, 3)]
+        assert [bar.day.day for bar in self.parse(rows)] == [1, 2, 3]
+
+    @pytest.mark.parametrize(
+        "row",
+        [
+            "1577836800000,1,2,3",
+            ",".join(["1577836800000"] + ["1"] * 12),
+            "157783680000x," + ",".join(["1"] * 11),
+            "15778368000000," + ",".join(["1"] * 11),
+            "1577836800001," + ",".join(["1"] * 11),
+            "1577836800000000001," + ",".join(["1"] * 11),
+            "1577836800000001," + ",".join(["1"] * 11),
+        ],
+    )
+    def test_a_row_the_archive_does_not_write_is_refused(self, row: str) -> None:
+        with pytest.raises(ev.InputError):
+            self.parse([row])
+
+    @pytest.mark.parametrize("price", ["abc", "0", "-5", "NaN", "Infinity", "1.5e", ""])
+    def test_a_price_that_is_not_a_positive_decimal_is_refused(self, price: str) -> None:
+        with pytest.raises(ev.InputError, match="positive decimal"):
+            self.parse([csv_row(date(2020, 1, 1), price, "1")])
+        with pytest.raises(ev.InputError, match="positive decimal"):
+            self.parse([csv_row(date(2020, 1, 1), "1", price)])
+
+    def test_a_day_outside_the_files_month_is_refused(self) -> None:
+        with pytest.raises(ev.InputError, match="outside the month"):
+            self.parse([csv_row(date(2020, 2, 1), "1", "1")])
+        with pytest.raises(ev.InputError, match="outside the month"):
+            self.parse([csv_row(date(2019, 12, 31), "1", "1")])
+
+    def test_a_row_dated_inside_the_reserved_window_is_refused_whatever_the_month(self) -> None:
+        with pytest.raises(ev.GuardError) as caught:
+            self.parse([csv_row(date(2024, 1, 5), "1", "1")], month="2023-12")
+        assert caught.value.code == "reserved_window_data"
+
+    def test_the_last_day_before_the_window_is_read(self) -> None:
+        bars = self.parse([csv_row(date(2023, 12, 31), "1", "1")], month="2023-12")
+        assert bars[0].day == date(2023, 12, 31)
+
+    def test_a_zip_with_two_files_or_none_or_garbage_is_refused(self) -> None:
+        row = csv_row(date(2020, 1, 1), "1", "1")
+        with pytest.raises(ev.InputError, match="holds one file"):
+            self.parse([row], names=("a.csv", "b.csv"))
+        with pytest.raises(ev.InputError, match="holds one file"):
+            ev.parse_zip(zip_of([], names=()), "BTCUSDT", "2020-01")
+        with pytest.raises(ev.InputError, match="not a zip"):
+            ev.parse_zip(b"garbage", "BTCUSDT", "2020-01")
+
+    def test_an_empty_file_is_refused(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("X.csv", b"")
+        with pytest.raises(ev.InputError, match="no rows"):
+            ev.parse_zip(buffer.getvalue(), "BTCUSDT", "2020-01")
+
+    def test_a_blank_line_is_not_a_row(self) -> None:
+        with pytest.raises(ev.InputError, match="1 fields, not 12"):
+            self.parse([])
+
+    def test_a_file_that_is_not_utf8_is_refused(self) -> None:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("X.csv", b"\xff\xfe\n")
+        with pytest.raises(ev.InputError, match="UTF-8"):
+            ev.parse_zip(buffer.getvalue(), "BTCUSDT", "2020-01")
+
+
+class TestLoadBars:
+    def load(self, store: Store, **changes: object) -> dict[str, list]:
+        manifest = ev.read_manifest(store.root(store.data_dir.parent))
+        settings: dict[str, object] = {
+            "first_month": "2019-07",
+            "last_month": "2020-06",
+            "end_exclusive": date(2020, 7, 1),
+        }
+        settings.update(changes)
+        return ev.load_bars(store.data_dir, manifest, SYMBOLS, **settings)  # type: ignore[arg-type]
+
+    def test_every_pair_loads_every_day_in_order(self, tmp_path: Path) -> None:
+        world = self.load(Store(tmp_path))
+        assert sorted(world) == sorted(SYMBOLS)
+        for symbol in SYMBOLS:
+            days = [bar.day for bar in world[symbol]]
+            assert days[0] == date(2019, 7, 1)
+            assert days[-1] == date(2020, 6, 30)
+            assert days == sorted(set(days))
+            assert len(days) == 366
+            assert {bar.close for bar in world[symbol]} == {Decimal(LEVELS[symbol])}
+
+    def test_days_from_the_exclusive_end_are_dropped(self, tmp_path: Path) -> None:
+        world = self.load(Store(tmp_path), end_exclusive=date(2020, 6, 15))
+        assert world["BTCUSDT"][-1].day == date(2020, 6, 14)
+
+    def test_a_zip_that_differs_from_the_manifest_is_refused_before_it_is_parsed(
+        self, tmp_path: Path
+    ) -> None:
+        store = Store(tmp_path)
+        target = store.data_dir / "_zips" / "ETHUSDT" / "1d" / "ETHUSDT-1d-2019-09.zip"
+        target.write_bytes(zip_of(["garbage that would fail parsing"]))
+        with pytest.raises(ev.InputError, match="hashes to"):
+            self.load(store)
+
+    def test_a_listed_zip_that_is_missing_is_refused(self, tmp_path: Path) -> None:
+        store = Store(tmp_path)
+        (store.data_dir / "_zips" / "XRPUSDT" / "1d" / "XRPUSDT-1d-2020-03.zip").unlink()
+        with pytest.raises(ev.InputError, match="cannot be read"):
+            self.load(store)
+
+    def test_a_row_count_that_differs_from_the_manifest_is_refused(self, tmp_path: Path) -> None:
+        store = Store(tmp_path)
+        record = json.loads(store.manifest.decode().splitlines()[0])
+        record["rows"] += 1
+        lines = store.manifest.decode().splitlines()
+        lines[0] = json.dumps(record, sort_keys=True)
+        manifest = {(r["symbol"], r["month"]): r for r in map(json.loads, lines)}
+        entries = {
+            key: ev.ManifestEntry(r["symbol"], r["month"], r["sha256"], r["rows"])
+            for key, r in manifest.items()
+        }
+        with pytest.raises(ev.InputError, match="the manifest says"):
+            ev.load_bars(
+                store.data_dir,
+                entries,
+                SYMBOLS,
+                first_month="2019-07",
+                last_month="2020-06",
+                end_exclusive=date(2020, 7, 1),
+            )
+
+    def test_a_pair_the_manifest_does_not_list_is_refused(self, tmp_path: Path) -> None:
+        store = Store(tmp_path)
+        manifest = ev.read_manifest(store.root(tmp_path))
+        with pytest.raises(ev.InputError, match="lists no file of LINKUSDT"):
+            ev.load_bars(
+                store.data_dir,
+                manifest,
+                ("LINKUSDT",),
+                first_month="2019-07",
+                last_month="2020-06",
+                end_exclusive=date(2020, 7, 1),
+            )
+
+    def test_a_reserved_month_is_refused_before_any_file_is_opened(self, tmp_path: Path) -> None:
+        store = Store(tmp_path)
+        with pytest.raises(ev.GuardError) as caught:
+            self.load(store, last_month="2024-01", end_exclusive=date(2024, 2, 1))
+        assert caught.value.code == "reserved_window_data"
+
+    def test_a_repeated_day_inside_a_file_is_refused(self, tmp_path: Path) -> None:
+        data = zip_of([csv_row(date(2020, 1, 1), "1", "1")] * 2)
+        target = tmp_path / "store" / "_zips" / "BTCUSDT" / "1d" / "BTCUSDT-1d-2020-01.zip"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(data)
+        entry = ev.ManifestEntry("BTCUSDT", "2020-01", digest_of(data), 2)
+        with pytest.raises(ev.InputError, match="does not follow"):
+            ev.load_bars(
+                tmp_path / "store",
+                {("BTCUSDT", "2020-01"): entry},
+                ("BTCUSDT",),
+                first_month="2020-01",
+                last_month="2020-01",
+                end_exclusive=date(2020, 2, 1),
+            )
+
+    def test_a_pair_with_no_bar_before_the_end_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ev.InputError, match="no bar before"):
+            self.load(Store(tmp_path), end_exclusive=date(2019, 7, 1))
+
+
+class TestTheRules:
+    def write(self, tmp_path: Path, document: object) -> Path:
+        target = tmp_path / ev.RULES_PATH
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(document), encoding="utf-8")
+        return tmp_path
+
+    def test_strings_become_decimals(self, tmp_path: Path) -> None:
+        document = {"BTCUSDT": {"step_size": "0.00001000", "min_notional": "10.00000000"}}
+        rules = ev.load_rules(self.write(tmp_path, document), ("BTCUSDT",))
+        assert rules["BTCUSDT"].step_size == Decimal("0.00001")
+        assert rules["BTCUSDT"].min_notional == Decimal(10)
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            {"step_size": 0.001, "min_notional": "10"},
+            {"step_size": "0.001", "min_notional": 10},
+            {"step_size": "0.001"},
+            {"step_size": "0", "min_notional": "10"},
+            {"step_size": "0.001", "min_notional": "-1"},
+            {"step_size": "abc", "min_notional": "10"},
+            "not an object",
+        ],
+    )
+    def test_a_figure_that_is_not_a_valid_string_is_refused(
+        self, tmp_path: Path, entry: object
+    ) -> None:
+        with pytest.raises(ev.InputError):
+            ev.load_rules(self.write(tmp_path, {"BTCUSDT": entry}), ("BTCUSDT",))
+
+    def test_a_pair_without_rules_is_refused(self, tmp_path: Path) -> None:
+        document = {"BTCUSDT": {"step_size": "0.001", "min_notional": "10"}}
+        with pytest.raises(ev.InputError, match="no rules for ETHUSDT"):
+            ev.load_rules(self.write(tmp_path, document), ("BTCUSDT", "ETHUSDT"))
+
+    def test_a_file_that_is_missing_or_not_an_object_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ev.InputError, match="cannot be read"):
+            ev.load_rules(tmp_path, ("BTCUSDT",))
+        with pytest.raises(ev.InputError, match="not an object"):
+            ev.load_rules(self.write(tmp_path, [1]), ("BTCUSDT",))
+
+    def test_a_pair_the_run_does_not_use_is_not_required(self, tmp_path: Path) -> None:
+        document = {"BTCUSDT": {"step_size": "0.001", "min_notional": "10"}, "X": 1}
+        assert list(ev.load_rules(self.write(tmp_path, document), ("BTCUSDT",))) == ["BTCUSDT"]
+
+
+def test_the_decimal_to_float_boundary_converts_exactly_once() -> None:
+    values = ev.decimals_to_floats([Decimal("0.1"), Decimal("-0.25"), Decimal(0)])
+    assert values == (0.1, -0.25, 0.0)
+    assert all(type(value) is float for value in values)
+
+
+# ---- a flat-price world, worked by hand ------------------------------------------------------------------
+
+
+def world_of(tmp_path: Path, *, last: str = "2020-06") -> tuple[Store, ev.Evaluation]:
+    store = Store(tmp_path, last)
+    evaluation = ev.evaluate(
+        store.root(tmp_path),
+        store.data_dir,
+        {},
+        begin=date(2020, 1, 1),
+        end_exclusive=date(2020, 7, 1),
+        symbols=SYMBOLS,
+        resamples=200,
+    )
+    return store, evaluation
+
+
+@pytest.fixture(scope="module")
+def flat(tmp_path_factory: pytest.TempPathFactory) -> ev.Evaluation:
+    return world_of(tmp_path_factory.mktemp("flat"))[1]
+
+
+class TestAFlatWorld:
+    """Every pair is flat all year, so equity moves only by costs, on the days something is bought. By hand:
+    the first Monday is index 5 of 182 days; the benchmark buys on day 0 and on each first of a month."""
+
+    def test_four_candidates_and_a_benchmark_of_182_days(self, flat: ev.Evaluation) -> None:
+        assert [run.name for run in flat.world.runs] == list(NAMES)
+        assert [(run.k, run.lookback_weeks) for run in flat.world.runs] == list(GRID)
+        assert {len(run.returns) for run in flat.world.runs} == {182}
+        assert len(flat.world.benchmark_returns) == 182
+
+    def test_a_candidate_earns_nothing_until_its_first_monday_and_then_pays_costs(
+        self, flat: ev.Evaluation
+    ) -> None:
+        for run in flat.world.runs:
+            assert run.returns[:5] == (0.0,) * 5
+            assert run.returns[5] < 0.0
+            assert all(value <= 0.0 for value in run.returns)
+
+    def test_every_monday_of_the_half_year_is_an_invested_week(self, flat: ev.Evaluation) -> None:
+        assert {run.invested_weeks for run in flat.world.runs} == {26}
+
+    def test_the_benchmark_pays_costs_on_day_zero_and_on_each_first_of_a_month(
+        self, flat: ev.Evaluation
+    ) -> None:
+        returns = flat.world.benchmark_returns
+        assert returns[0] < 0.0
+        assert returns[1:31] == (0.0,) * 30
+        assert returns[31] < 0.0
+        assert returns[32:60] == (0.0,) * 28
+
+    def test_a_half_year_cannot_reach_fifty_two_weeks(self, flat: ev.Evaluation) -> None:
+        for candidate in flat.judgement.candidates:
+            assert "weeks" in candidate.gates.failed()
+        assert (flat.judgement.outcome, flat.judgement.selected) == ("FAIL", None)
+
+    def test_the_sensitivities_are_the_two_the_preregistration_names(
+        self, flat: ev.Evaluation
+    ) -> None:
+        names = [(s.name, s.costs.fee, s.costs.slippage) for s in flat.sensitivities]
+        assert names == [
+            ("slip_0.25", Decimal("0.001"), Decimal("0.0025")),
+            ("fee_0.075", Decimal("0.00075"), Decimal("0.001")),
+        ]
+
+    def test_costs_move_the_benchmarks_first_day_the_right_way(self, flat: ev.Evaluation) -> None:
+        slippage, fee = (s.world.benchmark_returns[0] for s in flat.sensitivities)
+        base = flat.world.benchmark_returns[0]
+        assert slippage < base < fee
+
+    def test_the_evaluation_carries_the_registered_settings_it_ran_with(
+        self, flat: ev.Evaluation
+    ) -> None:
+        assert (flat.resamples, flat.seed, flat.p) == (200, 20_261_121, 1 / 20)
+        assert (flat.begin, flat.end_exclusive) == (date(2020, 1, 1), date(2020, 7, 1))
+
+
+class TestEvaluateRefusesBeforeItOpensAnything:
+    def test_a_span_touching_the_window_is_refused_with_no_store_at_all(
+        self, tmp_path: Path
+    ) -> None:
+        with pytest.raises(ev.GuardError) as caught:
+            ev.evaluate(
+                tmp_path / "no-root",
+                tmp_path / "no-store",
+                {},
+                begin=date(2023, 1, 1),
+                end_exclusive=date(2024, 1, 2),
+                symbols=SYMBOLS,
+            )
+        assert caught.value.code == "reserved_window_span"
+
+    def test_a_missing_manifest_is_an_input_error(self, tmp_path: Path) -> None:
+        with pytest.raises(ev.InputError, match="cannot be read"):
+            ev.evaluate(
+                tmp_path,
+                tmp_path,
+                {},
+                begin=date(2020, 1, 1),
+                end_exclusive=date(2020, 7, 1),
+                symbols=SYMBOLS,
+            )
+
+    def test_a_world_in_which_nothing_is_ever_held_gives_no_verdict(self, tmp_path: Path) -> None:
+        store = Store(tmp_path)
+        with pytest.raises(ev.RunnerError, match="has no Sharpe"):
+            ev.evaluate(
+                store.root(tmp_path),
+                store.data_dir,
+                {},
+                begin=date(2020, 1, 1),
+                end_exclusive=date(2020, 7, 1),
+                symbols=("XRPUSDT",),
+                resamples=50,
+            )
+
+
+class TestTheResultFile:
+    def test_the_document_holds_the_verdict_the_parameters_and_the_frozen_digests(
+        self, flat: ev.Evaluation
+    ) -> None:
+        document = ev.result_document(flat)
+        assert document["schema"] == 1
+        assert document["window"] == ["2020-01-01", "2020-07-01"]
+        assert document["parameters"] == {
+            "bootstrap_p": 0.05,
+            "resamples": 200,
+            "seed": 20261121,
+            "dsr_min": 0.95,
+            "min_invested_weeks": 52,
+            "ledger_trials": 223,
+            "m5p_trials": 4,
+            "fee": "0.001",
+            "slippage": "0.001",
+        }
+        judgement = document["judgement"]
+        assert isinstance(judgement, dict)
+        assert (judgement["outcome"], judgement["selected"], judgement["trials"]) == (
+            "FAIL",
+            None,
+            227,
+        )
+        assert [c["name"] for c in judgement["candidates"]] == list(NAMES)
+        sensitivities = document["sensitivities"]
+        assert isinstance(sensitivities, list)
+        assert [s["name"] for s in sensitivities] == ["slip_0.25", "fee_0.075"]
+        assert sensitivities[0]["slippage"] == "0.0025"
+
+    def test_floats_are_rounded_to_ten_places(self, flat: ev.Evaluation) -> None:
+        document = ev.result_document(flat)
+        first = document["judgement"]["candidates"][0]  # type: ignore[index]
+        assert first["sharpe_annual"] == round(flat.judgement.candidates[0].sharpe_annual, 10)
+
+    def test_the_bytes_are_sorted_ascii_with_one_trailing_newline_and_repeat(
+        self, flat: ev.Evaluation
+    ) -> None:
+        first = ev.canonical_json(ev.result_document(flat))
+        assert first == ev.canonical_json(ev.result_document(flat))
+        assert first.endswith(b"}\n") and not first.endswith(b"\n\n")
+        assert all(byte < 128 for byte in first)
+        parsed = json.loads(first)
+        assert list(parsed) == sorted(parsed)
+
+    def test_the_report_names_the_pool_the_candidates_and_the_outcome(
+        self, flat: ev.Evaluation
+    ) -> None:
+        text = "\n".join(ev.render(flat))
+        assert "trials N=227 (ledger 223 + 4)" in text
+        assert "outcome=FAIL selected=None" in text
+        assert "sensitivity slip_0.25: would_select=none" in text
+        for name in NAMES:
+            assert name in text
+
+
+# ---- main, end to end on a throwaway repository ----------------------------------------------------------
+
+
+def arm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Store | None = None
+) -> tuple[Store, Repo]:
+    store = store if store is not None else Store(tmp_path)
+    repo = make_repo(tmp_path, files=store.files())
+    monkeypatch.setattr(ev, "REPO_ROOT", repo.path)
+    monkeypatch.setattr(ev, "UNIVERSE", SYMBOLS)
+    monkeypatch.setattr(ev, "IN_SAMPLE_BEGIN", date(2020, 1, 1))
+    monkeypatch.setattr(ev, "IN_SAMPLE_END", date(2020, 7, 1))
+    return store, repo
+
+
+class TestMain:
+    def test_it_refuses_before_it_reads_a_store_or_a_manifest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        def explode(*args: object, **kwargs: object) -> None:
+            raise AssertionError("the guard must refuse before anything is opened")
+
+        monkeypatch.setattr(ev, "REPO_ROOT", tmp_path)
+        for name in ("evaluate", "read_manifest", "load_bars", "load_rules"):
+            monkeypatch.setattr(ev, name, explode)
+        assert ev.main(["--out", str(tmp_path / "result.json")]) == 2
+        assert "refused: charter_unreadable" in capsys.readouterr().err
+        assert not (tmp_path / "result.json").exists()
+
+    def test_there_is_no_flag_and_no_environment_variable_that_skips_the_guard(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.setattr(ev, "REPO_ROOT", tmp_path)
+        for name in ("M5P_SKIP_GUARD", "M5P_FORCE", "SKIP_GUARD", "FORCE"):
+            monkeypatch.setenv(name, "1")
+        with pytest.raises(SystemExit):
+            ev.main(["--out", str(tmp_path / "r.json"), "--skip-guard"])
+        assert ev.main(["--out", str(tmp_path / "r.json")]) == 2
+        assert "refused:" in capsys.readouterr().err
+
+    def test_the_only_options_are_data_dir_and_out(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with pytest.raises(SystemExit):
+            ev.main(["--help"])
+        text = capsys.readouterr().out
+        flags = {word.strip(",") for word in text.split() if word.startswith("-")}
+        assert flags == {"-h", "--help", "--data-dir", "--out"}
+
+    def test_a_verdict_writes_one_result_file_and_prints_its_digest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store, repo = arm(tmp_path, monkeypatch)
+        target = tmp_path / "result.json"
+        out = io.StringIO()
+        assert ev.main(["--data-dir", str(store.data_dir), "--out", str(target)], out) == 0
+        payload = target.read_bytes()
+        printed = out.getvalue()
+        assert f"result_sha256={hashlib.sha256(payload).hexdigest()}" in printed
+        assert f"result_file={target}" in printed
+        assert "outcome=FAIL selected=None" in printed
+        document = json.loads(payload)
+        assert document["frozen"] == {p: digest_of(d) for p, d in store.files().items()}
+        assert document["parameters"]["resamples"] == 10_000
+        assert document["parameters"]["seed"] == 20_261_121
+        assert repo.path == ev.REPO_ROOT and not (repo.path / "result.json").exists()
+
+    def test_a_second_run_to_the_same_path_is_refused_and_leaves_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+        target = tmp_path / "result.json"
+        arguments = ["--data-dir", str(store.data_dir), "--out", str(target)]
+        assert ev.main(arguments, io.StringIO()) == 0
+        before = target.read_bytes()
+        capsys.readouterr()
+        assert ev.main(arguments, io.StringIO()) == 2
+        assert "refused: result_exists" in capsys.readouterr().err
+        assert target.read_bytes() == before
+
+    def test_the_result_is_the_same_bytes_on_a_second_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+        first, second = tmp_path / "a.json", tmp_path / "b.json"
+        ev.main(["--data-dir", str(store.data_dir), "--out", str(first)], io.StringIO())
+        ev.main(["--data-dir", str(store.data_dir), "--out", str(second)], io.StringIO())
+        assert first.read_bytes() == second.read_bytes()
+
+    def test_a_span_that_touches_the_window_is_refused_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+        monkeypatch.setattr(ev, "IN_SAMPLE_END", date(2024, 2, 1))
+        target = tmp_path / "result.json"
+        assert ev.main(["--data-dir", str(store.data_dir), "--out", str(target)]) == 2
+        assert "refused: reserved_window_span" in capsys.readouterr().err
+        assert not target.exists()
+
+    def test_a_store_that_is_missing_is_refused_as_an_input(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        arm(tmp_path, monkeypatch)
+        target = tmp_path / "result.json"
+        assert ev.main(["--data-dir", str(tmp_path / "nowhere"), "--out", str(target)]) == 2
+        assert "refused: input:" in capsys.readouterr().err
+        assert not target.exists()
+
+    def test_no_verdict_is_exit_code_one_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+
+        def no_sharpe(*args: object, **kwargs: object) -> None:
+            raise ev.RunnerError("a candidate has no Sharpe ratio")
+
+        monkeypatch.setattr(ev, "evaluate", no_sharpe)
+        target = tmp_path / "result.json"
+        assert ev.main(["--data-dir", str(store.data_dir), "--out", str(target)]) == 1
+        assert "no verdict: a candidate has no Sharpe ratio" in capsys.readouterr().err
+        assert not target.exists()
+
+    def test_an_unexpected_error_is_exit_code_two_naming_its_type_and_place(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+
+        def broken(*args: object, **kwargs: object) -> None:
+            raise KeyError("secret detail")
+
+        monkeypatch.setattr(ev, "evaluate", broken)
+        target = tmp_path / "result.json"
+        assert ev.main(["--data-dir", str(store.data_dir), "--out", str(target)]) == 2
+        error = capsys.readouterr().err
+        assert error.startswith("error: KeyError at test_m5p_evaluate.py:")
+        assert "secret detail" not in error
+        assert not target.exists()
+
+    def test_an_unbroken_tie_is_exit_code_one_and_still_writes_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        store, _ = arm(tmp_path, monkeypatch)
+        world = ev.World(runs_of([WEAK] * 4), LOW)
+        tied = ev.Judgement((), "INDETERMINATE", None, ("a", "b"), 227, 0.0, 0.0)
+        stopped = ev.Evaluation(date(2020, 1, 1), date(2020, 7, 1), world, tied, (), {})
+        monkeypatch.setattr(ev, "evaluate", lambda *args, **kwargs: stopped)
+        target = tmp_path / "result.json"
+        assert (
+            ev.main(["--data-dir", str(store.data_dir), "--out", str(target)], io.StringIO()) == 1
+        )
+        assert target.exists()
