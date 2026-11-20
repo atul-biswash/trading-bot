@@ -128,4 +128,12 @@ The pre-registration is verbatim from the owner and is not edited by these readi
 A line below is read only if it is, whole, `M5P frozen digest <path> <sha256>`. The runner refuses unless each of the eight paths of R-PC11 has exactly one such line and the file hashes to it. A line is added as its file is frozen; none is edited, and a re-freeze is an amendment recorded beside this section.
 
 M5P frozen digest docs/M5P_PREREGISTRATION.md 2243332c8d15f64f62a1e5e5d63dcddfe2ff48d23c8b1430b8a94bf3e6c48403
+M5P frozen digest scripts/m5p_evaluate.py c86e0098a7f091f0c525aaeb238affb95345448d379df64d8f116bdde8bf27a4
+M5P frozen digest src/trading_bot/backtesting/sharpe_stats.py 2b55991c0207fc2938e6f03b33e0b9cfec3754d486af7002d5adee4ee88dda82
+M5P frozen digest src/trading_bot/backtesting/m5p/ranking.py 1b74af0e8e64b0862ab7907659b6f7b978178e8876a9cb2ac7bf752619ad548a
+M5P frozen digest src/trading_bot/backtesting/m5p/rebalance.py afa7640af139dd655db3b784f1392ca3dac5a0829f1b7b94ca6afdad8cea76ae
+M5P frozen digest src/trading_bot/backtesting/m5p/candidates.py f8ce479e0bd78babceb02d369530e1e341578a104bb13959a7df220706f4849d
+M5P frozen digest docs/research/m5p/MANIFEST_1d.jsonl 005e4acaa384f5670e92e57338df2797e8b3f5fe24239a057b2d38d664be7603
+
+Recorded at P175 C5: the runner at `da19739` (its blob hashes to the digest above), the estimator module (equal to M5n's frozen digest, unedited), the three M5p modules and the archive manifest. **`docs/research/m5p/RULES.json` has no line and no file**: R-PC10 makes it the owner's to supply, and until its digest line is recorded here the runner's guard refuses every run with `digest_line_missing` for that path. A line is the owner's to add, and adding it is the last step before the one in-sample run.
 
