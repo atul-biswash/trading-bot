@@ -1,0 +1,350 @@
+{
+  "copy": [],
+  "tests": [
+    "tests/unit/test_m5p_evaluate.py"
+  ],
+  "proof": [
+    "trading_bot",
+    "tests"
+  ],
+  "mutations": [
+    {
+      "label": "m1-the-weeks-gate-is-strict",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        weeks=weeks >= MIN_INVESTED_WEEKS,",
+      "new": "        weeks=weeks > MIN_INVESTED_WEEKS,",
+      "predict": [
+        "TestTheGatesAtTheirBoundaries::test_fifty_one_weeks_fails_and_fifty_two_passes",
+        "TestTheJudgeWorlds::test_a_floor_failure_at_fifty_one_weeks_and_a_pass_at_fifty_two"
+      ],
+      "abstain": [
+        "every other judge and gate test: their weeks are 60 or 10, never 52"
+      ]
+    },
+    {
+      "label": "m2-a-zero-bootstrap-percentile-passes",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "bootstrap_p5 is not None and bootstrap_p5 > 0.0",
+      "new": "bootstrap_p5 is not None and bootstrap_p5 >= 0.0",
+      "predict": [
+        "TestTheGatesAtTheirBoundaries::test_a_bootstrap_percentile_of_zero_fails_and_a_hair_above_passes"
+      ],
+      "abstain": [
+        "every judge world: the weak candidates' 5th percentile is about -0.29 and the strong one's about 76, so none lies on zero"
+      ]
+    },
+    {
+      "label": "m3-a-deflated-sharpe-of-exactly-the-bar-passes",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        dsr=dsr > DSR_MIN,",
+      "new": "        dsr=dsr >= DSR_MIN,",
+      "predict": [
+        "TestTheGatesAtTheirBoundaries::test_a_deflated_sharpe_of_exactly_the_bar_fails_and_above_passes"
+      ],
+      "abstain": [
+        "every judge world: no deflated Sharpe ratio there is 0.95"
+      ]
+    },
+    {
+      "label": "m4-a-sharpe-equal-to-the-benchmarks-passes",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        benchmark=sharpe_annual > benchmark_annual,",
+      "new": "        benchmark=sharpe_annual >= benchmark_annual,",
+      "predict": [
+        "TestTheGatesAtTheirBoundaries::test_a_sharpe_equal_to_the_benchmarks_fails_and_above_passes",
+        "TestTheJudgeWorlds::test_a_benchmark_equal_to_the_candidate_fails_it"
+      ],
+      "abstain": [
+        "test_each_gate_decides_alone: its sharpe is 0.1 or 1.0 against 0.5, never equal"
+      ]
+    },
+    {
+      "label": "m5-a-tie-goes-to-the-larger-k",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        return (row.sharpe_annual, row.invested_weeks, -row.k)",
+      "new": "        return (row.sharpe_annual, row.invested_weeks, row.k)",
+      "predict": [
+        "TestSelection::test_equal_sharpe_and_weeks_goes_to_the_smaller_k"
+      ],
+      "abstain": [
+        "test_a_tie_on_all_three_is_indeterminate_and_names_both: the two tied rows have the same k"
+      ]
+    },
+    {
+      "label": "m6-invested-weeks-do-not-break-a-tie",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        return (row.sharpe_annual, row.invested_weeks, -row.k)",
+      "new": "        return (row.sharpe_annual, 0, -row.k)",
+      "predict": [
+        "TestSelection::test_equal_sharpe_goes_to_more_invested_weeks"
+      ],
+      "abstain": [
+        "test_a_lower_sharpe_with_more_weeks_does_not_win: the Sharpe decides before the weeks are read"
+      ]
+    },
+    {
+      "label": "m7-the-trial-count-is-the-pool-size",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        dsr = deflated_sharpe_pooled(sr_daily, pool, len(run.returns), skew, kurt, trials)",
+      "new": "        dsr = deflated_sharpe_pooled(sr_daily, pool, len(run.returns), skew, kurt, len(pool))",
+      "predict": [
+        "TestTheJudgeWorlds::test_the_deflation_pools_the_six_recorded_sharpes_with_the_four_candidates",
+        "TestTheJudgeWorlds::test_a_different_trial_count_moves_the_deflated_sharpe"
+      ],
+      "abstain": [
+        "the one-pass, no-pass and sensitivity worlds: a smaller N lowers SR0 but the strong series still passes and the weak ones still fail"
+      ]
+    },
+    {
+      "label": "m8-a-span-ending-on-the-windows-first-day-touches-it",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "end_exclusive > RESERVED_BEGIN:",
+      "new": "end_exclusive >= RESERVED_BEGIN:",
+      "predict": [
+        "TestTheReservedWindowSpan::test_a_span_clear_of_the_window_is_accepted[begin0-end0]",
+        "TestTheReservedWindowSpan::test_the_last_day_before_the_window_is_not_touching"
+      ],
+      "abstain": [
+        "every test that runs a span ending 2020-07-01, which is clear of the window"
+      ]
+    },
+    {
+      "label": "m9-a-span-starting-on-the-windows-end-touches-it",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "if begin < RESERVED_END and",
+      "new": "if begin <= RESERVED_END and",
+      "predict": [
+        "TestTheReservedWindowSpan::test_a_span_clear_of_the_window_is_accepted[begin2-end2]",
+        "TestTheReservedWindowSpan::test_the_first_day_after_the_window_is_not_touching"
+      ],
+      "abstain": [
+        "every refusal test: they all begin before 2026-10-01"
+      ]
+    },
+    {
+      "label": "m10-a-monday-begin-skips-to-the-next-monday",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "    first = begin + timedelta(days=(7 - begin.weekday()) % 7)",
+      "new": "    first = begin + timedelta(days=(7 - begin.weekday()))",
+      "predict": [
+        "TestTheCalendar::test_a_monday_begin_is_itself_the_first_and_an_exclusive_end_is_not_included"
+      ],
+      "abstain": [
+        "every other calendar and invested-weeks test: they begin on a Wednesday, Sunday or Tuesday, where the modulo changes nothing"
+      ]
+    },
+    {
+      "label": "m11-a-fill-on-the-monday-is-not-replayed-that-monday",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "ordered[cursor].day <= monday",
+      "new": "ordered[cursor].day < monday",
+      "predict": [
+        "TestInvestedWeeks::test_the_hand_worked_fixture_is_five_weeks_of_seven",
+        "TestInvestedWeeks::test_the_input_order_does_not_matter",
+        "TestInvestedWeeks::test_a_position_carried_through_a_monday_counts",
+        "TestInvestedWeeks::test_a_partial_sale_still_holds_the_pair",
+        "TestInvestedWeeks::test_a_sale_in_the_middle_of_a_week_ends_that_weeks_holding",
+        "TestInvestedWeeks::test_two_pairs_held_at_once_count_the_week_once",
+        "TestAFlatWorld::test_every_monday_of_the_half_year_is_an_invested_week"
+      ],
+      "abstain": [
+        "test_a_fill_before_the_first_monday_is_replayed: its early buy is held throughout, so every week is invested either way",
+        "the two oversell tests: the sale is replayed by the next Monday and still raises",
+        "test_a_fill_after_the_span_is_not_replayed and test_no_fills_is_no_weeks: nothing is replayed"
+      ]
+    },
+    {
+      "label": "m12-an-oversale-is-not-refused",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "            if held < 0:",
+      "new": "            if held < -(10**9):",
+      "predict": [
+        "TestInvestedWeeks::test_a_sale_of_more_than_is_held_is_refused",
+        "TestInvestedWeeks::test_a_sale_of_an_unheld_pair_is_refused"
+      ],
+      "abstain": [
+        "every other invested-weeks test: none sells more than it holds"
+      ]
+    },
+    {
+      "label": "m13-an-upper-case-digest-is-a-match",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "M5P frozen digest (\\S+) ([0-9a-f]{64})",
+      "new": "M5P frozen digest (\\S+) ([0-9a-fA-F]{64})",
+      "predict": [
+        "TestTheGuardRefusesAMissingOrRepeatedLine::test_an_upper_case_digest_is_not_a_match"
+      ],
+      "abstain": [
+        "every other guard test: their digests are lower case"
+      ]
+    },
+    {
+      "label": "m14-a-line-recorded-twice-is-allowed",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        if len(recorded) > 1:",
+      "new": "        if len(recorded) > 2:",
+      "predict": [
+        "TestTheGuardRefusesAMissingOrRepeatedLine::test_a_line_recorded_twice_is_refused_even_when_both_agree"
+      ],
+      "abstain": [
+        "every other guard test: none records a path more than once"
+      ]
+    },
+    {
+      "label": "m15-the-digest-comparison-never-fires",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        if actual != recorded[0]:",
+      "new": "        if actual != actual:",
+      "predict": [
+        "prefix:TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[|8",
+        "TestTheGuardRefusesAChangedFile::test_the_runner_itself_is_among_the_files_a_change_refuses"
+      ],
+      "abstain": [
+        "the acceptance and missing-line tests: their files are unchanged, so no mismatch was expected"
+      ]
+    },
+    {
+      "label": "m16-a-reserved-month-is-no-longer-checked-in-the-loader",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "    for month in months:\n        check_month(month)\n",
+      "new": "    for month in months:\n        pass\n",
+      "predict": [
+        "TestLoadBars::test_a_reserved_month_is_refused_before_any_file_is_opened"
+      ],
+      "abstain": [
+        "the TestMonths tests: they call check_month directly",
+        "the evaluate and main span tests: check_span refuses before the loader is reached"
+      ]
+    },
+    {
+      "label": "m17-the-close-is-read-from-the-open-column",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "close=Decimal(fields[4])",
+      "new": "close=Decimal(fields[1])",
+      "predict": [
+        "TestParseZip::test_a_row_is_its_day_its_open_and_its_close",
+        "prefix:TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[|7"
+      ],
+      "abstain": [
+        "test_no_other_column_is_parsed and every flat-world test: their open equals their close"
+      ]
+    },
+    {
+      "label": "m18-the-zip-hash-is-not-compared",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "            if actual != entry.sha256:",
+      "new": "            if actual != actual:",
+      "predict": [
+        "TestLoadBars::test_a_zip_that_differs_from_the_manifest_is_refused_before_it_is_parsed"
+      ],
+      "abstain": [
+        "every other load test: their zips are the ones the manifest lists"
+      ]
+    },
+    {
+      "label": "m19-the-row-count-is-not-compared",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "            if len(parsed) != entry.rows:",
+      "new": "            if len(parsed) != len(parsed):",
+      "predict": [
+        "TestLoadBars::test_a_row_count_that_differs_from_the_manifest_is_refused"
+      ],
+      "abstain": [
+        "every other load test: their counts agree with the manifest"
+      ]
+    },
+    {
+      "label": "m20-an-unbroken-tie-exits-zero",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "    return 1 if evaluation.judgement.outcome == \"INDETERMINATE\" else 0",
+      "new": "    return 0",
+      "predict": [
+        "TestAFlipThatDecidesNothing::test_an_unbroken_tie_in_the_base_is_exit_code_one",
+        "TestMain::test_an_unbroken_tie_is_exit_code_one_and_still_writes_the_file"
+      ],
+      "abstain": [
+        "every verdict test: FAIL and SELECTED exit 0 either way"
+      ]
+    },
+    {
+      "label": "m21-the-slippage-sensitivity-runs-at-the-base-costs",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "(\"slip_0.25\", SENSITIVITY_COSTS)",
+      "new": "(\"slip_0.25\", BASE_COSTS)",
+      "predict": [
+        "TestAFlatWorld::test_the_sensitivities_are_the_two_the_preregistration_names",
+        "TestAFlatWorld::test_costs_move_the_benchmarks_first_day_the_right_way",
+        "TestTheResultFile::test_the_document_holds_the_verdict_the_parameters_and_the_frozen_digests"
+      ],
+      "abstain": [
+        "the report test and the main tests: they name the sensitivity and its outcome, not its costs"
+      ]
+    },
+    {
+      "label": "m22-the-simulation-runs-one-day-past-the-span",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "    end = end_exclusive - timedelta(days=1)",
+      "new": "    end = end_exclusive",
+      "predict": [
+        "TestAFlatWorld::test_four_candidates_and_a_benchmark_of_182_days"
+      ],
+      "abstain": [
+        "the other flat-world tests: they read indexes below 60 or the invested weeks, which an extra last day does not move"
+      ]
+    },
+    {
+      "label": "m23-a-microsecond-open-time-need-not-be-whole-milliseconds",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "        if raw[-3:] != \"000\":",
+      "new": "        if False:",
+      "predict": [
+        "TestParseZip::test_a_row_the_archive_does_not_write_is_refused[1577836800000001,1,1,1,1,1,1,1,1,1,1,1]"
+      ],
+      "abstain": [
+        "test_a_microsecond_open_time_is_the_same_day: its microseconds end in 000"
+      ]
+    },
+    {
+      "label": "m24-an-off-grid-open-time-is-read-as-its-day",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "    if milliseconds % DAY_MS != 0:",
+      "new": "    if False:",
+      "predict": [
+        "TestParseZip::test_a_row_the_archive_does_not_write_is_refused[1577836800001,1,1,1,1,1,1,1,1,1,1,1]"
+      ],
+      "abstain": [
+        "every on-grid fixture"
+      ]
+    },
+    {
+      "label": "s1-a-row-on-the-windows-first-day-is-not-refused",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "if RESERVED_BEGIN <= day < RESERVED_END:",
+      "new": "if RESERVED_BEGIN < day < RESERVED_END:",
+      "predict": [],
+      "abstain": [
+        "DECLARED SURVIVOR: the only reserved-window row the tests build is dated 2024-01-05, so a row dated exactly 2024-01-01 is untested"
+      ]
+    },
+    {
+      "label": "s2-a-row-on-the-windows-last-day-is-refused",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "if RESERVED_BEGIN <= day < RESERVED_END:",
+      "new": "if RESERVED_BEGIN <= day <= RESERVED_END:",
+      "predict": [],
+      "abstain": [
+        "DECLARED SURVIVOR: no test builds a row dated 2026-10-01, the first day after the window"
+      ]
+    },
+    {
+      "label": "s3-the-result-file-records-the-registered-seed-whatever-ran",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "            \"seed\": evaluation.seed,",
+      "new": "            \"seed\": SEED,",
+      "predict": [],
+      "abstain": [
+        "DECLARED SURVIVOR: every evaluation the tests build runs with the registered seed, so the recorded and the registered seed never differ"
+      ]
+    }
+  ]
+}

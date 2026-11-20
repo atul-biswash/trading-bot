@@ -408,3 +408,65 @@ Charter section 11 records R-PC1 to R-PC12, each the owner's to overrule, and se
 **The data path, on invented zips.** A manifest hash that differs, a manifest entry with no zip, a row count that differs, a zip with one member too many, a line of 11 fields, an `open_time` off the day grid, a symbol with no manifest entry, a price that is not a decimal, and a bar on or after 2024-01-01 are each refused with an `InputError` or a `GuardError` and no bar returned. A 16-digit microsecond `open_time` reads as the same day as its 13-digit millisecond form. `RULES.json` with a JSON number where a string is required, a missing symbol or a non-positive step is refused. A fixture world of three pairs from 2019-07-01 to 2020-06-30, run through `evaluate` for `[2020-01-01, 2020-07-01)`, returns four candidate runs of 182 returns each and a benchmark of 182, and `main` on it (guard satisfied in a throwaway repository, the real store never named) writes one result file, refuses a second run to the same path with exit 2, and prints its SHA-256.
 
 **The gate, predicted.** `ruff format` 315 files (313, plus the runner and its test file), `mypy` 154 source files (153, plus the runner, which sits under `scripts/`), and pytest passed at or above **6,730** with 4 skipped in the uncredentialed run, which is 6,656 plus about 75 new cases across the two code commits. The count is an estimate and is re-derived at the first green baseline, as R-T asks.
+
+## 13. M5p P175: the runner built and frozen, the guard shown to refuse, and section 12's predictions scored (P175 C6)
+
+An observation log, so this section only adds. Section 12 is not changed. The runner landed in two code commits, each behind a green full bare gate with the testnet slots blanked and one gate at a time (R-PA 6) while the H7 bot ran: `b52f737` (judgement, guard, span check; 6,782 passed) and `da19739` (data path, simulation, result file, `main`; 6,885 passed), both with 4 skipped, ruff format 315 files and mypy 154 source files. The charter's frozen-digest lines are at `32ebeec`. The runner's SHA-256 is `c86e0098a7f091f0c525aaeb238affb95345448d379df64d8f116bdde8bf27a4`, and `git cat-file blob HEAD:scripts/m5p_evaluate.py | sha256sum` at `da19739` prints the same.
+
+**The guard refuses on the real repository, read-only.** `check_guard` was called once at `32ebeec` on this repository (the function only, not `main`: it runs `git show HEAD:docs/M5P_CHARTER_DRAFT.md` and hashes the working files, and opens no archive). It raised `GuardError`, code `digest_line_missing`, *"the charter records no digest for docs/research/m5p/RULES.json"*: the seven other paths were recorded and matched, and the eighth has neither line nor file. So no run of the runner is possible until the owner supplies and records `RULES.json`. MEASURED.
+
+**Section 12's predictions, scored.**
+
+| Prediction | Result |
+|---|---|
+| 208 Mondays, 2020-01-06 to 2023-12-25; 1,461 days | held (`TestTheCalendar`) |
+| the guard's codes and order, a typed or CR LF line not counting, a lower-case digest only | held, per path (`TestTheGuardRefuses*`) |
+| `check_span` accepts `[2020-01-01, 2024-01-01)`, refuses `[2020-01-01, 2024-01-02)` and `[2025-06-01, 2025-07-01)`, does not touch `[2026-10-01, 2026-11-01)` | held |
+| the loader refuses a reserved month before opening a file | held |
+| gates at 51/52 weeks, 0.0 and 1e-12, 0.95 and 0.9500001, equal Sharpe | held |
+| the invested-weeks fixture, five of seven | held on the first run; a fill before the first Monday makes all seven |
+| no pass, one pass, a floor at 51 and 52, the benchmark deciding, a tie, no variance, the pool | held; the pooled deflated Sharpe ratio 0.99999977 for `STRONG` as the scratch run said |
+| the sensitivity that flips a gate and decides nothing | held: flips `(bootstrap, False, True)` and `(dsr, False, True)`, outcome `FAIL`, exit 0 |
+| `deflated_sharpe_pooled` equals `deflated_sharpe` where the counts agree, falls with N, only the variance enters | held |
+| each M5n Sharpe times sqrt(365) rounds to LOG Entry 8; `223 = 1 + 216 + 6` in PHASE_HISTORY | held |
+| the data path's refusals, a microsecond `open_time` reading as the same day | held; one test of mine was wrong (an "empty file" built from a helper that writes a blank line) and was rewritten |
+| ruff format 315, mypy 154 | held |
+| pytest 6,730 or more, from about 75 new cases | **MORE**: 229 new cases, 6,885 passed |
+
+**Not predicted, found while building.** (1) The runner needed the sale-below-zero refusal in `invested_weeks`. (2) `Evaluation` needed the registered settings it ran with, so the result file cannot record constants the run did not use; and `evaluate` takes the span and the symbols with no defaults, because a default bound at definition time would not follow a monkeypatched module constant and would give a test a silent route to the real window. (3) A flat-price world is exactly hand-derivable: equity moves only by costs, so every candidate returns 0.0 for five days and the benchmark 0.0 between deposits.
+
+## 14. M5p P175: the predictions for the one-spec survey of the runner's tests, written before it ran (P175 C6, R-T, R-DQ)
+
+An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P175.json`, committed with this section, is **one spec of 27 mutations** of `scripts/m5p_evaluate.py` over `tests/unit/test_m5p_evaluate.py` (229 cases), to be run once by `scripts/worktree_survey.py` in a detached worktree outside the repository, with the testnet slots blanked and the H7 bot running. Each mutation's anchor was checked to occur exactly once in the committed runner and each predicted id to match a collected test (a scratch check). The set was predicted from the tests' own assertions, by reaching each mutated point from the tests and not by what the tests are for (`M5h`): a test whose fixture cannot express a mutation, or which does not read what the mutation moves, is named as an abstention.
+
+| | What the mutated code now does | Predicted kills | Declared abstentions |
+|---|---|---|---|
+| m1 | gate (a) is strict: 52 weeks fails | **2** (the gate boundary; the judge world at 52) | every other test, weeks 60 or 10 |
+| m2 | gate (b): a 5th percentile of 0 passes | **1** | the judge worlds (about -0.29 and 76) |
+| m3 | gate (c): a DSR of 0.95 passes | **1** | the judge worlds |
+| m4 | gate (d): an equal Sharpe passes | **2** (the boundary; the benchmark-equal world) | `test_each_gate_decides_alone` |
+| m5 | a tie goes to the larger k | **1** | the three-way tie (same k) |
+| m6 | invested weeks do not break a tie | **1** | the lower-Sharpe-more-weeks test |
+| m7 | N is the pool size (10) and not 227 | **2** (the pool equality; the trial-count test) | the pass and fail worlds, which keep their verdicts |
+| m8 | a span ending 2024-01-01 touches the window | **2** (an accepted span; the last day before) | every 2020-07-01 span |
+| m9 | a span starting 2026-10-01 touches the window | **2** | every refusal test |
+| m10 | a Monday begin skips to the next Monday | **1** | the Wednesday, Sunday and Tuesday begins |
+| m11 | a fill on the Monday is replayed the Monday after | **7** (six invested-weeks tests; the flat world's 26) | the early-fill test; the two oversell tests; the after-span and no-fills tests |
+| m12 | an oversale is not refused | **2** | every other invested-weeks test |
+| m13 | an upper-case digest is a match | **1** | every other guard test |
+| m14 | a line recorded twice is allowed | **1** | every other guard test |
+| m15 | the digest comparison never fires | **9** (eight per-path tests; the runner's own) | the acceptance and missing-line tests |
+| m16 | the loader does not check a month | **1** | `TestMonths`; the span tests |
+| m17 | the close is read from the open column | **8** (the row test; seven price cases) | the junk-column test; the flat worlds |
+| m18 | the zip hash is not compared | **1** | the other load tests |
+| m19 | the row count is not compared | **1** | the other load tests |
+| m20 | an unbroken tie exits 0 | **2** | every verdict test |
+| m21 | the slippage sensitivity runs at the base costs | **3** | the report and main tests |
+| m22 | the simulation runs one day past the span | **1** | the other flat-world tests |
+| m23 | a microsecond `open_time` need not be whole milliseconds | **1** | the microsecond-equals-millisecond test |
+| m24 | an off-grid `open_time` is read as its day | **1** | every on-grid fixture |
+| s1 | a row dated 2024-01-01 is not refused | **0** | **declared survivor**: the only window row built is 2024-01-05 |
+| s2 | a row dated 2026-10-01 is refused | **0** | **declared survivor**: no row at the first day after the window |
+| s3 | the result file records the registered seed whatever ran | **0** | **declared survivor**: every evaluation built runs with the registered seed |
+
+**Total predicted: 54 kills over 24 mutations and 3 declared survivors.** The three survivors are known holes and are declared in advance, not discovered: s1 and s2 are the row-level boundaries of the reserved window (the span and month boundaries are pinned, the row's is not) and s3 is the recorded seed. A mutation whose observed set is smaller than predicted halts the survey; a larger set is recorded; a declared survivor that is killed is recorded as a MORE. Whether to close s1 to s3 with tests is for the survey's report and the owner, and not part of this commit.
