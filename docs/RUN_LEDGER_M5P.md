@@ -319,3 +319,14 @@ At 122 BDT per USDT, quantized to eight places: **10,001 BDT = 81.97540983** (th
 ### The predicted outcome of the re-survey, before the tests exist
 
 The m9 mutation of section 7, a round up, is already killed. The R-PB pin needs the mutation the survey left out: **a round to nearest** (`rounding="ROUND_HALF_UP"`), which every test of the first run survived by arithmetic and which F12's assertions on 10,001, 30,001 and 5 BDT must now kill. And m10, the decision day two days before, which F11 must kill through the simulator. The full predictions, written once the tests exist, are section 10.
+
+## 10. M5p P174 resume: the predictions for the re-survey of the two mutations, written after the tests exist and before it ran (P174 C11, R-T, R-DQ)
+
+An observation log, so this section only adds. The two tests of section 9 are committed (`91aa043`, test-only, behind a green full bare gate: 6,656 passed and 4 skipped), and they came out as worked by hand on the first run. The commit message of `91aa043` says the three M5p test files hold *"70 cases"*; the count is 72 (65 before, plus 7: F11's four functions, one of them with three cases, and F12's one), and the baseline of the re-survey prints the figure. `docs/research/m5p/SURVEY_SPEC_P174_RESURVEY.json`, committed with this section, is **one spec of two mutations** over the same three test files, run once with the same tool, worktree rule and import proof as section 8.
+
+| | Mutation, and what the mutated code now does | Predicted kills | Declared abstentions |
+|---|---|---|---|
+| m9n | `candidates.py`: a BDT amount rounds to nearest (`ROUND_HALF_UP`) where it rounded down | **1:** `test_f12_the_bdt_conversion_rounds_toward_zero_where_nearest_would_not`, whose first assertion, 10,001 BDT = 81.97540983, now reads 81.97540984 | the conversion test and the schedule test of the first run (their amounts round the same both ways) |
+| m10 | `candidates.py`: the decision day is two days before the Monday | **4:** the three Sunday-keyed policy tests of the first run, **and `test_f11_the_decision_is_the_sunday_close_and_the_fill_is_the_mondays_open`**, whose fills assertion now sees BBBUSDT where it asserts AAAUSDT | the three other F11 tests (they drive their own `DecidesFrom` policy or call `lookback_return` directly, not `MomentumPolicy`); every other simulation fixture (a flat week) |
+
+**Total predicted: 5 kills.** Each of the two new kills must be an assertion (`[kill]`) and not a crash; a pass of either would mean the pin did not hold and a failure beyond the five is recorded.
