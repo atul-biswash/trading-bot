@@ -43,7 +43,16 @@ from trading_bot.backtesting.m5p.candidates import (
     owner_deposits,
     usdt_from_bdt,
 )
-from trading_bot.backtesting.m5p.rebalance import Decision, History, Mode, Today, simulate
+from trading_bot.backtesting.m5p.ranking import lookback_return, select_top
+from trading_bot.backtesting.m5p.rebalance import (
+    DailyBar,
+    Decision,
+    History,
+    LookaheadError,
+    Mode,
+    Today,
+    simulate,
+)
 
 UNIVERSE_FILE = Path(__file__).resolve().parents[2] / "docs" / "research" / "m5p" / "UNIVERSE.json"
 
@@ -360,3 +369,109 @@ def test_a_run_starting_before_the_first_deposits_on_the_first_and_one_ending_ea
     }
     with pytest.raises(ValueError, match="before the start"):
         deposit_schedule(date(2020, 2, 1), date(2020, 1, 1), d(1), d(1))
+
+
+F11_LEVELS = {"AAAUSDT": [100, 125, 160], "BBBUSDT": [100, 120, 160]}
+F11_WITHIN_THE_WEEK = {
+    "AAAUSDT": {date(2020, 1, 10): 80, date(2020, 1, 11): 90},
+    "BBBUSDT": {date(2020, 1, 10): 140, date(2020, 1, 11): 130},
+}
+
+
+def f11_bars() -> dict[str, list[DailyBar]]:
+    bars = bars_from_levels(F11_LEVELS)
+    for symbol, moves in F11_WITHIN_THE_WEEK.items():
+        bars[symbol] = [
+            DailyBar(symbol=symbol, day=bar.day, open=d(moves[bar.day]), close=d(moves[bar.day]))
+            if bar.day in moves
+            else bar
+            for bar in bars[symbol]
+        ]
+    return bars
+
+
+class DecidesFrom:
+    """A one-week momentum policy, k = 1, that reads the close ``days_before`` days before the Monday."""
+
+    def __init__(self, days_before: int) -> None:
+        self.days_before = days_before
+
+    def decide(self, today: Today, history: History) -> Decision | None:
+        if today.day.weekday() != 0:
+            return None
+        decision_day = today.day - timedelta(days=self.days_before)
+        returns = {}
+        for symbol in sorted(today.tradable):
+            found = lookback_return(history.closes(symbol), decision_day, 1)
+            if found is not None:
+                returns[symbol] = found
+        return Decision(select_top(returns, 1), 1, Mode.REBALANCE)
+
+
+def test_f11_the_decision_is_the_sunday_close_and_the_fill_is_the_mondays_open() -> None:
+    policy = MomentumPolicy(tuple(F11_LEVELS), k=1, lookback_weeks=1, trend_weeks=None)
+    result = simulate(f11_bars(), policy, make_config(list(F11_LEVELS), weeks=3))
+    assert summary(result.fills) == [(monday(2), "AAAUSDT", "BUY", d("6.25"), d(160), "rebalance")]
+    assert equity_runs(result.days) == [(d(1000), 21)]
+    assert nonzero_returns(result.days) == {}
+    assert result.twr == 0
+    assert result.holdings == {"AAAUSDT": d("6.25")}
+    assert result.cash == 0
+    closes = {s: {bar.day: bar.close for bar in series} for s, series in f11_bars().items()}
+    both = frozenset(F11_LEVELS)
+    decision = policy.decide(Today(monday(2), both, d(0)), History(closes, monday(2)))
+    assert decision == Decision(("AAAUSDT",), 1, Mode.REBALANCE)
+
+
+def test_f11_the_momentum_differs_by_the_day_it_is_read_on() -> None:
+    closes = {s: {bar.day: bar.close for bar in series} for s, series in f11_bars().items()}
+    by_day = {
+        "sunday": date(2020, 1, 12),
+        "saturday": date(2020, 1, 11),
+        "friday": date(2020, 1, 10),
+    }
+    expected = {
+        "sunday": {"AAAUSDT": d("0.25"), "BBBUSDT": d("0.2")},
+        "saturday": {"AAAUSDT": d("-0.1"), "BBBUSDT": d("0.3")},
+        "friday": {"AAAUSDT": d("-0.2"), "BBBUSDT": d("0.4")},
+    }
+    top = {"sunday": ("AAAUSDT",), "saturday": ("BBBUSDT",), "friday": ("BBBUSDT",)}
+    for name, day in by_day.items():
+        found = {s: lookback_return(closes[s], day, 1) for s in closes}
+        assert found == expected[name]
+        assert select_top({s: v for s, v in found.items() if v is not None}, 1) == top[name]
+
+
+@pytest.mark.parametrize(
+    ("days_before", "bought"), [(1, "AAAUSDT"), (2, "BBBUSDT"), (3, "BBBUSDT")]
+)
+def test_f11_a_decision_from_any_other_day_changes_the_result(
+    days_before: int, bought: str
+) -> None:
+    result = simulate(f11_bars(), DecidesFrom(days_before), make_config(list(F11_LEVELS), weeks=3))
+    assert [(f.day, f.symbol, f.quantity, f.price) for f in result.fills] == [
+        (monday(2), bought, d("6.25"), d(160))
+    ]
+
+
+def test_f11_a_decision_from_the_trading_day_itself_is_stopped_by_the_history() -> None:
+    with pytest.raises(LookaheadError):
+        simulate(f11_bars(), DecidesFrom(0), make_config(list(F11_LEVELS), weeks=3))
+
+
+def test_f12_the_bdt_conversion_rounds_toward_zero_where_nearest_would_not() -> None:
+    assert usdt_from_bdt(d(10001)) == d("81.97540983")
+    assert usdt_from_bdt(d(30001)) == d("245.90983606")
+    assert usdt_from_bdt(d(5)) == d("0.04098360")
+    assert usdt_from_bdt(d(-10001)) == d("-81.97540983")
+    assert usdt_from_bdt(d(10001)) != d("81.97540984")
+    assert usdt_from_bdt(d(-10001)) != d("-81.97540984")
+    schedule = deposit_schedule(
+        date(2020, 1, 1), date(2020, 3, 31), usdt_from_bdt(d(30001)), usdt_from_bdt(d(10001))
+    )
+    assert schedule == {
+        date(2020, 1, 1): d("245.90983606"),
+        date(2020, 2, 1): d("81.97540983"),
+        date(2020, 3, 1): d("81.97540983"),
+    }
+    assert sum(schedule.values(), Decimal(0)) == d("409.86065572")
