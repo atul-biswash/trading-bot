@@ -262,3 +262,33 @@ Each mutation says what it makes the code do, because the name must be the exper
 ### The prediction rule in force
 
 A prediction that comes out wrong in either direction is recorded as a finding with its reach diagnosed; none is changed after the fact. F4a's buy-skip reason, predicted in section 6 as below the minimum notional and observed as no cash (`M5p-035`), is the one wrong prediction so far, and m4 is its mutation.
+
+## 8. M5p P174 resume: the survey of section 7, run once and scored (P174 C8)
+
+An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P174.json` was run once, as one spec, by `scripts/worktree_survey.py` in a detached worktree at `23999b0` outside the repository (`C:\Users\User\AppData\Local\Temp\m5p_survey_wt`, removed afterwards; `git worktree list` shows the main worktree only), with the testnet slots blanked and the H7 bot running. The predictions of section 7 were committed first and are not changed. The tool's output is `docs/research/m5p/SURVEY_RESULT_P174.txt`, 127 lines, 12,516 bytes, SHA-256 `bb453b43c8e416c690293bc1d17480a63e0537141a0778e7f8abfad2f1082ae9`, LF only. The tool wrote it with CRLF line ends (12,642 bytes, SHA-256 `5f00d5a13fd19be84ba1cf946d6eb5624e537312f65ee08fcd634b74909695ea`); the CRs were removed by one Python invocation that asserted 126 CR LF pairs and wrote the bytes, so the committed file obeys the LF rule, and the first digest names the tool's own bytes.
+
+**The baseline** was green (65 passed), and the import proof printed `trading_bot` and `tests` inside the worktree. Every restore was shown SHA-equal, and all copied files were intact.
+
+| | Mutation | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| m1 | trend equal is off | 7 | 7 | MATCH |
+| m2 | a tie keeps insertion order | 3 | 3 | MATCH |
+| m3 | lookback always one week | 6 | 6 | MATCH |
+| m4 | no cash cap on a buy | 9 | 9 | MATCH |
+| m5 | a pair at the horizon is sold as ended | 6 | **15** | **MORE** |
+| m6 | a data-end sale obeys the minimum notional | 1 | 1 | MATCH |
+| m7 | the history allows the trading day | 2 | 2 | MATCH |
+| m8 | a deposit counts as a gain | 4 | 4 | MATCH |
+| m9 | a BDT amount rounds up | 2 | 2 | MATCH |
+| m10 | the decision day is two days before | 3 | 3 | MATCH |
+| m12 | no fee on a buy | 3 | 3 | MATCH |
+| m15 | the benchmark invests every day | 1 | 1 | MATCH |
+
+**Eleven MATCH, one MORE, no FEWER and no crash:** 47 kills were predicted and 56 observed, and every one of the 56 failures was an assertion (`[kill]`), none a crash. **m5's nine extra kills** are F4a, F4b, F4c, F5, F7, the no-bar sale test and the F2 control, F1 and F10 in the candidates file: every test whose world ends with a position held on the dataset's last day. The prediction named only six such tests because it was written from the data-end tests and not from every world's last day; the reach was wider than the intent (the rule the survey itself carries: *reason from what a thing reaches, never from what it is for*). The extra kills are real coverage.
+
+**The two declared abstentions, scored.**
+
+- **m10, the decision-day offset: the abstention SURVIVED as predicted.** The three kills were the three policy tests that key their closes by Sunday alone and no simulation fixture failed, so the decision's day offset was pinned by nothing that runs through the simulator. R-PB requires a fixture that moves within the week.
+- **BDT rounding to nearest: NOT RUN by the survey.** The survey's m9 was a round UP, which was killed as predicted; the round-to-nearest claim was a prose abstention and no mutation of it was in the spec, so the survey says nothing about it either way. What was measured, read-only, is the arithmetic: **to nearest equals down for every amount the tests convert** (30,000/122 = 245.90163934, 10,000/122 = 81.96721311, 12,200/122 = 100, 100/3 = 33.33333333, each the same both ways at the ninth place), so a round-to-nearest mutation would survive every one of them, as predicted, and the survival is a property of the chosen amounts. Amounts that separate the two do exist: 10,001 BDT at 122 is 81.97540983 down and 81.97540984 to nearest, 30,001 BDT is 245.90983606 and 245.90983607, and 5 BDT is 0.04098360 and 0.04098361. R-PB requires the pin.
+
+**What section 7 predicted of its own tests' blindness was right in both places**, and the survey's value was in naming them before the owner ruled.

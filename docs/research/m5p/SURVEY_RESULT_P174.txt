@@ -1,0 +1,127 @@
+worktree at 23999b08a22d92e6c86a33a7cfc283954c4c052d of 23999b08a22d92e6c86a33a7cfc283954c4c052d
+[baseline] exit 0: 65 passed in 0.92s; failing: []
+import proof: trading_bot=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\src\trading_bot\__init__.py
+import proof: tests=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\tests\__init__.py
+[m1-trend-equal-is-off] MUTATED src/trading_bot/backtesting/m5p/ranking.py: '    return closes[decision_day] >= total / weeks' -> '    return closes[decision_day] > total / weeks'
+[m1-trend-equal-is-off] restored; sha equal to before = True
+[m1-trend-equal-is-off] predicted 7, observed 7: MATCH
+     killed: test_f2_the_trend_filter_sends_the_portfolio_to_usdt_and_back  [kill]
+     killed: test_a_close_equal_to_the_average_is_on_and_just_below_is_off  [kill]
+     killed: test_a_hole_in_the_window_makes_the_filter_undefined  [kill]
+     killed: test_f2_the_trend_filter_at_every_sunday_with_a_four_week_window  [kill]
+     killed: test_the_average_includes_the_decision_days_own_close  [kill]
+     killed: test_the_default_twenty_week_window_needs_twenty_sundays  [kill]
+     killed: test_the_window_length_matters  [kill]
+     declared abstention: test_an_off_or_undefined_trend_filter_returns_an_empty_decision_with_k_slots: its on case is 120 against 110, strictly above, so equality is never reached
+     declared abstention: test_the_filter_needs_the_decision_days_own_close: expects None, which no comparison changes
+[m2-the-tie-keeps-insertion-order] MUTATED src/trading_bot/backtesting/m5p/ranking.py: 'key=lambda symbol: (-returns[symbol], symbol)' -> 'key=lambda symbol: (-returns[symbol], "")'
+[m2-the-tie-keeps-insertion-order] restored; sha equal to before = True
+[m2-the-tie-keeps-insertion-order] predicted 3, observed 3: MATCH
+     killed: test_a_tie_among_negative_returns_breaks_the_same_way  [kill]
+     killed: test_f8_a_tie_is_broken_by_ascending_symbol  [kill]
+     killed: test_the_selection_does_not_depend_on_the_order_the_mapping_was_built_in  [kill]
+     declared abstention: every candidate test through the simulator: the policy builds its mapping in the order of its symbols, which is ascending symbol in every fixture, so insertion order equals the tie rule
+     declared abstention: test_the_highest_return_comes_first_and_a_lower_symbol_does_not_outrank_it: no tie
+[m3-the-lookback-is-always-one-week] MUTATED src/trading_bot/backtesting/m5p/ranking.py: '    base = closes.get(decision_day - weeks * WEEK)' -> '    base = closes.get(decision_day - WEEK)'
+[m3-the-lookback-is-always-one-week] restored; sha equal to before = True
+[m3-the-lookback-is-always-one-week] predicted 6, observed 6: MATCH
+     killed: test_f1_the_momentum_policy_over_the_four_pair_world  [kill]
+     killed: test_f7_a_pair_enters_the_ranking_only_after_its_full_lookback  [kill]
+     killed: test_f1_no_pair_has_two_weeks_of_history_at_the_first_two_sundays  [kill]
+     killed: test_f1_the_top_two_at_each_sunday[4-expected2]  [kill]
+     killed: test_the_base_day_is_exactly_the_lookback_weeks_back_and_nothing_closer_counts  [kill]
+     killed: test_the_lookback_return_is_close_over_base_close_less_one  [kill]
+     declared abstention: test_f1_the_momentum_values_at_week_two: at week 2 the one-week base level equals the two-week base level for all four pairs
+     declared abstention: test_f1_the_top_two_at_each_sunday at weeks 2 and 3: the one-week momentum picks the same two pairs
+     declared abstention: every one-week-lookback test: the mutation is the identity for weeks equal to 1
+[m4-no-cash-cap-on-a-buy] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '        quantity = min(rounded, affordable)' -> '        quantity = rounded'
+[m4-no-cash-cap-on-a-buy] restored; sha equal to before = True
+[m4-no-cash-cap-on-a-buy] predicted 9, observed 9: MATCH
+     killed: test_f5_the_policy_drops_a_pair_whose_data_ended_and_the_simulator_sells_it  [kill]
+     killed: test_f6_the_fee_alone_through_the_policy  [kill]
+     killed: test_a_buy_with_no_cash_left_is_skipped_for_cash  [kill]
+     killed: test_a_data_end_sale_ignores_the_minimum_notional  [kill]
+     killed: test_costs_are_charged_on_both_sides  [kill]
+     killed: test_f4a_an_order_below_the_minimum_notional_is_skipped_and_the_position_stays  [kill]
+     killed: test_f4b_a_quantity_is_rounded_down_to_the_lot_step_and_a_buy_is_capped_by_cash  [kill]
+     killed: test_f5_a_pair_whose_data_ends_while_held_is_sold_at_its_last_close_less_slippage  [kill]
+     killed: test_f6_the_fee_alone_and_a_data_end_sale_that_pays_it  [kill]
+     declared abstention: test_f1, test_f2, test_f3 and test_f10 in every file: every buy there is exactly affordable, so the cap never binds
+     declared abstention: test_f4c_an_order_that_rounds_to_nothing_is_skipped_for_the_lot_step: the capped and the uncapped quantity are both 2
+[m5-a-pair-at-the-horizon-is-sold-as-ended] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '        if day >= self.book.horizon:' -> '        if day > self.book.horizon:'
+[m5-a-pair-at-the-horizon-is-sold-as-ended] restored; sha equal to before = True
+[m5-a-pair-at-the-horizon-is-sold-as-ended] predicted 6, observed 15: MORE
+     killed: test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells  [kill]
+     killed: test_f1_the_momentum_policy_over_the_four_pair_world  [kill]
+     killed: test_f2_control_without_the_filter_the_same_world_stays_invested_through_the_dip  [kill]
+     killed: test_f2_the_trend_filter_sends_the_portfolio_to_usdt_and_back  [kill]
+     killed: test_f3_a_deposit_landing_mid_week_waits_for_the_next_monday  [kill]
+     killed: test_f5_the_policy_drops_a_pair_whose_data_ended_and_the_simulator_sells_it  [kill]
+     killed: test_f7_a_pair_enters_the_ranking_only_after_its_full_lookback  [kill]
+     killed: test_a_pair_that_reaches_the_datasets_last_day_has_not_ended  [kill]
+     killed: test_f10_invest_mode_is_buy_and_hold_with_deposits  [kill]
+     killed: test_f1_the_four_pair_world_trade_by_trade  [kill]
+     killed: test_f4a_an_order_below_the_minimum_notional_is_skipped_and_the_position_stays  [kill]
+     killed: test_f4b_a_quantity_is_rounded_down_to_the_lot_step_and_a_buy_is_capped_by_cash  [kill]
+     killed: test_f4c_an_order_that_rounds_to_nothing_is_skipped_for_the_lot_step  [kill]
+     killed: test_f5_a_pair_whose_data_ends_while_held_is_sold_at_its_last_close_less_slippage  [kill]
+     killed: test_selling_a_pair_with_no_bar_today_is_skipped_and_it_is_marked_at_its_last_close  [kill]
+     KILLED BEYOND PREDICTION: test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells
+     KILLED BEYOND PREDICTION: test_f1_the_momentum_policy_over_the_four_pair_world
+     KILLED BEYOND PREDICTION: test_f2_control_without_the_filter_the_same_world_stays_invested_through_the_dip
+     KILLED BEYOND PREDICTION: test_f4a_an_order_below_the_minimum_notional_is_skipped_and_the_position_stays
+     KILLED BEYOND PREDICTION: test_f4b_a_quantity_is_rounded_down_to_the_lot_step_and_a_buy_is_capped_by_cash
+     KILLED BEYOND PREDICTION: test_f4c_an_order_that_rounds_to_nothing_is_skipped_for_the_lot_step
+     KILLED BEYOND PREDICTION: test_f5_the_policy_drops_a_pair_whose_data_ended_and_the_simulator_sells_it
+     KILLED BEYOND PREDICTION: test_f7_a_pair_enters_the_ranking_only_after_its_full_lookback
+     KILLED BEYOND PREDICTION: test_selling_a_pair_with_no_bar_today_is_skipped_and_it_is_marked_at_its_last_close
+     declared abstention: test_f6 in both files: the only holding is sold on its own last day before the horizon
+     declared abstention: test_a_data_end_sale_ignores_the_minimum_notional: the held pair ends before the horizon
+[m6-a-data-end-sale-obeys-the-minimum-notional] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '"data_end", forced=True' -> '"data_end", forced=False'
+[m6-a-data-end-sale-obeys-the-minimum-notional] restored; sha equal to before = True
+[m6-a-data-end-sale-obeys-the-minimum-notional] predicted 1, observed 1: MATCH
+     killed: test_a_data_end_sale_ignores_the_minimum_notional  [kill]
+     declared abstention: test_f5 and test_f6 in both files: their minimum notional is 0, so the sale passes the check
+[m7-the-history-allows-the-trading-day] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '        if day >= self._cutoff:' -> '        if day > self._cutoff:'
+[m7-the-history-allows-the-trading-day] restored; sha equal to before = True
+[m7-the-history-allows-the-trading-day] predicted 2, observed 2: MATCH
+     killed: test_a_policy_that_reads_todays_close_is_stopped  [kill]
+     killed: test_the_history_forbids_the_day_being_traded_and_everything_after  [kill]
+     declared abstention: every policy test through the simulator: the momentum policy reads the day before, never the cutoff
+[m8-a-deposit-counts-as-a-gain] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '        base = previous + deposit' -> '        base = previous'
+[m8-a-deposit-counts-as-a-gain] restored; sha equal to before = True
+[m8-a-deposit-counts-as-a-gain] predicted 4, observed 4: MATCH
+     killed: test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells  [kill]
+     killed: test_f3_a_deposit_landing_mid_week_waits_for_the_next_monday  [kill]
+     killed: test_a_deposit_is_a_flow_and_not_a_return  [kill]
+     killed: test_f10_invest_mode_is_buy_and_hold_with_deposits  [kill]
+     declared abstention: test_f1, test_f5, test_f6 and test_f2: one deposit on the first day, where the previous equity is zero and the day's return is 0 either way
+     declared abstention: test_f9_time_weighted_return_is_unaffected_by_a_deposit: it tests the standalone function, which this line does not touch
+[m9-the-deposit-rounds-up] MUTATED src/trading_bot/backtesting/m5p/candidates.py: 'rounding=ROUND_DOWN' -> 'rounding="ROUND_UP"'
+[m9-the-deposit-rounds-up] restored; sha equal to before = True
+[m9-the-deposit-rounds-up] predicted 2, observed 2: MATCH
+     killed: test_the_bdt_amounts_convert_at_122_and_round_down_to_eight_places  [kill]
+     killed: test_the_owners_deposit_schedule_over_the_in_sample_window  [kill]
+     declared abstention: a rounding to nearest instead of down would survive every test: the quotients 245.9016393442, 81.9672131147 and 33.3333333333 all round down at the ninth place
+[m10-the-decision-is-two-days-before] MUTATED src/trading_bot/backtesting/m5p/candidates.py: '        decision_day = today.day - timedelta(days=1)' -> '        decision_day = today.day - timedelta(days=2)'
+[m10-the-decision-is-two-days-before] restored; sha equal to before = True
+[m10-the-decision-is-two-days-before] predicted 3, observed 3: MATCH
+     killed: test_a_pair_with_no_bar_to_fill_against_is_not_ranked  [kill]
+     killed: test_an_off_or_undefined_trend_filter_returns_an_empty_decision_with_k_slots  [kill]
+     killed: test_the_momentum_policy_decides_on_mondays_only_and_from_the_sunday_before  [kill]
+     declared abstention: every simulation fixture (F1, F2, F3, F5, F6, F7, F10 and the F2 control): within a week the level is flat, so a Saturday close equals the Sunday close and the decision cannot tell them apart
+[m12-no-fee-on-a-buy] MUTATED src/trading_bot/backtesting/m5p/rebalance.py: '        self.cash -= notional + fee' -> '        self.cash -= notional'
+[m12-no-fee-on-a-buy] restored; sha equal to before = True
+[m12-no-fee-on-a-buy] predicted 3, observed 3: MATCH
+     killed: test_f6_the_fee_alone_through_the_policy  [kill]
+     killed: test_costs_are_charged_on_both_sides  [kill]
+     killed: test_f6_the_fee_alone_and_a_data_end_sale_that_pays_it  [kill]
+     declared abstention: every test with a fee of 0: the fee is 0 in all of them but F6 and the cost test
+[m15-the-benchmark-invests-on-every-day] MUTATED src/trading_bot/backtesting/m5p/candidates.py: '        if today.deposit <= 0 or not all(' -> '        if today.deposit < 0 or not all('
+[m15-the-benchmark-invests-on-every-day] restored; sha equal to before = True
+[m15-the-benchmark-invests-on-every-day] predicted 1, observed 1: MATCH
+     killed: test_the_benchmark_waits_for_a_deposit_and_for_both_pairs_to_trade  [kill]
+     declared abstention: test_f10_the_benchmark_buys_half_of_each_deposit_into_each_pair_and_never_sells: on a day with no cash the extra decisions skip below the lot step and place no fill, so the fills, the equity and the return are unchanged
+all copied files are intact
+worktrees: F:/trading bot/files/binance-trading-bot/binance-trading-bot  23999b0 [main]
+exit=0
