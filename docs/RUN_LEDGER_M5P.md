@@ -292,3 +292,30 @@ An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P1
 - **BDT rounding to nearest: NOT RUN by the survey.** The survey's m9 was a round UP, which was killed as predicted; the round-to-nearest claim was a prose abstention and no mutation of it was in the spec, so the survey says nothing about it either way. What was measured, read-only, is the arithmetic: **to nearest equals down for every amount the tests convert** (30,000/122 = 245.90163934, 10,000/122 = 81.96721311, 12,200/122 = 100, 100/3 = 33.33333333, each the same both ways at the ninth place), so a round-to-nearest mutation would survive every one of them, as predicted, and the survival is a property of the chosen amounts. Amounts that separate the two do exist: 10,001 BDT at 122 is 81.97540983 down and 81.97540984 to nearest, 30,001 BDT is 245.90983606 and 245.90983607, and 5 BDT is 0.04098360 and 0.04098361. R-PB requires the pin.
 
 **What section 7 predicted of its own tests' blindness was right in both places**, and the survey's value was in naming them before the owner ruled.
+
+## 9. M5p P174 resume: the two R-PB fixtures, worked by hand before their tests exist (P174 C9, R-T, R-DQ)
+
+An observation log, so this section only adds. R-PB (charter section 10, `d11b1cb`) asks for two pins. Both fixtures are worked here, committed before either test is written, from the rules of charter section 9 and with invented prices.
+
+### F11, the decision-day offset, with prices that move within the week
+
+Pairs AAAUSDT and BBBUSDT; k = 1, lookback 1 week, no trend filter, 1,000 USDT on 2019-12-30, no costs, lot step 0.000001, weeks 0 to 2 (21 days, to 2020-01-19). The weekly levels are AAA 100, 125, 160 and BBB 100, 120, 160, and the closes of **three days of week 1 are overridden**: Friday 2020-01-10 AAA 80 and BBB 140; Saturday 2020-01-11 AAA 90 and BBB 130. Week 0 has no override (its Friday 2020-01-03, Saturday 01-04 and Sunday 01-05 all close at 100 for both). The week-1 Sunday, 2020-01-12, closes AAA 125 and BBB 120.
+
+The momentum the policy would read on Monday 2020-01-13, by the day it decides from:
+
+| Decides from | AAA | BBB | Top 1 |
+|---|---|---|---|
+| Sunday 01-12 against Sunday 01-05 (D7) | 125 / 100 - 1 = **0.25** | 120 / 100 - 1 = **0.2** | **AAAUSDT** |
+| Saturday 01-11 against Saturday 01-04 | 90 / 100 - 1 = -0.1 | 130 / 100 - 1 = 0.3 | BBBUSDT |
+| Friday 01-10 against Friday 01-03 | 80 / 100 - 1 = -0.2 | 140 / 100 - 1 = 0.4 | BBBUSDT |
+| Monday 01-13 itself | not readable: the history raises on any close on or after the trading day | | |
+
+So the policy's decision on Monday 2020-01-13 is `("AAAUSDT",)` with one slot, and a decision from the Friday or the Saturday would choose BBBUSDT. Monday 2020-01-06 trades nothing (no pair has a week of history at the Sunday of week 0). **The one trade is Monday 2020-01-13: BUY AAAUSDT 6.25 at 160**, the Monday open, which is neither the Sunday close (125) nor any other day's: 1,000 / 160 = 6.25. Daily equity **1000 for all 21 days** (cash for 14, then 6.25 x 160), every daily return 0, time-weighted return 0, final holding AAA 6.25, cash 0. A decision two or three days before the Monday would instead buy BBBUSDT 6.25 at 160.
+
+### F12, the BDT conversion rounds toward zero, on amounts where to-nearest and down differ
+
+At 122 BDT per USDT, quantized to eight places: **10,001 BDT = 81.97540983** (the quotient is 81.975409836065...; to nearest it is 81.97540984); **30,001 BDT = 245.90983606** (245.909836065573...; to nearest 245.90983607); **5 BDT = 0.04098360** (0.0409836065573...; to nearest 0.04098361); **-10,001 BDT = -81.97540983**, which is toward zero (rounding down on the number line, the floor, would give -81.97540984, and to nearest would too). With the owner's shape of schedule on these amounts, `deposit_schedule(2020-01-01, 2020-03-31, usdt(30,001 BDT), usdt(10,001 BDT))` is **{2020-01-01: 245.90983606, 2020-02-01: 81.97540983, 2020-03-01: 81.97540983}**, **409.86065572** USDT in all (to nearest it would be 409.86065575).
+
+### The predicted outcome of the re-survey, before the tests exist
+
+The m9 mutation of section 7, a round up, is already killed. The R-PB pin needs the mutation the survey left out: **a round to nearest** (`rounding="ROUND_HALF_UP"`), which every test of the first run survived by arithmetic and which F12's assertions on 10,001, 30,001 and 5 BDT must now kill. And m10, the decision day two days before, which F11 must kill through the simulator. The full predictions, written once the tests exist, are section 10.
