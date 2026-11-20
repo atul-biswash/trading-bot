@@ -1,0 +1,171 @@
+worktree at 5a3ec371123c37f0d7649f701554d7697436be3d of 5a3ec371123c37f0d7649f701554d7697436be3d
+[baseline] exit 0: 229 passed in 16.43s; failing: []
+import proof: trading_bot=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\src\trading_bot\__init__.py
+import proof: tests=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\tests\__init__.py
+[m1-the-weeks-gate-is-strict] MUTATED scripts/m5p_evaluate.py: '        weeks=weeks >= MIN_INVESTED_WEEKS,' -> '        weeks=weeks > MIN_INVESTED_WEEKS,'
+[m1-the-weeks-gate-is-strict] restored; sha equal to before = True
+[m1-the-weeks-gate-is-strict] predicted 2, observed 2: MATCH
+     killed: TestTheGatesAtTheirBoundaries::test_fifty_one_weeks_fails_and_fifty_two_passes  [kill]
+     killed: TestTheJudgeWorlds::test_a_floor_failure_at_fifty_one_weeks_and_a_pass_at_fifty_two  [kill]
+     declared abstention: every other judge and gate test: their weeks are 60 or 10, never 52
+[m2-a-zero-bootstrap-percentile-passes] MUTATED scripts/m5p_evaluate.py: 'bootstrap_p5 is not None and bootstrap_p5 > 0.0' -> 'bootstrap_p5 is not None and bootstrap_p5 >= 0.0'
+[m2-a-zero-bootstrap-percentile-passes] restored; sha equal to before = True
+[m2-a-zero-bootstrap-percentile-passes] predicted 1, observed 1: MATCH
+     killed: TestTheGatesAtTheirBoundaries::test_a_bootstrap_percentile_of_zero_fails_and_a_hair_above_passes  [kill]
+     declared abstention: every judge world: the weak candidates' 5th percentile is about -0.29 and the strong one's about 76, so none lies on zero
+[m3-a-deflated-sharpe-of-exactly-the-bar-passes] MUTATED scripts/m5p_evaluate.py: '        dsr=dsr > DSR_MIN,' -> '        dsr=dsr >= DSR_MIN,'
+[m3-a-deflated-sharpe-of-exactly-the-bar-passes] restored; sha equal to before = True
+[m3-a-deflated-sharpe-of-exactly-the-bar-passes] predicted 1, observed 1: MATCH
+     killed: TestTheGatesAtTheirBoundaries::test_a_deflated_sharpe_of_exactly_the_bar_fails_and_above_passes  [kill]
+     declared abstention: every judge world: no deflated Sharpe ratio there is 0.95
+[m4-a-sharpe-equal-to-the-benchmarks-passes] MUTATED scripts/m5p_evaluate.py: '        benchmark=sharpe_annual > benchmark_annual,' -> '        benchmark=sharpe_annual >= benchmark_annual,'
+[m4-a-sharpe-equal-to-the-benchmarks-passes] restored; sha equal to before = True
+[m4-a-sharpe-equal-to-the-benchmarks-passes] predicted 2, observed 2: MATCH
+     killed: TestTheGatesAtTheirBoundaries::test_a_sharpe_equal_to_the_benchmarks_fails_and_above_passes  [kill]
+     killed: TestTheJudgeWorlds::test_a_benchmark_equal_to_the_candidate_fails_it  [kill]
+     declared abstention: test_each_gate_decides_alone: its sharpe is 0.1 or 1.0 against 0.5, never equal
+[m5-a-tie-goes-to-the-larger-k] MUTATED scripts/m5p_evaluate.py: '        return (row.sharpe_annual, row.invested_weeks, -row.k)' -> '        return (row.sharpe_annual, row.invested_weeks, row.k)'
+[m5-a-tie-goes-to-the-larger-k] restored; sha equal to before = True
+[m5-a-tie-goes-to-the-larger-k] predicted 1, observed 1: MATCH
+     killed: TestSelection::test_equal_sharpe_and_weeks_goes_to_the_smaller_k  [kill]
+     declared abstention: test_a_tie_on_all_three_is_indeterminate_and_names_both: the two tied rows have the same k
+[m6-invested-weeks-do-not-break-a-tie] MUTATED scripts/m5p_evaluate.py: '        return (row.sharpe_annual, row.invested_weeks, -row.k)' -> '        return (row.sharpe_annual, 0, -row.k)'
+[m6-invested-weeks-do-not-break-a-tie] restored; sha equal to before = True
+[m6-invested-weeks-do-not-break-a-tie] predicted 1, observed 1: MATCH
+     killed: TestSelection::test_equal_sharpe_goes_to_more_invested_weeks  [kill]
+     declared abstention: test_a_lower_sharpe_with_more_weeks_does_not_win: the Sharpe decides before the weeks are read
+[m7-the-trial-count-is-the-pool-size] MUTATED scripts/m5p_evaluate.py: '        dsr = deflated_sharpe_pooled(sr_daily, pool, len(run.returns), skew, kurt, trials)' -> '        dsr = deflated_sharpe_pooled(sr_daily, pool, len(run.returns), skew, kurt, len(pool))'
+[m7-the-trial-count-is-the-pool-size] restored; sha equal to before = True
+[m7-the-trial-count-is-the-pool-size] predicted 2, observed 2: MATCH
+     killed: TestTheJudgeWorlds::test_a_different_trial_count_moves_the_deflated_sharpe  [kill]
+     killed: TestTheJudgeWorlds::test_the_deflation_pools_the_six_recorded_sharpes_with_the_four_candidates  [kill]
+     declared abstention: the one-pass, no-pass and sensitivity worlds: a smaller N lowers SR0 but the strong series still passes and the weak ones still fail
+[m8-a-span-ending-on-the-windows-first-day-touches-it] MUTATED scripts/m5p_evaluate.py: 'end_exclusive > RESERVED_BEGIN:' -> 'end_exclusive >= RESERVED_BEGIN:'
+[m8-a-span-ending-on-the-windows-first-day-touches-it] restored; sha equal to before = True
+[m8-a-span-ending-on-the-windows-first-day-touches-it] predicted 2, observed 2: MATCH
+     killed: TestTheReservedWindowSpan::test_a_span_clear_of_the_window_is_accepted[begin0-end0]  [crash m5p_evaluate.GuardError]
+     killed: TestTheReservedWindowSpan::test_the_last_day_before_the_window_is_not_touching  [crash m5p_evaluate.GuardError]
+     declared abstention: every test that runs a span ending 2020-07-01, which is clear of the window
+[m9-a-span-starting-on-the-windows-end-touches-it] MUTATED scripts/m5p_evaluate.py: 'if begin < RESERVED_END and' -> 'if begin <= RESERVED_END and'
+[m9-a-span-starting-on-the-windows-end-touches-it] restored; sha equal to before = True
+[m9-a-span-starting-on-the-windows-end-touches-it] predicted 2, observed 2: MATCH
+     killed: TestTheReservedWindowSpan::test_a_span_clear_of_the_window_is_accepted[begin2-end2]  [crash m5p_evaluate.GuardError]
+     killed: TestTheReservedWindowSpan::test_the_first_day_after_the_window_is_not_touching  [crash m5p_evaluate.GuardError]
+     declared abstention: every refusal test: they all begin before 2026-10-01
+[m10-a-monday-begin-skips-to-the-next-monday] MUTATED scripts/m5p_evaluate.py: '    first = begin + timedelta(days=(7 - begin.weekday()) % 7)' -> '    first = begin + timedelta(days=(7 - begin.weekday()))'
+[m10-a-monday-begin-skips-to-the-next-monday] restored; sha equal to before = True
+[m10-a-monday-begin-skips-to-the-next-monday] predicted 1, observed 1: MATCH
+     killed: TestTheCalendar::test_a_monday_begin_is_itself_the_first_and_an_exclusive_end_is_not_included  [kill]
+     declared abstention: every other calendar and invested-weeks test: they begin on a Wednesday, Sunday or Tuesday, where the modulo changes nothing
+[m11-a-fill-on-the-monday-is-not-replayed-that-monday] MUTATED scripts/m5p_evaluate.py: 'ordered[cursor].day <= monday' -> 'ordered[cursor].day < monday'
+[m11-a-fill-on-the-monday-is-not-replayed-that-monday] restored; sha equal to before = True
+[m11-a-fill-on-the-monday-is-not-replayed-that-monday] predicted 7, observed 7: MATCH
+     killed: TestAFlatWorld::test_every_monday_of_the_half_year_is_an_invested_week  [kill]
+     killed: TestInvestedWeeks::test_a_partial_sale_still_holds_the_pair  [kill]
+     killed: TestInvestedWeeks::test_a_position_carried_through_a_monday_counts  [kill]
+     killed: TestInvestedWeeks::test_a_sale_in_the_middle_of_a_week_ends_that_weeks_holding  [kill]
+     killed: TestInvestedWeeks::test_the_hand_worked_fixture_is_five_weeks_of_seven  [kill]
+     killed: TestInvestedWeeks::test_the_input_order_does_not_matter  [kill]
+     killed: TestInvestedWeeks::test_two_pairs_held_at_once_count_the_week_once  [kill]
+     declared abstention: test_a_fill_before_the_first_monday_is_replayed: its early buy is held throughout, so every week is invested either way
+     declared abstention: the two oversell tests: the sale is replayed by the next Monday and still raises
+     declared abstention: test_a_fill_after_the_span_is_not_replayed and test_no_fills_is_no_weeks: nothing is replayed
+[m12-an-oversale-is-not-refused] MUTATED scripts/m5p_evaluate.py: '            if held < 0:' -> '            if held < -(10**9):'
+[m12-an-oversale-is-not-refused] restored; sha equal to before = True
+[m12-an-oversale-is-not-refused] predicted 2, observed 2: MATCH
+     killed: TestInvestedWeeks::test_a_sale_of_an_unheld_pair_is_refused  [kill]
+     killed: TestInvestedWeeks::test_a_sale_of_more_than_is_held_is_refused  [kill]
+     declared abstention: every other invested-weeks test: none sells more than it holds
+[m13-an-upper-case-digest-is-a-match] MUTATED scripts/m5p_evaluate.py: 'M5P frozen digest (\\S+) ([0-9a-f]{64})' -> 'M5P frozen digest (\\S+) ([0-9a-fA-F]{64})'
+[m13-an-upper-case-digest-is-a-match] restored; sha equal to before = True
+[m13-an-upper-case-digest-is-a-match] predicted 1, observed 1: MATCH
+     killed: TestTheGuardRefusesAMissingOrRepeatedLine::test_an_upper_case_digest_is_not_a_match  [kill]
+     declared abstention: every other guard test: their digests are lower case
+[m14-a-line-recorded-twice-is-allowed] MUTATED scripts/m5p_evaluate.py: '        if len(recorded) > 1:' -> '        if len(recorded) > 2:'
+[m14-a-line-recorded-twice-is-allowed] restored; sha equal to before = True
+[m14-a-line-recorded-twice-is-allowed] predicted 1, observed 1: MATCH
+     killed: TestTheGuardRefusesAMissingOrRepeatedLine::test_a_line_recorded_twice_is_refused_even_when_both_agree  [kill]
+     declared abstention: every other guard test: none records a path more than once
+[m15-the-digest-comparison-never-fires] MUTATED scripts/m5p_evaluate.py: '        if actual != recorded[0]:' -> '        if actual != actual:'
+[m15-the-digest-comparison-never-fires] restored; sha equal to before = True
+[m15-the-digest-comparison-never-fires] predicted 9, observed 9: MATCH
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[docs/M5P_PREREGISTRATION.md]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[docs/research/m5p/MANIFEST_1d.jsonl]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[docs/research/m5p/RULES.json]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[scripts/m5p_evaluate.py]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[src/trading_bot/backtesting/m5p/candidates.py]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[src/trading_bot/backtesting/m5p/ranking.py]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[src/trading_bot/backtesting/m5p/rebalance.py]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_a_file_edited_after_it_was_recorded_is_refused[src/trading_bot/backtesting/sharpe_stats.py]  [kill]
+     killed: TestTheGuardRefusesAChangedFile::test_the_runner_itself_is_among_the_files_a_change_refuses  [kill]
+     declared abstention: the acceptance and missing-line tests: their files are unchanged, so no mismatch was expected
+[m16-a-reserved-month-is-no-longer-checked-in-the-loader] MUTATED scripts/m5p_evaluate.py: '    for month in months:\n        check_month(month)\n' -> '    for month in months:\n        pass\n'
+[m16-a-reserved-month-is-no-longer-checked-in-the-loader] restored; sha equal to before = True
+[m16-a-reserved-month-is-no-longer-checked-in-the-loader] predicted 1, observed 1: MATCH
+     killed: TestLoadBars::test_a_reserved_month_is_refused_before_any_file_is_opened  [kill]
+     declared abstention: the TestMonths tests: they call check_month directly
+     declared abstention: the evaluate and main span tests: check_span refuses before the loader is reached
+[m17-the-close-is-read-from-the-open-column] MUTATED scripts/m5p_evaluate.py: 'close=Decimal(fields[4])' -> 'close=Decimal(fields[1])'
+[m17-the-close-is-read-from-the-open-column] restored; sha equal to before = True
+[m17-the-close-is-read-from-the-open-column] predicted 8, observed 8: MATCH
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[-5]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[0]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[1.5e]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[Infinity]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[NaN]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[]  [kill]
+     killed: TestParseZip::test_a_price_that_is_not_a_positive_decimal_is_refused[abc]  [kill]
+     killed: TestParseZip::test_a_row_is_its_day_its_open_and_its_close  [kill]
+     declared abstention: test_no_other_column_is_parsed and every flat-world test: their open equals their close
+[m18-the-zip-hash-is-not-compared] MUTATED scripts/m5p_evaluate.py: '            if actual != entry.sha256:' -> '            if actual != actual:'
+[m18-the-zip-hash-is-not-compared] restored; sha equal to before = True
+[m18-the-zip-hash-is-not-compared] predicted 1, observed 1: MATCH
+     killed: TestLoadBars::test_a_zip_that_differs_from_the_manifest_is_refused_before_it_is_parsed  [kill]
+     declared abstention: every other load test: their zips are the ones the manifest lists
+[m19-the-row-count-is-not-compared] MUTATED scripts/m5p_evaluate.py: '            if len(parsed) != entry.rows:' -> '            if len(parsed) != len(parsed):'
+[m19-the-row-count-is-not-compared] restored; sha equal to before = True
+[m19-the-row-count-is-not-compared] predicted 1, observed 1: MATCH
+     killed: TestLoadBars::test_a_row_count_that_differs_from_the_manifest_is_refused  [kill]
+     declared abstention: every other load test: their counts agree with the manifest
+[m20-an-unbroken-tie-exits-zero] MUTATED scripts/m5p_evaluate.py: '    return 1 if evaluation.judgement.outcome == "INDETERMINATE" else 0' -> '    return 0'
+[m20-an-unbroken-tie-exits-zero] restored; sha equal to before = True
+[m20-an-unbroken-tie-exits-zero] predicted 2, observed 2: MATCH
+     killed: TestAFlipThatDecidesNothing::test_an_unbroken_tie_in_the_base_is_exit_code_one  [kill]
+     killed: TestMain::test_an_unbroken_tie_is_exit_code_one_and_still_writes_the_file  [kill]
+     declared abstention: every verdict test: FAIL and SELECTED exit 0 either way
+[m21-the-slippage-sensitivity-runs-at-the-base-costs] MUTATED scripts/m5p_evaluate.py: '("slip_0.25", SENSITIVITY_COSTS)' -> '("slip_0.25", BASE_COSTS)'
+[m21-the-slippage-sensitivity-runs-at-the-base-costs] restored; sha equal to before = True
+[m21-the-slippage-sensitivity-runs-at-the-base-costs] predicted 3, observed 3: MATCH
+     killed: TestAFlatWorld::test_costs_move_the_benchmarks_first_day_the_right_way  [kill]
+     killed: TestAFlatWorld::test_the_sensitivities_are_the_two_the_preregistration_names  [kill]
+     killed: TestTheResultFile::test_the_document_holds_the_verdict_the_parameters_and_the_frozen_digests  [kill]
+     declared abstention: the report test and the main tests: they name the sensitivity and its outcome, not its costs
+[m22-the-simulation-runs-one-day-past-the-span] MUTATED scripts/m5p_evaluate.py: '    end = end_exclusive - timedelta(days=1)' -> '    end = end_exclusive'
+[m22-the-simulation-runs-one-day-past-the-span] restored; sha equal to before = True
+[m22-the-simulation-runs-one-day-past-the-span] predicted 1, observed 1: MATCH
+     killed: TestAFlatWorld::test_four_candidates_and_a_benchmark_of_182_days  [kill]
+     declared abstention: the other flat-world tests: they read indexes below 60 or the invested weeks, which an extra last day does not move
+[m23-a-microsecond-open-time-need-not-be-whole-milliseconds] MUTATED scripts/m5p_evaluate.py: '        if raw[-3:] != "000":' -> '        if False:'
+[m23-a-microsecond-open-time-need-not-be-whole-milliseconds] restored; sha equal to before = True
+[m23-a-microsecond-open-time-need-not-be-whole-milliseconds] predicted 1, observed 1: MATCH
+     killed: TestParseZip::test_a_row_the_archive_does_not_write_is_refused[1577836800000001,1,1,1,1,1,1,1,1,1,1,1]  [kill]
+     declared abstention: test_a_microsecond_open_time_is_the_same_day: its microseconds end in 000
+[m24-an-off-grid-open-time-is-read-as-its-day] MUTATED scripts/m5p_evaluate.py: '    if milliseconds % DAY_MS != 0:' -> '    if False:'
+[m24-an-off-grid-open-time-is-read-as-its-day] restored; sha equal to before = True
+[m24-an-off-grid-open-time-is-read-as-its-day] predicted 1, observed 1: MATCH
+     killed: TestParseZip::test_a_row_the_archive_does_not_write_is_refused[1577836800001,1,1,1,1,1,1,1,1,1,1,1]  [kill]
+     declared abstention: every on-grid fixture
+[s1-a-row-on-the-windows-first-day-is-not-refused] MUTATED scripts/m5p_evaluate.py: 'if RESERVED_BEGIN <= day < RESERVED_END:' -> 'if RESERVED_BEGIN < day < RESERVED_END:'
+[s1-a-row-on-the-windows-first-day-is-not-refused] restored; sha equal to before = True
+[s1-a-row-on-the-windows-first-day-is-not-refused] predicted 0, observed 0: MATCH
+     declared abstention: DECLARED SURVIVOR: the only reserved-window row the tests build is dated 2024-01-05, so a row dated exactly 2024-01-01 is untested
+[s2-a-row-on-the-windows-last-day-is-refused] MUTATED scripts/m5p_evaluate.py: 'if RESERVED_BEGIN <= day < RESERVED_END:' -> 'if RESERVED_BEGIN <= day <= RESERVED_END:'
+[s2-a-row-on-the-windows-last-day-is-refused] restored; sha equal to before = True
+[s2-a-row-on-the-windows-last-day-is-refused] predicted 0, observed 0: MATCH
+     declared abstention: DECLARED SURVIVOR: no test builds a row dated 2026-10-01, the first day after the window
+[s3-the-result-file-records-the-registered-seed-whatever-ran] MUTATED scripts/m5p_evaluate.py: '            "seed": evaluation.seed,' -> '            "seed": SEED,'
+[s3-the-result-file-records-the-registered-seed-whatever-ran] restored; sha equal to before = True
+[s3-the-result-file-records-the-registered-seed-whatever-ran] predicted 0, observed 0: MATCH
+     declared abstention: DECLARED SURVIVOR: every evaluation the tests build runs with the registered seed, so the recorded and the registered seed never differ
+all copied files are intact
+worktrees: F:/trading bot/files/binance-trading-bot/binance-trading-bot  5a3ec37 [main]

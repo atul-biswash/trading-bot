@@ -470,3 +470,28 @@ An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P1
 | s3 | the result file records the registered seed whatever ran | **0** | **declared survivor**: every evaluation built runs with the registered seed |
 
 **Total predicted: 54 kills over 24 mutations and 3 declared survivors.** The three survivors are known holes and are declared in advance, not discovered: s1 and s2 are the row-level boundaries of the reserved window (the span and month boundaries are pinned, the row's is not) and s3 is the recorded seed. A mutation whose observed set is smaller than predicted halts the survey; a larger set is recorded; a declared survivor that is killed is recorded as a MORE. Whether to close s1 to s3 with tests is for the survey's report and the owner, and not part of this commit.
+
+## 15. M5p P175: the survey of section 14, run once and scored (P175 C7)
+
+An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P175.json` was run once, as one spec, by `scripts/worktree_survey.py` in a detached worktree at `5a3ec371123c37f0d7649f701554d7697436be3d` outside the repository (`C:\Users\User\AppData\Local\Temp\m5p_survey_wt`, removed afterwards; `git worktree list` shows the main worktree only), with the testnet slots blanked and the H7 bot running. The predictions of section 14 were committed first (`5a3ec37`) and are not changed. The tool's output is `docs/research/m5p/SURVEY_RESULT_P175.txt`, 171 lines, 18,254 bytes, SHA-256 `edce163092455155faa5a6b0a24cc0ec829cf8503ed0ed181fc4bd309afb1180`, LF only; the tool wrote it with CRLF line ends (18,425 bytes, SHA-256 `c1b43d8bfcd8351eb29c643823b9b8b8b20c9ec494dc301736eac91f239145fc`) and one Python invocation asserting 171 CR LF pairs removed the CRs, as in sections 8 and 11. The final status line `SURVEY_EXIT=0` was appended by the command that launched the run and is not part of the file.
+
+**The baseline** was green (229 passed in 16.43 s), the import proof printed `trading_bot` and `tests` inside the worktree, every restore was shown SHA-equal and all copied files were intact.
+
+**Result: 27 of 27 MATCH. Predicted 54 kills and observed 54; no FEWER, no MORE, and the three declared survivors survived as declared.**
+
+| | Mutation | Predicted | Observed | Verdict |
+|---|---|---|---|---|
+| m1 to m7 | gate (a) strict; gate (b) zero passes; gate (c) at the bar passes; gate (d) equal passes; tie to the larger k; weeks ignored in a tie; N is the pool size | 2, 1, 1, 2, 1, 1, 2 | 2, 1, 1, 2, 1, 1, 2 | MATCH each |
+| m8, m9 | a span ending 2024-01-01 touches; a span starting 2026-10-01 touches | 2, 2 | 2, 2 | MATCH each |
+| m10, m11, m12 | a Monday begin skips; a Monday fill replayed a week late; an oversale not refused | 1, 7, 2 | 1, 7, 2 | MATCH each |
+| m13, m14, m15 | an upper-case digest matches; a line twice allowed; the digest comparison never fires | 1, 1, 9 | 1, 1, 9 | MATCH each |
+| m16 to m19 | the loader's month check removed; the close read from the open column; the zip hash and the row count not compared | 1, 8, 1, 1 | 1, 8, 1, 1 | MATCH each |
+| m20, m21, m22 | a tie exits 0; the slippage sensitivity at base costs; the simulation one day long | 2, 3, 1 | 2, 3, 1 | MATCH each |
+| m23, m24 | a microsecond `open_time` not whole milliseconds; an off-grid `open_time` | 1, 1 | 1, 1 | MATCH each |
+| s1, s2, s3 | a row dated 2024-01-01 not refused; a row dated 2026-10-01 refused; the seed recorded is the registered one | 0, 0, 0 | 0, 0, 0 | MATCH each (declared survivors) |
+
+**The class of each kill.** 50 of the 54 are assertions (`[kill]`). The other 4, m8's and m9's, are `[crash m5p_evaluate.GuardError]`: each is an acceptance test whose contract is *this span must not be refused*, so a mutation that makes `check_span` refuse it fails the test by letting the `GuardError` escape and never by an `AssertionError`. That is the shape CLAUDE.md names under `M5i-115`: the type separates a kill from a crash, and this contract cannot report an assertion. They are real kills of the predicted tests, and the tool prints them as crash-class because it classifies by exception type alone.
+
+**Four predictions the survey tested that were easy to get wrong, and held.** m7's two kills rested on the strong series' deflated Sharpe ratio differing between N = 227 (0.99999977 by the scratch run) and N = 10, which is why the trial-count test and the pool-equality test both bite; the survey shows they did, and the N = 10 figure itself was not printed. m11's seven included the flat world's 26 weeks and excluded the early-fill test, whose held position makes every week invested either way. m17's eight depend on the price tests asserting the close column as well as the open. m22's extra day returns 0.0 and does not crash, because a missing bar marks at the last close.
+
+**What the survey leaves open, and it is the three declared survivors.** s1 and s2 are the row-level edges of the reserved window: the span and month checks are pinned at their boundaries by tests, and the row check, `RESERVED_BEGIN <= day < RESERVED_END` in `parse_zip`, is pinned only at 2024-01-05 inside it. A row dated 2024-01-01 or 2026-10-01 is not tested. s3: no test runs an evaluation with a seed other than the registered one, so the seed the result file records is not shown to be the seed used. **None of the three can change a verdict from a correct archive** (a month file of 2024-01 is refused by the month check before any row is parsed, and the seed is the registered one in the only route `main` offers), but each is a test that does not exist. Adding them is a tests-only change that does not touch a frozen file, and it is for the owner to say whether to spend a gate on it before the one in-sample run. REASONED.
