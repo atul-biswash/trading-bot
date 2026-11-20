@@ -330,3 +330,18 @@ An observation log, so this section only adds. The two tests of section 9 are co
 | m10 | `candidates.py`: the decision day is two days before the Monday | **4:** the three Sunday-keyed policy tests of the first run, **and `test_f11_the_decision_is_the_sunday_close_and_the_fill_is_the_mondays_open`**, whose fills assertion now sees BBBUSDT where it asserts AAAUSDT | the three other F11 tests (they drive their own `DecidesFrom` policy or call `lookback_return` directly, not `MomentumPolicy`); every other simulation fixture (a flat week) |
 
 **Total predicted: 5 kills.** Each of the two new kills must be an assertion (`[kill]`) and not a crash; a pass of either would mean the pin did not hold and a failure beyond the five is recorded.
+
+## 11. M5p P174 resume: the re-survey of section 10, run once and scored (P174 C12)
+
+An observation log, so this section only adds. `docs/research/m5p/SURVEY_SPEC_P174_RESURVEY.json` was run once, as one spec, by `scripts/worktree_survey.py` in a detached worktree at `f268fc1` outside the repository (removed afterwards; `git worktree list` shows the main worktree only), with the testnet slots blanked and the H7 bot running. The predictions of section 10 were committed first and are not changed. The output is `docs/research/m5p/SURVEY_RESULT_P174_RESURVEY.txt`, 24 lines, 2,366 bytes, SHA-256 `7d2124e193c854476d5241ee74d7f52e34a25c06b122d112dce555e8e507d16c`, LF only; the tool wrote it with CRLF line ends (2,389 bytes, SHA-256 `4b813ce5ca4066c037e742d8bc6af87943c0d6a826b86b9474b6e19ae379a306`) and one Python invocation asserting 23 CR LF pairs removed the CRs, as in section 8.
+
+The baseline was green with **72 passed**, which confirms the count section 10 corrected (65 plus 7), and the import proof printed `trading_bot` and `tests` inside the worktree. Every restore was shown SHA-equal and all copied files were intact.
+
+| | Mutation | Predicted | Observed | Verdict | Class of each failure |
+|---|---|---|---|---|---|
+| m9n | a BDT amount rounds to nearest | 1 | 1 | MATCH | `test_f12_the_bdt_conversion_rounds_toward_zero_where_nearest_would_not` **[kill]** |
+| m10 | the decision day is two days before | 4 | 4 | MATCH | the three Sunday-keyed policy tests and `test_f11_the_decision_is_the_sunday_close_and_the_fill_is_the_mondays_open`, all **[kill]** |
+
+**Both mutations that survived or were never run in the first survey are now killed by an assertion, and no failure was a crash.** The round to nearest, which every test of the first run passed by arithmetic, now fails on 10,001 BDT; the decision day two days before, which no simulation fixture caught, now fails the F11 simulation on its fills. The declared abstentions held: the conversion and schedule tests (their amounts round the same both ways), the three F11 tests that drive their own policy or call `lookback_return`, and every other flat-week fixture did not fail. Nothing was killed beyond the five, and nothing predicted was missed.
+
+**What P174 leaves open.** No run of the four candidates on real data was made, and none is part of P174: every number in sections 6 to 11 is a fixture. The pre-registration, which fixes what remains (the paper-test protocol, the sample windows' exact reads, the sensitivity run) before any return is computed, is the next document.

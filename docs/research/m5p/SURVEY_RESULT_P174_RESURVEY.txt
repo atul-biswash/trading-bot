@@ -1,0 +1,24 @@
+worktree at f268fc1e99d72e7f1e51fa562d7a38085f9d813f of f268fc1e99d72e7f1e51fa562d7a38085f9d813f
+[baseline] exit 0: 72 passed in 0.75s; failing: []
+import proof: trading_bot=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\src\trading_bot\__init__.py
+import proof: tests=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\tests\__init__.py
+[m9n-the-deposit-rounds-to-nearest] MUTATED src/trading_bot/backtesting/m5p/candidates.py: 'rounding=ROUND_DOWN' -> 'rounding="ROUND_HALF_UP"'
+[m9n-the-deposit-rounds-to-nearest] restored; sha equal to before = True
+[m9n-the-deposit-rounds-to-nearest] predicted 1, observed 1: MATCH
+     killed: test_f12_the_bdt_conversion_rounds_toward_zero_where_nearest_would_not  [kill]
+     declared abstention: test_the_bdt_amounts_convert_at_122_and_round_down_to_eight_places: its amounts round the same both ways at the ninth place
+     declared abstention: test_the_owners_deposit_schedule_over_the_in_sample_window: 245.90163934 and 81.96721311 round the same both ways
+[m10-the-decision-is-two-days-before] MUTATED src/trading_bot/backtesting/m5p/candidates.py: '        decision_day = today.day - timedelta(days=1)' -> '        decision_day = today.day - timedelta(days=2)'
+[m10-the-decision-is-two-days-before] restored; sha equal to before = True
+[m10-the-decision-is-two-days-before] predicted 4, observed 4: MATCH
+     killed: test_a_pair_with_no_bar_to_fill_against_is_not_ranked  [kill]
+     killed: test_an_off_or_undefined_trend_filter_returns_an_empty_decision_with_k_slots  [kill]
+     killed: test_f11_the_decision_is_the_sunday_close_and_the_fill_is_the_mondays_open  [kill]
+     killed: test_the_momentum_policy_decides_on_mondays_only_and_from_the_sunday_before  [kill]
+     declared abstention: test_f11_a_decision_from_any_other_day_changes_the_result: it drives its own policy, DecidesFrom, and does not run MomentumPolicy
+     declared abstention: test_f11_the_momentum_differs_by_the_day_it_is_read_on: it calls lookback_return directly
+     declared abstention: test_f11_a_decision_from_the_trading_day_itself_is_stopped_by_the_history: it drives DecidesFrom
+     declared abstention: every simulation fixture other than F11: a week is flat there, so a Saturday close equals the Sunday close
+all copied files are intact
+worktrees: F:/trading bot/files/binance-trading-bot/binance-trading-bot  f268fc1 [main]
+exit=0
