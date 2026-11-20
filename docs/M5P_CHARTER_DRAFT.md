@@ -86,6 +86,8 @@ R-PA (6) is the reading P173 took and P174 confirms: a gate is run one at a time
 
 The simulator and the momentum family are written to these rules, and `docs/RUN_LEDGER_M5P.md` section 6 works each fixture's outcome from them before any code exists.
 
+> **ANNOTATED AT P174 RESUME (C1): THE HEADING'S *"each is the owner's to overrule"* IS NO LONGER OPEN. R-PB (section 10) RATIFIES E1 TO E11.** **What survives:** the readings as the rules the code follows, and R-PB's two additions: the decision-day offset is to be pinned by a fixture whose prices move within the week, and the BDT conversion rounds toward zero, pinned by an amount where rounding to nearest and rounding down differ.
+
 - **E1 Calendar.** A decision day is a Sunday; the fill day is the next Monday. The decision reads only bars dated before the fill day, and the simulator hands the policy a view that raises on any later date.
 - **E2 Rankable.** A pair is ranked at a decision only if it has a bar on the decision day, a bar exactly `lookback` weeks earlier (D11) and a bar on the fill day. Its momentum is `close(decision) / close(base) - 1`. Fewer than the full lookback of data, or no bar to fill at, means not ranked.
 - **E3 Selection.** The top k by momentum, highest first. **A tie is broken by symbol, ascending in plain string order** (`AAAUSDT` before `BBBUSDT`). If fewer than k pairs are rankable, the rankable ones are held and the remaining slots stay in USDT; each held pair is sized at 1/k of equity, so the weight is not raised to fill the gap.
@@ -97,4 +99,8 @@ The simulator and the momentum family are written to these rules, and `docs/RUN_
 - **E9 Deposit amounts (D10).** 30,000 BDT and 10,000 BDT at 122 BDT per USDT, each rounded down to eight places: 245.90163934 and 81.96721311 USDT. The initial deposit is on the start day; a monthly deposit is on the first day of every month after the start day, so a run that starts on the first of a month deposits once that day.
 - **E10 The benchmark (D4).** Half of each deposit goes to BTCUSDT and half to ETHUSDT at that day's open, with the same costs and rules, on the day of the deposit; nothing is ever sold.
 - **E11 No stops (D12).** There is no per-position exit other than the weekly rebalance and the data-end sale.
+
+## 10. The owner's ruling R-PB, verbatim, recorded at the P174 resume
+
+> R-PB  Readings E1 to E11 are ratified. The decision-day offset must be pinned by a fixture whose prices move within the week, so that deciding on any day other than the Sunday close changes the result; D7's timing is the look-ahead guard. BDT conversion rounds toward zero, pinned by a deposit amount where rounding to nearest and rounding down differ.
 
