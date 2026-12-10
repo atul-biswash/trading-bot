@@ -1,0 +1,22 @@
+worktree at 0c8ea5eb6549703f1df22f14db69db3397a4b3da of 0c8ea5eb6549703f1df22f14db69db3397a4b3da
+copied tests/unit/test_m5p_evaluate.py sha 32a66df1abf37f653302cefc58961e64fba238c4777a2af00d2c6f3e04ab3706
+[baseline] exit 0: 232 passed in 16.25s; failing: []
+import proof: trading_bot=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\src\trading_bot\__init__.py
+import proof: tests=C:\Users\User\AppData\Local\Temp\m5p_survey_wt\tests\__init__.py
+[s1-a-row-on-the-windows-first-day-is-not-refused] MUTATED scripts/m5p_evaluate.py: 'if RESERVED_BEGIN <= day < RESERVED_END:' -> 'if RESERVED_BEGIN < day < RESERVED_END:'
+[s1-a-row-on-the-windows-first-day-is-not-refused] restored; sha equal to before = True
+[s1-a-row-on-the-windows-first-day-is-not-refused] predicted 1, observed 1: MATCH
+     killed: TestTheRowEdgesOfTheReservedWindow::test_a_row_dated_the_windows_first_day_is_refused  [kill]
+     declared abstention: every one of the 229 tests of the first survey: it declared this mutation a survivor
+[s2-a-row-on-the-windows-last-day-is-refused] MUTATED scripts/m5p_evaluate.py: 'if RESERVED_BEGIN <= day < RESERVED_END:' -> 'if RESERVED_BEGIN <= day <= RESERVED_END:'
+[s2-a-row-on-the-windows-last-day-is-refused] restored; sha equal to before = True
+[s2-a-row-on-the-windows-last-day-is-refused] predicted 1, observed 1: MATCH
+     killed: TestTheRowEdgesOfTheReservedWindow::test_the_first_day_after_the_window_is_read_and_the_last_day_inside_it_is_refused  [kill]
+     declared abstention: every one of the 229 tests of the first survey: it declared this mutation a survivor
+[s3-the-result-file-records-the-registered-seed-whatever-ran] MUTATED scripts/m5p_evaluate.py: '            "seed": evaluation.seed,' -> '            "seed": SEED,'
+[s3-the-result-file-records-the-registered-seed-whatever-ran] restored; sha equal to before = True
+[s3-the-result-file-records-the-registered-seed-whatever-ran] predicted 1, observed 1: MATCH
+     killed: TestTheResultFileRecordsTheSeedThatRan::test_the_seed_the_result_file_records_is_the_seed_the_run_used  [kill]
+     declared abstention: every one of the 229 tests of the first survey: it declared this mutation a survivor
+all copied files are intact
+worktrees: F:/trading bot/files/binance-trading-bot/binance-trading-bot  0c8ea5e [main]

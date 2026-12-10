@@ -1,0 +1,50 @@
+{
+  "copy": [
+    "tests/unit/test_m5p_evaluate.py"
+  ],
+  "tests": [
+    "tests/unit/test_m5p_evaluate.py"
+  ],
+  "proof": [
+    "trading_bot",
+    "tests"
+  ],
+  "mutations": [
+    {
+      "label": "s1-a-row-on-the-windows-first-day-is-not-refused",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "if RESERVED_BEGIN <= day < RESERVED_END:",
+      "new": "if RESERVED_BEGIN < day < RESERVED_END:",
+      "predict": [
+        "TestTheRowEdgesOfTheReservedWindow::test_a_row_dated_the_windows_first_day_is_refused"
+      ],
+      "abstain": [
+        "every one of the 229 tests of the first survey: it declared this mutation a survivor"
+      ]
+    },
+    {
+      "label": "s2-a-row-on-the-windows-last-day-is-refused",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "if RESERVED_BEGIN <= day < RESERVED_END:",
+      "new": "if RESERVED_BEGIN <= day <= RESERVED_END:",
+      "predict": [
+        "TestTheRowEdgesOfTheReservedWindow::test_the_first_day_after_the_window_is_read_and_the_last_day_inside_it_is_refused"
+      ],
+      "abstain": [
+        "every one of the 229 tests of the first survey: it declared this mutation a survivor"
+      ]
+    },
+    {
+      "label": "s3-the-result-file-records-the-registered-seed-whatever-ran",
+      "file": "scripts/m5p_evaluate.py",
+      "old": "            \"seed\": evaluation.seed,",
+      "new": "            \"seed\": SEED,",
+      "predict": [
+        "TestTheResultFileRecordsTheSeedThatRan::test_the_seed_the_result_file_records_is_the_seed_the_run_used"
+      ],
+      "abstain": [
+        "every one of the 229 tests of the first survey: it declared this mutation a survivor"
+      ]
+    }
+  ]
+}
