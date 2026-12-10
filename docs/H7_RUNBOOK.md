@@ -323,3 +323,23 @@ probes' authorisations and verbatim answers, and each row of section 11 as PASS,
 line or figure it rests on. **Read nothing as evidence until the run's start and every fault are recorded.**
 Then retire the clone as `CLAUDE.md` step C38 prescribes (rename the directory and its `.venv`; no shell may be
 inside it).
+
+## 14. Closing record, written at P176: H7 closed INCOMPLETE (R-OK)
+
+Appended after the run; **nothing above this section is edited.** The timeline, the final census, the three rulings and the findings are in `docs/RUN_LEDGER.md` sections 145 and 146.
+
+- **H7 closed INCOMPLETE under R-OK.** The stop rule's "10 days elapsed" was met on paper only, and the bot made 22 of the 60 bookings. Nothing in the closing says H7 passed, and no row of section 11 is marked here.
+- **F2 was not performed: a deviation under R-OJ.** The fault was suspended pending a read-only report, and R-OL item 1 keeps the suspension as recorded.
+- **Two unplanned stops occurred.** Stop 1 was a power loss after the last line at 2026-11-21T02:00:00Z, with no shutdown line. Stop 2 was a SIGINT at 09:06:20Z followed by a Windows restart request (System event 1074, User32) at 09:06:28Z, and `engine_stopped` was never reached. The origin of the SIGINT is unmeasured.
+- **H7b is required before M5o closes as PASS** (R-OK item 5), with the dust fix, the `h7_daily` fix, the corrected kill step below and a heartbeat line. It runs only on reliable power (a UPS or a VPS), with Windows Update paused and automatic restarts off for the run. Its scope is `docs/M5O_CHARTER_DRAFT.md` section 25, and its runbook is H8c's.
+
+### The F2 kill step is superseded for any future run
+
+Section 8's F2 row reads `Stop-Process -Id <the run pid> -Force`. **That step is superseded.** R-OK records that it can leave an orphaned interpreter, which is two bots on one account (finding `M5o-481`, REASONED: on Windows the venv `python.exe` is a launcher whose interpreter is a child process with a different pid, so killing one pid can leave the other alive). The step for any future run is:
+
+1. **Find the interpreter.** It is the child of the launcher. In boot 1 the bot logged pid 3324 and the launcher, the Windows venv launcher, was pid 4052; a separate interpreter pid was never observed in a process listing, so read the listing and do not assume the logged pid is the interpreter's. The interpreter's command line carries `-m trading_bot` and `run`.
+2. **Stop the interpreter:** `Stop-Process -Id <interpreter pid> -Force`.
+3. **Confirm both are gone:** `Get-Process -Id <interpreter pid>,<launcher pid>`. It must report that no process was found for each. **If the launcher remains, kill it** (`Stop-Process -Id <launcher pid> -Force`) **and confirm again.**
+4. **Only then relaunch** with the section 5 command. No second interpreter may exist for the account when the new one boots.
+
+This step was written at P176 and **has not been run**: P176 started no process, so it is a procedure and not a measurement. H8c's runbook for H7b restates it with its prerequisites.
