@@ -1278,7 +1278,9 @@ def test_the_decimal_to_float_boundary_converts_exactly_once() -> None:
 # ---- a flat-price world, worked by hand ------------------------------------------------------------------
 
 
-def world_of(tmp_path: Path, *, last: str = "2020-06") -> tuple[Store, ev.Evaluation]:
+def world_of(
+    tmp_path: Path, *, last: str = "2020-06", seed: int = ev.SEED
+) -> tuple[Store, ev.Evaluation]:
     store = Store(tmp_path, last)
     evaluation = ev.evaluate(
         store.root(tmp_path),
@@ -1288,6 +1290,7 @@ def world_of(tmp_path: Path, *, last: str = "2020-06") -> tuple[Store, ev.Evalua
         end_exclusive=date(2020, 7, 1),
         symbols=SYMBOLS,
         resamples=200,
+        seed=seed,
     )
     return store, evaluation
 
@@ -1601,3 +1604,48 @@ class TestMain:
             ev.main(["--data-dir", str(store.data_dir), "--out", str(target)], io.StringIO()) == 1
         )
         assert target.exists()
+
+
+# ---- the three survivors the survey declared (RUN_LEDGER_M5P sections 14 to 16) --------------------------
+
+
+def window_outcome(day: date, month: str) -> str | None:
+    """The code of the ``GuardError`` that ``parse_zip`` raises for a one-row zip dated ``day`` in ``month``,
+    or ``None`` when it reads the row. Returned and never raised, so a test that expects the row to be read
+    fails by assertion and not by an error that escapes."""
+    try:
+        ev.parse_zip(zip_of([csv_row(day, "1", "1")]), "BTCUSDT", month)
+    except ev.GuardError as exc:
+        return exc.code
+    return None
+
+
+class TestTheRowEdgesOfTheReservedWindow:
+    """The row check inside ``parse_zip``, pinned at both edges of ``[2024-01-01, 2026-10-01)``.
+
+    The span and month checks were pinned at their edges by the first survey, and this check, which is the
+    defence in depth behind them, was pinned only at 2024-01-05 inside the window (survivors s1 and s2).
+    """
+
+    def test_a_row_dated_the_windows_first_day_is_refused(self) -> None:
+        assert window_outcome(date(2024, 1, 1), "2024-01") == "reserved_window_data"
+
+    def test_the_first_day_after_the_window_is_read_and_the_last_day_inside_it_is_refused(
+        self,
+    ) -> None:
+        assert window_outcome(date(2026, 10, 1), "2026-10") is None
+        assert window_outcome(date(2026, 9, 30), "2026-09") == "reserved_window_data"
+
+
+class TestTheResultFileRecordsTheSeedThatRan:
+    """Every other evaluation these tests build runs with the registered seed, so the seed the result file
+    records could not differ from the registered one (survivor s3)."""
+
+    def test_the_seed_the_result_file_records_is_the_seed_the_run_used(
+        self, tmp_path: Path
+    ) -> None:
+        _, evaluation = world_of(tmp_path, seed=777)
+        document = ev.result_document(evaluation)
+        assert evaluation.seed == 777
+        assert document["parameters"]["seed"] == 777
+        assert document["parameters"]["seed"] != ev.SEED
