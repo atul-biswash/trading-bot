@@ -12234,3 +12234,15 @@ Citations are at `97d5ba6`; capture numbers are the physical lines of the final 
 - `M5o-480` (wording, architect-owned): R-OK's "the bot actually ran about 1.6 days" is the elapsed span from T0 to the last line (37 h 37 m 00 s, 1.567 days), which includes the 6 h 16 m 29 s the bot was down; the time the log covers is 31 h 20 m 31 s (1.306 days). Both are far below the stop rule's 5 and 10 days, so the ruling's conclusion is unaffected and the ruling is kept verbatim above, with the erratum directly after it. MEASURED (the timestamps of section 145, by subtraction).
 - `M5o-481` (hazard): on Windows the venv `python.exe` is a launcher whose interpreter runs as a child process with a different pid, so the runbook's original F2 step "Stop-Process -Id <the run pid> -Force" could leave one of the two alive, and a relaunch would then put two bots on one account. REASONED. Launcher pid 4052 was observed; a separate interpreter pid was never observed in a process listing (the bot logged pid 3324). The closing section of `docs/H7_RUNBOOK.md` (section 14) carries the superseding kill step, which is the mitigation.
 
+## 147. M5o P180: R-PH, the owner's decision after M5p's close, and the order it sets for M5o's next steps (P180 C1)
+
+An observation log, so this section only adds. It records a ruling and changes no record above it. HEAD before it is `65a5860`. M5p closed at P180 as FAIL at the in-sample stage (`docs/RUN_LEDGER_M5P.md` section 21), and the owner's decision after that result sets what M5o does next.
+
+**R-PH, as the P180 prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PH (owner decision, 2026-12-11). The owner chose option 1. Strategy research is paused. After the M5p closing (P180), work proceeds with H8a, H8b and H8c (P181 to P183), then H7b on reliable power (UPS or VPS, Windows Update paused, automatic restarts off). After H7b the owner decides again, after the legal check on crypto in Bangladesh. No new research family is chartered before that decision. The live-trading block stays armed.
+
+**What it fixes for M5o, and nothing more.** The order is H8a, H8b, H8c, then H7b. R-PG 6 renumbers the three H8 prompts P181 to P183; R-OM item 2 had numbered them P179 to P181 behind the M5p work, which has now closed, so the renumbering follows from R-PG 6 and R-OM's order is otherwise unchanged. H8's scope is R-OL item 3 as R-OM amended it (section 146 above and `docs/M5O_CHARTER_DRAFT.md` section 25), and H7b keeps the requirements R-OK item 5 gives it: the dust fix, the `h7_daily` fix, the corrected kill step and a heartbeat line, on reliable power with Windows Update paused and automatic restarts off. R-PH's *"UPS or VPS"* is R-OK item 5's *"UPS or VPS"*, restated. **It adds one thing M5o's earlier text does not carry:** after H7b the owner decides again, after the legal check on crypto in Bangladesh, and until then no research family is chartered. **The live-trading block is unchanged**, and this section changes no `src/` file, no setting and no bot.
+
+**Findings.** None allocated here in the M5o namespace; the last is `M5o-481`.
+

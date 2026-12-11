@@ -18,6 +18,23 @@ and the scope is the five items the owner names, whose current status is in the 
 order, with what exit evidence and under which halts is P159's.** The M5o charter is also the place that decides whether the
 blocked trailing-stop milestone (a venue `trailingDelta`, M5n's D1) stays blocked, since the owner's pause removes its only consumer.
 
+## M5p's CLOSE -- FAIL at the in-sample stage, and what is next (P180)
+
+M5p ran beside M5o and has closed: **FAIL at the in-sample stage, no candidate selected**, every candidate failing gate (c) only, the deflated Sharpe ratio at N = 227. The record is `docs/RUN_LEDGER_M5P.md` section 21; the result is `docs/research/m5p/RESULT_IN_SAMPLE.json` (SHA-256 `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5`, committed at `65a5860`); the milestone tag is `milestone/M5p`. The reserved window `[2024-01-01, 2026-10-01)` stays unread by M5p, and the trial ledger carried into any future family is 227. This section changes none of M5o's items and carries M5p's few open ones.
+
+**The owner's decision after the result, verbatim (R-PH):**
+
+> R-PH (owner decision, 2026-12-11). The owner chose option 1. Strategy research is paused. After the M5p closing (P180), work proceeds with H8a, H8b and H8c (P181 to P183), then H7b on reliable power (UPS or VPS, Windows Update paused, automatic restarts off). After H7b the owner decides again, after the legal check on crypto in Bangladesh. No new research family is chartered before that decision. The live-trading block stays armed.
+
+**What is next: H8a, prompt P181.** Then H8b (P182) and H8c (P183), then H7b. H8's scope is R-OL item 3 as R-OM amended it, set out at `docs/M5O_CHARTER_DRAFT.md` section 25 and quoted in `docs/RUN_LEDGER.md` section 146; the order of its three parts is R-OL's, and R-PG 6 only renumbers the prompts. H7b is the run M5o's closing needs before it can close as PASS (R-OK item 5), and it runs only on reliable power. Nothing here decides any part of H8 or H7b beyond what those rulings already say.
+
+**M5p's open items, carried and not resolved here.**
+- `M5p-085`: the runner has no run marker, so "single" was R-PF 2's rule for one prompt and not the runner's property.
+- `M5p-086`: the result schema holds no fills or holdings, so the void test of R-PD item 4 was met by citing code.
+- `M5p-083`: the runner's guard reads the charter from `HEAD`, so a step that needs it to pass follows the commit that records the digest line.
+- `M5p-087`: pre-registration item 9's context benchmark and item 7's in-sample maximum drawdown are NOT PRODUCED; computing either later needs a ruling and is disclosed as post hoc.
+- `M5p-093`: `CLAUDE.md` and `README.md` carry no M5p paragraph and still quote the older gate figures; whether and when to add them is the owner's.
+
 ## M5n's CLOSE -- the outcome, what resolved, and the register of everything still open
 
 **M5n outcome, recorded verbatim in `docs/PHASE_HISTORY.md` as the M5n entry's opening:** *"M5n outcome: FAIL at N7, with no

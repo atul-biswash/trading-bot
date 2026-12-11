@@ -138,3 +138,17 @@ M5P frozen digest docs/research/m5p/RULES.json c1ce440d70b66221ed5a0f49b4b6451c9
 
 Recorded at P175 C5: the runner at `da19739` (its blob hashes to the digest above), the estimator module (equal to M5n's frozen digest, unedited), the three M5p modules and the archive manifest. **`docs/research/m5p/RULES.json` has no line and no file**: R-PC10 makes it the owner's to supply, and until its digest line is recorded here the runner's guard refuses every run with `digest_line_missing` for that path. A line is the owner's to add, and adding it is the last step before the one in-sample run.
 
+## 13. Closing: M5p is CLOSED, FAIL at the in-sample stage, recorded at P180 (R-PG)
+
+**STATUS: CLOSED, FAIL.** Sections 1 to 12 above are left as written and are the record of their own dates; this section annotates and does not edit them. The one in-sample run was made at HEAD `4498ac5` and its result committed at `65a5860` (`docs/research/m5p/RESULT_IN_SAMPLE.json`, SHA-256 `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5`): outcome FAIL, no candidate selected, every candidate failing gate (c) only. The owner's R-PG accepts it, and the window `[2024-01-01, 2026-10-01)` stays unread by M5p. The closing record is `docs/RUN_LEDGER_M5P.md` section 21, which quotes R-PG and R-PH verbatim; the trial ledger carried forward is 227.
+
+**The three statements `M5p-084` named as false, each quoted with its correction.** The runner is frozen and the pre-registration is fixed, so none of the three is edited in place.
+
+1. **Section 11, R-PC10:** *"The runner reads `docs/research/m5p/RULES.json`, which **does not exist yet**"*. **It exists.** `docs/research/m5p/RULES.json` was committed at `8b48c44` under R-PD, SHA-256 `c1ce440d70b66221ed5a0f49b4b6451c9f94437d54c5553f72544df6baa90a21`, and the guard accepted the eight paths before the run.
+2. **The paragraph after section 12's digest lines:** *"`docs/research/m5p/RULES.json` has no line and no file"*. **Eight digest lines are recorded**, the eighth being that file's, committed at `8b48c44`; the paragraph is the record of P175's state.
+3. **The runner's docstring**, `scripts/m5p_evaluate.py`: *"which does not exist until the owner supplies it"*. **Stale, and left unedited because the runner is frozen** by its digest; the guard would refuse an edited tree.
+
+**Two further statements this closing makes stale, annotated and not edited.** (a) The STATUS line at the head of this file, *"STATUS: DRAFT."* with *"Nothing here has been run on a return"*: the in-sample run was made and its result is committed. (b) Section 2's *"A PASS leads only to a forward paper test on Testnet (D6), never straight to real money."*: the pre-registration, which fixes the stages, places one out-of-sample read of the selected candidate between an in-sample PASS and any forward test (its items 4, 5 and 7), and R-PF 5 rules that the pre-registration governs over this section (`M5p-089`). An in-sample PASS authorises nothing by itself.
+
+**What survives.** D1 to D12, R-PA, R-PB, readings E1 to E11 and R-PC1 to R-PC12 as the rules the run followed. R-PG 2: no gate, threshold, pool or candidate is revisited after the result, and any change to the deflation method applies only to a future family, by a charter written before that family's data is touched. R-PH: strategy research is paused and no new research family is chartered before the owner decides again, after H7b and the owner's legal check; the live-trading block stays armed.
+

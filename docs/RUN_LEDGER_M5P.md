@@ -727,3 +727,143 @@ Each prediction of section 19, scored against section 2 above and the readings f
 ### 5. What this section does not do
 
 It gives no reading of why the figures are what they are. Under R-PF 6, an in-sample outcome of FAIL means M5p records FAIL at this stage and `[2024-01-01, 2026-10-01)` **stays unread by M5p**: no out-of-sample runner exists, none was built, and nothing for that window was opened by this run (the guard's `check_span` and the loader's month check refuse it before any file is opened). Per R-PF 4, pre-registration item 9's context benchmark and item 7's in-sample maximum drawdown are **NOT PRODUCED** by the frozen runner (M5p-087); computing either later needs a ruling and would be disclosed as post hoc.
+
+## 21. M5p closing: FAIL at the in-sample stage (P180 C1)
+
+An observation log, so this section only adds; a citation names its file. HEAD before it is `65a5860`. This section is a record: no code, test, script or frozen file changed, no runner function but `check_guard` was called, and no figure below was recomputed. Every figure is quoted from section 20 of this file or from `docs/research/m5p/RESULT_IN_SAMPLE.json`.
+
+### 1. The rulings, verbatim
+
+**R-PG, as the P180 prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PG. 1. M5p's in-sample result is accepted: FAIL, no candidate selected; every candidate fails gate (c) only. All nine architect predictions HIT. 2. No gate, threshold, pool or candidate is revisited after the result; any change to the deflation method applies only to a future family, by a charter written before that family's data is touched. 3. [2024-01-01, 2026-10-01) stays unread by M5p. 4. M5p-090 and M5p-091 are accepted. 5. The trial ledger carried into any future family is 227. 6. The next prompt is the M5p closing rotation (P180); H8a, H8b and H8c become P181 to P183.
+
+**R-PH, as the P180 prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PH (owner decision, 2026-12-11). The owner chose option 1. Strategy research is paused. After the M5p closing (P180), work proceeds with H8a, H8b and H8c (P181 to P183), then H7b on reliable power (UPS or VPS, Windows Update paused, automatic restarts off). After H7b the owner decides again, after the legal check on crypto in Bangladesh. No new research family is chartered before that decision. The live-trading block stays armed.
+
+### 2. The outcome
+
+**M5p is FAIL at the in-sample stage, with no candidate selected.** The one in-sample run was made at HEAD `4498ac5` and its result committed at `65a5860`: `docs/research/m5p/RESULT_IN_SAMPLE.json`, 7,877 bytes, SHA-256 `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5` (section 20 of this file, section 1). Window `[2020-01-01, 2024-01-01)`, N = 227 (223 + 4), `outcome` FAIL, `selected` None.
+
+| candidate | annualised Sharpe | dsr | failed gate |
+|---|---|---|---|
+| mom_k3_l2w | 1.4895 | 0.0589 | (c) the deflated Sharpe ratio, against 0.95 |
+| mom_k3_l4w | 1.6125 | 0.0934 | (c) |
+| mom_k5_l2w | 1.4961 | 0.0658 | (c) |
+| mom_k5_l4w | 1.6770 | 0.1253 | (c) |
+
+Every candidate passes (a) at 121 invested weeks, (b) at a bootstrap 5th percentile of 0.58 to 0.78, and (d); only (c) fails, for all four. The benchmark's annualised Sharpe is 1.1820, and SR0 is 0.117408 daily, **2.2431 annualised**. Neither sensitivity (slippage 0.25 percent, fee 0.075 percent) selects anything or flips a gate. **Scorecard: 9 of 9 architect predictions HIT** (section 20, section 4).
+
+### 3. The reserved window
+
+`[2024-01-01, 2026-10-01)` **stays unread by M5p** (R-PG 3). The runner's `check_span` and the loader's month check refuse it before any file is opened, the one run read months to 2023-12 only (charter R-PC12), and no out-of-sample runner was built. The stored later bars (charter R6) were not opened. **This is subject to R-EF's limits and R-PA (4)**: earlier families did read BTCUSDT and ETHUSDT, the pairs of D4's benchmark, in parts of the window: S5's baseline over all of it by design, the M5m rehearsal and quarter scan over 2024-01-01 to 2025-04-01, and three M5m smoke runs of 2024-03 (`docs/PHASE_HISTORY.md`, the cumulative trial ledger's rows 1, 4 and 5). So "unread" is true of M5p and not of the repository, as `M5p-002` recorded.
+
+### 4. Not produced
+
+Pre-registration item 9's context benchmark (the equal-weight buy-and-hold of the 14-pair universe) and item 7's in-sample maximum drawdown (the forward test's early-halt threshold) were **NOT PRODUCED** by the frozen runner (`M5p-087`), and R-PF 4 rules that computing either later needs a ruling and is disclosed as post hoc. Item 7's forward test applies only after CONFIRMED, which cannot now occur.
+
+### 5. The findings, by number
+
+**91 identifiers, `M5p-001` to `M5p-091`.** Each carries its MEASURED, REASONED, DOCUMENTED or UNMEASURED mark in the commit that declared it, found by `git log milestone/M5n..HEAD` and the extractor `scripts/check_findings.py`. **`M5p-085` to `M5p-089` were produced by the P179a read-only report and were declared by no commit**: `scripts/check_findings.py milestone/M5n..HEAD M5p` read `declared 86, max 91, gaps [85,86,87,88,89]` at `65a5860`, and R-PF 8 accepts them by number. They are declared late, in the commit body of this closing, with the text of that report (`M5p-092`).
+
+- `M5p-001`: the charter records the owner's goal, capital and D1 to D6 verbatim, with readings R1 to R6 the owner may overrule.
+- `M5p-002`: D4's benchmark pairs were read by earlier families from 2024 on, so "unread by any M5p family" is not "unread".
+- `M5p-003`: N is 227, the ledger's 223 plus M5p's four.
+- `M5p-004`: the listing and universe predictions are committed before the listing request.
+- `M5p-005`: D1 as written admits BCHABCUSDT, renamed in November 2019, predicted and left unrepaired.
+- `M5p-006`: `scripts/m5p_archive.py` reads archive columns 0 and 7 only, structurally.
+- `M5p-007`: the full gate read 6,546 passed and 4 skipped, with `CLAUDE.md` and `README.md` still on older figures.
+- `M5p-008` to `M5p-010`: WITHDRAWN, declared in a local commit undone before push, re-declared as 013 to 015.
+- `M5p-011`: P173's 1,500-line halt was crossed once, locally, because a check shared a command chain with its commit.
+- `M5p-012`: the listing record's digest names the superseded `indent=1` layout.
+- `M5p-013`: the archive listing holds 3,760 symbols, 774 USDT-quoted, 80 with a first month before 2019-10.
+- `M5p-014`: the 80 carry six stablecoin bases and four with no bar in D1's volume window.
+- `M5p-015`: a listing is one instant's reading, so a rerun can differ.
+- `M5p-016`: `scripts/m5p_universe.py` reads columns 0 and 7 only, pinned by a spy test.
+- `M5p-017`: the 92-day mean counts a missing day as zero, which can pick a different top 15 than the present-day mean.
+- `M5p-018`: a leveraged token is a base ending UP, DOWN, BULL or BEAR whose stem is itself a listed base.
+- `M5p-019`: the frozen universe is the 15 named pairs, the present-day-mean reading giving the same set.
+- `M5p-020`: BCHABCUSDT's archive ends 2019-11, so the effective universe is 14; MATICUSDT and EOSUSDT end inside the out-of-sample window.
+- `M5p-021`: rank 15 is a 0.19 percent margin, NEOUSDT over XLMUSDT.
+- `M5p-022`: prediction c of ledger section 1 missed by one pair, in the costly direction.
+- `M5p-023`: the volume-window archives are 227 zips, 71 series, no failure and no checksum mismatch.
+- `M5p-024`: the 1d research store holds 15 series and 1,195 zips, every one equal to its published checksum.
+- `M5p-025`: a bar for every day says the archive is complete, not that the venue traded every day.
+- `M5p-026`: all eight predictions of ledger section 1 are scored, seven held, none edited afterwards.
+- `M5p-027`: "a single bare gate is allowed" was read as one at a time, and three ran in sequence.
+- `M5p-028`: the charter records R-PA and D7 to D12 verbatim with three in-place annotations.
+- `M5p-029`: ten fixtures are worked by hand to exact decimals before any code exists.
+- `M5p-030`: the rules beyond D7 to D12 are the executing session's readings E1 to E11.
+- `M5p-031`: F5 and F6 use slippage and fee of 0.25 for visibility and say nothing about D9.
+- `M5p-032`: `lookback_return` ranks a pair only with both closes at exactly the lookback.
+- `M5p-033`: `select_top` breaks a tie by ascending symbol, independent of insertion order.
+- `M5p-034`: `trend_is_on` includes the decision day, counts equality as on, and needs all `weeks` closes.
+- `M5p-035`: ledger prediction F4a was wrong in its reason, a skip for cash, with the outcome held.
+- `M5p-036`: the simulator cannot be handed a close from the day it trades (`LookaheadError`).
+- `M5p-037`: a data-end sale ignores the minimum notional and applies only to a pair that ended before the last day.
+- `M5p-038`: INVEST mode reproduces the benchmark worked in F10.
+- `M5p-039`: the policy over seven fixtures reproduces every hand-worked figure.
+- `M5p-040`: the weekly-level fixture convention cannot tell a Sunday decision from a Saturday one.
+- `M5p-041`: the deposit schedule over the in-sample span is 48 deposits totalling 4098.36065551 USDT.
+- `M5p-042`: the survey predictions (12 mutations, 47 kills) are committed before any mutation ran.
+- `M5p-043`: the survey had not run at that commit.
+- `M5p-044`: R-PB ratifies E1 to E11 and requires two pins that the survey's abstentions pointed at.
+- `M5p-045`: the P174 survey scored 11 MATCH and 1 MORE, 56 kills against 47 predicted.
+- `M5p-046`: the decision-day offset was pinned by no simulation fixture, as declared.
+- `M5p-047`: rounding BDT to nearest was outside the survey's spec and survived by arithmetic.
+- `M5p-048`: F11 and F12 are worked by hand and committed before their tests.
+- `M5p-049`: the decision-day offset is now pinned through the simulator by F11.
+- `M5p-050`: BDT rounding toward zero is pinned on amounts where nearest and down differ.
+- `M5p-051`: the re-survey's predictions are committed after the tests and before any mutation.
+- `M5p-052`: the message of `91aa043` says 70 cases where the files hold 72, corrected here and not by amending.
+- `M5p-053`: the re-survey scored 2 MATCH over 2 mutations, 5 kills each way, all assertions.
+- `M5p-054`: the re-survey's baseline reads 72 passed, confirming the count.
+- `M5p-055`: P174 ends with every number a fixture and no candidate run on real data.
+- `M5p-056`: the pre-registration is committed verbatim and item 10 makes D1 to D12, R-PA and R-PB fixed.
+- `M5p-057`: the ledger total at `milestone/M5n` is 223 = 1 + 216 + 6, read from the tag's own history file.
+- `M5p-058`: at N = 227 and the variance of M5n's six, SR0 is 1.453 annualised, so FAIL was the likely outcome by construction.
+- `M5p-059`: `deflated_sharpe` needs as many ratios as trials, so R-PC3 takes SR0 from the private expected-maximum function.
+- `M5p-060`: `RULES.json` is a frozen input that did not exist, which kept the guard refusing every run.
+- `M5p-061`: the frozen set is eight paths where P175 named two.
+- `M5p-062`: the runner's predictions are committed before any runner code exists.
+- `M5p-063`: every prediction the first runner commit's tests cover held on the first run.
+- `M5p-064`: the first runner commit's gate figures, pytest 6,782 against 6,730 or more predicted.
+- `M5p-065`: `invested_weeks` refuses a sale of more than is held.
+- `M5p-066`: the data-path predictions held, each refusal case refused.
+- `M5p-067`: the flat-price world reproduces the hand-worked pattern on the first run.
+- `M5p-068`: the second runner commit's gate figures, pytest 6,885 against 6,730 or more predicted.
+- `M5p-069`: the runner is frozen at `da19739`, and any edit to a frozen file is now an amendment the guard refuses.
+- `M5p-070`: `check_guard` on the real repository refused for want of `RULES.json`, as intended.
+- `M5p-071`: the one-spec survey's predictions (54 kills over 24 mutations) are committed before it runs.
+- `M5p-072`: three boundaries are declared untested before the survey.
+- `M5p-073`: the survey scored 27 of 27 MATCH, 54 kills against 54, with the 3 declared survivors.
+- `M5p-074`: 4 of the 54 kills are crash-class by type and 50 are assertions.
+- `M5p-075`: the row-level window edges and the recorded seed are untested, and none can change a verdict from a correct archive.
+- `M5p-076`: P175 ends with the pre-registration committed, six files frozen and the guard refusing for want of `RULES.json`.
+- `M5p-077`: no key or value of `RULES.json` traces to the committed documents, so all 30 values were OPEN.
+- `M5p-078`: the simulation needs a rule for every symbol with bars, BCHABCUSDT included, which a current `exchangeInfo` cannot supply.
+- `M5p-079`: the three survivor tests' predictions are committed before the tests exist.
+- `M5p-080`: the three tests pass against the frozen runner and the gate reads 6,888 passed and 4 skipped.
+- `M5p-081`: the three declared survivors are closed, 3 of 3 MATCH in a detached worktree.
+- `M5p-082`: `RULES.json` is computed under R-PD from 672 in-window zips that all match the manifest.
+- `M5p-083`: `check_guard` reads the charter from `HEAD`, so a prompt that checks it before the digest line is committed cannot be satisfied.
+- `M5p-084`: three statements are now false and left unedited, the charter's `RULES.json` sentences and the runner's docstring.
+- `M5p-085`: "single" is only the same-path refusal at `scripts/m5p_evaluate.py:1037-1043`; there is no run marker and no M5p definition of a run. MEASURED.
+- `M5p-086`: the result schema holds no fills or holdings, so R-PD item 4's void test cannot be read from it. MEASURED, with the unreachability REASONED.
+- `M5p-087`: pre-registration item 9's context benchmark and item 7's in-sample drawdown are not produced and no series is kept. MEASURED.
+- `M5p-088`: wording, the briefing's "(R-PA: one at a time)" is R-PA (6) about running quality gates, and the statistical gates are conjunctive and unordered. MEASURED. Architect-owned (R-PF 8).
+- `M5p-089`: charter section 2 says a PASS leads to the forward test, while the pre-registration puts one out-of-sample read between, and the pre-registration governs. REASONED.
+- `M5p-090`: P8 predicted `would_select` null and the runner writes the string `"none"`, scored HIT under a reading fixed before the run. MEASURED.
+- `M5p-091`: the run's SR0 is 2.2431 annualised against the 1.453 of M5n's six alone, because V pools M5n's six with these four. MEASURED.
+
+### 6. Gaps carried forward, open
+
+- **`M5p-085`: no run marker.** A second invocation to a different `--out` would run and write a second result; the only protection was R-PF 2's rule for P179b. A future family's runner should define a run in its charter, as M5n's did.
+- **`M5p-086`: no fills in the result schema.** R-PD item 4's void test was met by citing code (section 20, section 3), not by reading the result.
+- **`M5p-083`: the guard reads `HEAD`.** A step that needs the guard to pass must come after the commit that records the digest line.
+- **`M5p-087` stays NOT PRODUCED** (section 4 above).
+
+### 7. What this closing changed, and did not
+
+It adds this section, a closing section to `docs/M5P_CHARTER_DRAFT.md` (section 13, which names the three stale statements of `M5p-084` and corrects each), the M5p row of the cumulative trial ledger in `docs/PHASE_HISTORY.md`, a section of `docs/NEXT_MILESTONE.md` and section 147 of `docs/RUN_LEDGER.md`. No digested file was edited: `check_guard` accepted the eight paths at `65a5860`, and the eight digest lines of the charter's section 12, diffed against `HEAD` before this commit, are identical to it, with no other line of the charter now shaped like one. **Not done, and not in this prompt's file list: `CLAUDE.md` and `README.md` carry no mention of M5p (zero occurrences of `M5p` in each)**, so their Current state paragraphs and gate figures say nothing of this milestone (`M5p-093`); whether and when to add them is the owner's.

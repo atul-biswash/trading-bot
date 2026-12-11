@@ -4447,3 +4447,35 @@ M5o is the platform and execution reliability hardening milestone, chartered fro
 - The captures: N7's result file, SHA-256 `c64b98bca78f9c1bd32c4bc80390e0914eab2fb0a34e28655eaf3a42928fb679`, its standard output `8db10f10c3a4da4d4ef4166ef24147d1d1b87bcacabd97ba1235cd9d65154d53` and its standard error `f9d587a3dd05fe5b187fd73392be9b8a066721eda25a05ce1d2e816c0a08f89e`; the frozen digests `docs/M5N_PREREGISTRATION.md` `e6187480b6af7da1349ab280a6bb74f7219d4a7cded4217574e6247d5f54d45e`, `sharpe_stats.py` `2b55991c0207fc2938e6f03b33e0b9cfec3754d486af7002d5adee4ee88dda82` and `n7_evaluate.py` `1f307de67f5aebd7af39a3d8fb5cd22a78d9fa671cfdf5353b894beacbadcfff`, unchanged across the run.
 
 **M5n's scope, its order, D1 to D4, R-DT to R-EG, amendment 4's ruling, N0, the single run's definition and the decision on its FAIL were the project owner's; everything else was ruled by the architect or by the reviewer under delegation.**
+
+## Phase 5 M5p -- a cross-sectional momentum family that fails only the deflation gate, and a research pause
+
+M5p asked one question before any money moved: does a long-only, weekly cross-sectional momentum rule on a frozen universe of Binance USDT spot pairs beat holding BTC and ETH on a fixed, pre-registered, cost-aware test. It is written in the tense it was decided. Its records are `docs/M5P_CHARTER_DRAFT.md` (section 13 closes it), `docs/M5P_PREREGISTRATION.md` and `docs/RUN_LEDGER_M5P.md` (section 21 is the closing record). Findings are `M5p-001` to `M5p-093`, and M5o's work ran beside it under its own namespace.
+
+### The cumulative trial ledger (closing record 3), by source
+
+Closing record 2, above, stands as written: rows 1 to 7 and the total of 223. This record adds one row, and the total is recomputed from it.
+
+| # | Source | What was evaluated | Configurations added | Reads of the reserved window | Recorded in |
+|---|---|---|---|---|---|
+| 8 | M5p's four at the in-sample run | `mom_k3_l2w`, `mom_k3_l4w`, `mom_k5_l2w`, `mom_k5_l4w` over the 14 effective pairs of the frozen universe, once at the base costs (fee 0.10 and slippage 0.10 percent per side), plus two sensitivities as figures | **4** | none | `docs/RUN_LEDGER_M5P.md` sections 19 to 21 |
+| | **Distinct configurations with an in-sample performance figure** | rows 1, 2, 6 and 8 | **227 = 223 + 4** | | |
+
+**Outcome FAIL**, at the in-sample stage, with no candidate selected: every candidate passes gates (a), (b) and (d) and fails (c), the deflated Sharpe ratio at N = 227, with deflated Sharpe ratios of 0.0589 to 0.1253 against 0.95 and an annualised benchmark Sharpe of 1.1820. The result file is `docs/research/m5p/RESULT_IN_SAMPLE.json`, SHA-256 `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5`, made at HEAD `4498ac5` and committed at `65a5860`. **The ledger carried into any future family is 227** (R-PG 5).
+
+### What M5p decided, and why
+
+- **One in-sample run, the reserved window unread.** D6 fixed `[2020-01-01, 2024-01-01)` in sample and one out-of-sample read of a selected candidate over `[2024-01-01, 2026-10-01)`. No candidate was selected, so that window stays unread by M5p (R-PG 3), and no out-of-sample runner was built. It remains subject to R-EF's limits and R-PA (4): earlier families read BTCUSDT and ETHUSDT in parts of it.
+- **The pre-registration and the runner were frozen by digest before any return was read.** Eight files are held by the charter's section 12 and the runner's guard, which reads the charter from `HEAD` and has no override (`M5p-069`, `M5p-083`). The venue's rules came from a uniform file under R-PD, not from historical filters.
+- **The deflation was written to the pre-registered N, not to the estimator's own signature.** `sharpe_stats.deflated_sharpe` needs as many Sharpe ratios as trials, so R-PC3 takes the expected maximum from the module's private function and pins the result equal wherever the counts agree (`M5p-059`).
+- **Predictions were committed first and scored afterwards**: the nine of the in-sample run in `docs/RUN_LEDGER_M5P.md` section 19 (9 of 9 HIT, section 20), and the survey predictions before each mutation run (27 of 27 MATCH, with three declared survivors closed afterwards).
+- **No gate, threshold, pool or candidate is revisited after the result** (R-PG 2). Any change to the deflation method applies only to a future family, by a charter written before that family's data is touched.
+- **Strategy research is paused (R-PH).** After this closing, H8a, H8b and H8c, then H7b on reliable power, and the owner decides again after the legal check on crypto in Bangladesh. No new research family is chartered before that decision, and the live-trading block stays armed.
+
+### What carries into M5o
+
+M5o's open work is H8a, H8b and H8c (prompts P181 to P183, scope in `docs/RUN_LEDGER.md` section 146 and `docs/M5O_CHARTER_DRAFT.md` section 25) and then H7b, which M5o's closing needs before it can close as PASS. R-PH records the owner's order in `docs/RUN_LEDGER.md` section 147. Carried gaps of M5p: `M5p-085` (no run marker), `M5p-086` (no fills in the result schema), `M5p-083` (the guard reads `HEAD`) and `M5p-087` (the context benchmark and the in-sample maximum drawdown not produced). `CLAUDE.md` and `README.md` carry no M5p paragraph (`M5p-093`).
+
+### The historical figures in this entry
+
+**Pinned to their commits, not a live count.** The last measured gate is P177's: 6,888 passed and 4 skipped, uncredentialed by environment (`M5p-080`); this closing changed no `.py` file and ran no gate. The runner's console and result are as `docs/RUN_LEDGER_M5P.md` section 20 records them: exit 0, 5.586 s, `result_sha256` `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5`. **M5p's scope, its design choices D1 to D12, the rulings R-PA, R-PB and R-PD to R-PH and the decision to pause research were the project owner's; the readings E1 to E11 were ratified by R-PB, and R-PC1 to R-PC12 were the executing session's, each the owner's to overrule; everything else was ruled by the architect or by the reviewer under delegation.**
