@@ -1,0 +1,62 @@
+{
+  "ADAUSDT": {
+    "min_notional": "10",
+    "step_size": "0.1"
+  },
+  "BCHABCUSDT": {
+    "min_notional": "10",
+    "step_size": "0.00001"
+  },
+  "BNBUSDT": {
+    "min_notional": "10",
+    "step_size": "0.001"
+  },
+  "BTCUSDT": {
+    "min_notional": "10",
+    "step_size": "0.00001"
+  },
+  "EOSUSDT": {
+    "min_notional": "10",
+    "step_size": "0.01"
+  },
+  "ETCUSDT": {
+    "min_notional": "10",
+    "step_size": "0.001"
+  },
+  "ETHUSDT": {
+    "min_notional": "10",
+    "step_size": "0.0001"
+  },
+  "LINKUSDT": {
+    "min_notional": "10",
+    "step_size": "0.01"
+  },
+  "LTCUSDT": {
+    "min_notional": "10",
+    "step_size": "0.001"
+  },
+  "MATICUSDT": {
+    "min_notional": "10",
+    "step_size": "0.1"
+  },
+  "NEOUSDT": {
+    "min_notional": "10",
+    "step_size": "0.001"
+  },
+  "ONTUSDT": {
+    "min_notional": "10",
+    "step_size": "0.1"
+  },
+  "TRXUSDT": {
+    "min_notional": "10",
+    "step_size": "1"
+  },
+  "VETUSDT": {
+    "min_notional": "10",
+    "step_size": "1"
+  },
+  "XRPUSDT": {
+    "min_notional": "10",
+    "step_size": "0.1"
+  }
+}

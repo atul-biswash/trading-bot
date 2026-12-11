@@ -546,3 +546,55 @@ An observation log, so this section only adds. Section 16's predictions were com
 **Scored against section 16:** each test passes against the frozen runner (HIT x3); each mutation fails exactly its own test and no other (HIT x3, 3 MATCH, 3 kills in all); every kill is an assertion and none is the crash class of m8 and m9 (HIT, the helper returns the code and does not raise); the baseline is 232 (HIT); the gate is 6,888 passed and 4 skipped, 315 files formatted, 154 mypy files (HIT). **No prediction missed.**
 
 **What this closes.** The paragraph of section 15 that begins *"What the survey leaves open, and it is the three declared survivors"* and its sentence *"Adding them is a tests-only change that does not touch a frozen file"* are **done**: s1, s2 and s3 are each killed by a test, and no declared survivor of the P175 survey remains. **What survives:** that paragraph's REASONED claim that none of the three could change a verdict from a correct archive, which these tests do not test. `docs/research/m5p/RULES.json` is untouched by this section, still `{}`, untracked and without a digest line (section 16).
+
+## 18. M5p P178: RULES.json by R-PD, with its digest line; no evaluation run (P178 C1)
+
+An observation log, so this section only adds; a citation names its file. HEAD before it is `03ea39d`. **Nothing here is an evaluation**: no candidate, benchmark or return was run or computed. The one computation is each symbol's highest daily close inside the in-sample window (R-PD item 5), and the only functions of the runner called afterwards are `load_rules` and `check_guard`.
+
+**R-PD, as the P178 prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PD (M5p; supplies RULES.json; amends R-OM item 2's numbering). 1. Source: the rules are a uniform rule ratified by the owner, not historical exchange filters, which are not available for the in-sample years and do not exist today for delisted or renamed pairs. 2. min_notional = "10" for all 15 symbols: an assumption, recorded as such, chosen as the stricter of today's 5 USDT and the 10 USDT minimum commonly cited for USDT markets in the in-sample years. 3. step_size for each symbol = 10^(-ceil(log10(M))), where M is the symbol's highest daily close in the pre-registered in-sample window, from the checksum-verified archive in data/m5p, written as a plain decimal string with no exponent. One step is then worth more than 0.1 and at most 1 USDT at M. 4. A symbol with no daily bar in the in-sample window gets step_size "0.00001" and min_notional "10", recorded as never exercised; if the run's result shows any order or holding for such a symbol, the run is void. 5. Computing M reads only daily closes inside the in-sample window and is disclosed in the ledger; it is not a performance read. 6. Numbering: P178 computes and commits RULES.json with its digest line and stops before any run; P179 commits predictions and runs the single in-sample evaluation; H8a, H8b and H8c become P180 to P182; then H7b.
+
+### 1. The window, and what was checked first
+
+**The window as stated.** The pre-registration at `7b72130`, item 1: *"In sample: [2020-01-01, 2024-01-01), first rebalance Monday 2020-01-06."* The charter, D6 (section 3): *"in sample [2020-01-01, 2024-01-01)"*. **The convention used:** a bar counts by the UTC date of its open time and is in the window when `2020-01-01 <= date < 2024-01-01`, the runner's own (`scripts/m5p_evaluate.py`, `IN_SAMPLE_BEGIN` and `IN_SAMPLE_END`; `load_bars` keeps a bar when `day < end_exclusive`).
+
+**Read-only checks, before anything was computed.** The seven charter digest lines all MATCH. `docs/research/m5p/MANIFEST_1d.jsonl` hashes to `005e4acaa384f5670e92e57338df2797e8b3f5fe24239a057b2d38d664be7603`, the charter's value. The manifest holds 1,195 entries, **672 of them in months 2020-01 to 2023-12** (14 symbols, 48 months each; BCHABCUSDT has none), and **all 672 zips are present and hash to their manifest entries**.
+
+### 2. The computation
+
+`F:\trading bot\scratch\m5p\p178_rules.py` (outside the repository, 6,991 bytes, SHA-256 `51fea36009982dd257209076c598f2bd49701fa5cb48fb3806448a8693ba4b3a`), run as `python -I -B`, writes nothing. It opens only the 672 in-window zips, re-checks each against the manifest, stops on a row outside the window (none was met), keeps for each symbol the highest close (`Decimal`) and the first date it was reached, and takes `ceil(log10(M))` by exact comparison with powers of ten and not by a logarithm. Its output, verbatim:
+
+| symbol | bars in window | M (highest daily close) | date of M | ties at M | ceil(log10(M)) | step_size | step_size x M |
+|---|---|---|---|---|---|---|---|
+| ADAUSDT | 1461 | 2.96600000 | 2021-09-03 | 1 | 1 | 0.1 | 0.296600000 |
+| BCHABCUSDT | 0 | - | - | - | - | 0.00001 | - (never exercised, R-PD 4) |
+| BNBUSDT | 1461 | 676.15000000 | 2021-05-03 | 1 | 3 | 0.001 | 0.67615000000 |
+| BTCUSDT | 1461 | 67525.83000000 | 2021-11-08 | 1 | 5 | 0.00001 | 0.6752583000000 |
+| EOSUSDT | 1461 | 14.51640000 | 2021-05-11 | 1 | 2 | 0.01 | 0.1451640000 |
+| ETCUSDT | 1461 | 133.86400000 | 2021-05-06 | 1 | 3 | 0.001 | 0.13386400000 |
+| ETHUSDT | 1461 | 4807.98000000 | 2021-11-08 | 1 | 4 | 0.0001 | 0.480798000000 |
+| LINKUSDT | 1461 | 52.26900000 | 2021-05-09 | 1 | 2 | 0.01 | 0.5226900000 |
+| LTCUSDT | 1461 | 387.80000000 | 2021-05-09 | 1 | 3 | 0.001 | 0.38780000000 |
+| MATICUSDT | 1461 | 2.87600000 | 2021-12-26 | 1 | 1 | 0.1 | 0.287600000 |
+| NEOUSDT | 1461 | 122.79400000 | 2021-05-06 | 1 | 3 | 0.001 | 0.12279400000 |
+| ONTUSDT | 1461 | 2.69340000 | 2021-05-09 | 1 | 1 | 0.1 | 0.269340000 |
+| TRXUSDT | 1461 | 0.16421000 | 2021-04-15 | 1 | 0 | 1 | 0.16421000 |
+| VETUSDT | 1461 | 0.25332100 | 2021-04-18 | 1 | 0 | 1 | 0.25332100 |
+| XRPUSDT | 1461 | 1.83468000 | 2021-04-14 | 1 | 1 | 0.1 | 0.183468000 |
+
+Every `step_size x M` lies in (0.1, 1]; every symbol but BCHABCUSDT has 1,461 bars, one for each day of the window; BCHABCUSDT has none, so R-PD item 4 applies to it and item 3 to the other fourteen. The script reported `PROBLEMS: none`. MEASURED.
+
+**Disclosure (R-PD item 5).** M was computed from in-sample daily closes only, **each a price and not a return**: the script keeps one maximum per symbol and computes no return, no equity and no Sharpe. The reserved window was not opened (no zip of 2024-01 or later was read, and the script would have stopped on a row outside the window), and the 2019 months before the window were not read. **This is not a performance read**, and it is an in-sample price fact: the highest close of each symbol happens to fall in 2021 (April to December).
+
+**The cross-check, BTCUSDT.** A second, independent read, in PowerShell with .NET's zip reader over the same 48 zips and a separate parse, gave 1,461 bars, none outside the window, and **M = 67525.83000000 on 2021-11-08**: equal to the script's in value and in date. MEASURED.
+
+### 3. RULES.json and the guard
+
+`docs/research/m5p/RULES.json` holds the 15 symbols, each `{"min_notional": "10", "step_size": "<the table's>"}`, **keys sorted at both levels (so `min_notional` precedes `step_size`)**, 2-space indent, ASCII, LF, a trailing newline: 1,061 bytes, SHA-256 **`c1ce440d70b66221ed5a0f49b4b6451c9f94437d54c5553f72544df6baa90a21`**. The script, called again with the file's path, reported that the file holds exactly the text it computes. `load_rules` (`scripts/m5p_evaluate.py:799-824`), called alone, **accepted it for all 15 symbols**. The charter gains one line, `M5P frozen digest docs/research/m5p/RULES.json c1ce440d…a90a21`, in the format of the seven before it, and nothing else in it changes.
+
+**`check_guard` and the order of the prompt.** Called with the digest line in the working charter and not yet committed, it raised `digest_line_missing` for `RULES.json`: **it reads the charter from `HEAD`** (`scripts/m5p_evaluate.py:182`, `git show HEAD:docs/M5P_CHARTER_DRAFT.md`), so a line that is only typed cannot satisfy it, by its own design. The prompt's step 3 (the guard must pass) therefore could not hold before step 4's commit; the guard was re-run after the commit, and its result is in the report of that commit and not in this section.
+
+**What this section makes false, and does not edit.** *"`RULES.json`, which does not exist yet"* (charter R-PC10), *"`docs/research/m5p/RULES.json` has no line and no file"* (the paragraph after charter section 12's digest lines) and the runner's docstring sentence that the file *"does not exist until the owner supplies it"* are no longer true, and sections 16 and 17 of this file say the draft is `{}` and untracked, which it no longer is. The charter may change only by the one line, and the runner is frozen. **What survives:** each as the record of its own date.
+
+**The in-sample run has not been made.** P179 commits the predictions and runs the single evaluation (R-PD item 6).

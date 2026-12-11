@@ -134,6 +134,7 @@ M5P frozen digest src/trading_bot/backtesting/m5p/ranking.py 1b74af0e8e64b0862ab
 M5P frozen digest src/trading_bot/backtesting/m5p/rebalance.py afa7640af139dd655db3b784f1392ca3dac5a0829f1b7b94ca6afdad8cea76ae
 M5P frozen digest src/trading_bot/backtesting/m5p/candidates.py f8ce479e0bd78babceb02d369530e1e341578a104bb13959a7df220706f4849d
 M5P frozen digest docs/research/m5p/MANIFEST_1d.jsonl 005e4acaa384f5670e92e57338df2797e8b3f5fe24239a057b2d38d664be7603
+M5P frozen digest docs/research/m5p/RULES.json c1ce440d70b66221ed5a0f49b4b6451c9f94437d54c5553f72544df6baa90a21
 
 Recorded at P175 C5: the runner at `da19739` (its blob hashes to the digest above), the estimator module (equal to M5n's frozen digest, unedited), the three M5p modules and the archive manifest. **`docs/research/m5p/RULES.json` has no line and no file**: R-PC10 makes it the owner's to supply, and until its digest line is recorded here the runner's guard refuses every run with `digest_line_missing` for that path. A line is the owner's to add, and adding it is the last step before the one in-sample run.
 
