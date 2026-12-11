@@ -598,3 +598,44 @@ Every `step_size x M` lies in (0.1, 1]; every symbol but BCHABCUSDT has 1,461 ba
 **What this section makes false, and does not edit.** *"`RULES.json`, which does not exist yet"* (charter R-PC10), *"`docs/research/m5p/RULES.json` has no line and no file"* (the paragraph after charter section 12's digest lines) and the runner's docstring sentence that the file *"does not exist until the owner supplies it"* are no longer true, and sections 16 and 17 of this file say the draft is `{}` and untracked, which it no longer is. The charter may change only by the one line, and the runner is frozen. **What survives:** each as the record of its own date.
 
 **The in-sample run has not been made.** P179 commits the predictions and runs the single evaluation (R-PD item 6).
+
+## 19. M5p P179b: the predictions for the single in-sample run, committed before it (R-PF)
+
+An observation log, so this section only adds; a citation names its file. HEAD before this commit is `8b48c44`. **Nothing here is an evaluation**: no candidate, benchmark or return has been run or computed. This section is committed and pushed first, and the one invocation below follows it.
+
+**R-PE, as the P179b prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PE. 1. Architect-owned error: P178 step 3 required check_guard to pass before the commit, but the guard reads the charter from HEAD (m5p_evaluate.py:182). 2. Claude Code's continuation past that HALT is accepted for this instance only (the commit was unpushed and reversible, and the guard passed after it). The standing rule is unchanged: when a HALT condition is met, stop and report, even when the way forward looks obvious and reversible. 3. M5p-083 and M5p-084 are accepted. The stale statements named in M5p-084 stay unedited; the ledger note in section 18 is the correction until the M5p closing rotation. 4. The key order in RULES.json (min_notional before step_size, sorted at both levels) is accepted.
+
+**R-PF, as the P179b prompt states it. Quoted exactly; nothing is reworded.**
+
+> R-PF (M5p; resolves P179a's OPEN items). 1. The result path is docs/research/m5p/RESULT_IN_SAMPLE.json, committed with the ledger section that reports it. 2. A run counts when its result file is written; a crash before that is not a run (M5n's PHASE_HISTORY rule, adopted). P179b makes exactly one invocation; any second invocation, to any path, is forbidden. 3. R-PD item 4's void test is met by code: Claude Code cites the lines that make a symbol with no bar unrankable and unbuyable, and that citation is the check. 4. Pre-registration item 9's context benchmark and item 7's in-sample maximum drawdown are recorded as NOT PRODUCED by the frozen runner (M5p-087); computing either later needs a ruling and is disclosed as post hoc. 5. An in-sample PASS authorises nothing by itself: the out-of-sample read needs its own runner, built and frozen in its own prompt with R-EF's and R-PA's disclosures restated, before the one read. Per M5p-089, the pre-registration governs over charter section 2. 6. INDETERMINATE is recorded as no selection: M5p FAIL at this stage, and [2024-01-01, 2026-10-01) stays unread. 7. This prompt authorises two pushes to origin main: one after the predictions commit and before the run, one after the result commit. 8. M5p-088 is architect-owned wording. M5p-085 to M5p-089 are accepted.
+
+### 1. Step 0, before this section was written
+
+`git status -sb` read `## main...origin/main [ahead 33]` with nothing modified or untracked. `git log --oneline -3` read `8b48c44`, `03ea39d`, `5e2b684`. The eight frozen files each hash to their line in the charter at `HEAD` (MATCH x 8), `check_guard` returned `GUARD ACCEPTED: 8 paths`, `docs/research/m5p/RESULT_IN_SAMPLE.json` does not exist, and no python process was running. MEASURED.
+
+### 2. The architect's predictions, verbatim
+
+> P1. invested_weeks is in [95, 150] for every candidate; gate (a) PASS for all 4.
+> P2. benchmark_sharpe_annual is in [0.9, 1.4].
+> P3. sharpe_annual of every candidate is in [0.8, 2.2].
+> P4. Gate (b) PASS for at least 3 of the 4 candidates.
+> P5. Gate (d) PASS for at least 2 of the 4 candidates.
+> P6. Gate (c) FAIL for all 4; every dsr is below 0.60.
+> P7. outcome = FAIL, and gate (c) is the only failed gate for at least 2 candidates.
+> P8. Neither sensitivity changes the outcome (would_select is null in both). Slippage 0.25 percent lowers every candidate's sharpe_annual; fee 0.075 percent raises every candidate's sharpe_annual.
+> P9. Exit code 0.
+> Reasoning, for the record: N = 227 with SR0 already about 1.45 annualised on M5n's six alone puts the DSR hurdle well above any plausible in-sample Sharpe for this family; the BTC 20-week filter keeps the book invested roughly half of the 208 weeks; the benchmark's 2020-2023 daily Sharpe sits near 1.
+
+**Readings the scorer will apply, fixed here and not after the run.** None of them changes a prediction; each says how a field is read. (1) The fields are the result file's: `invested_weeks`, `benchmark_sharpe_annual`, `sharpe_annual`, `gates` (`weeks` = (a), `bootstrap` = (b), `dsr` = (c), `benchmark` = (d)), `dsr`, `outcome`, and each sensitivity's `would_select`. (2) P8's *"would_select is null"* is read as the runner's value for a sensitivity that selects nothing; the prompt does not say what that value is, and the scorer reports the value observed. (3) P8's *"lowers"* and *"raises"* compare each candidate's `sharpe_annual` in the sensitivity's `judgement` with the base judgement's, strictly. (4) P7's *"gate (c) is the only failed gate"* for a candidate means its `gates` has `dsr` false and the other three true. (5) P9 is read from the process exit code, and an exit of 1 or 2 is a MISS. MEASURED as a reading rule, not an observation.
+
+### 3. The run, as it will be made
+
+Exactly one invocation, from the repository root, nothing else running:
+
+`.venv\Scripts\python.exe -B scripts\m5p_evaluate.py --out docs\research\m5p\RESULT_IN_SAMPLE.json`
+
+**The HEAD at which the run will be made is the commit that contains this section**, whose hash cannot be written inside it; the result section records it by hash. Its parent is `8b48c44`, and between the two only this file changes. **What makes the run single (R-PF 2):** a run counts when its result file is written, and a crash before that is not a run. The runner's own guard against a second is that it refuses an existing `--out` (`scripts/m5p_evaluate.py`, `result_exists`, exit 2); R-PF 2 forbids any second invocation to any path, which the runner does not.
+
+**If the run exits 2, or crashes before the result file exists,** it is not a run: the work halts and the full output is reported, with no retry.
