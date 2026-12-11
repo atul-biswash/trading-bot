@@ -639,3 +639,91 @@ Exactly one invocation, from the repository root, nothing else running:
 **The HEAD at which the run will be made is the commit that contains this section**, whose hash cannot be written inside it; the result section records it by hash. Its parent is `8b48c44`, and between the two only this file changes. **What makes the run single (R-PF 2):** a run counts when its result file is written, and a crash before that is not a run. The runner's own guard against a second is that it refuses an existing `--out` (`scripts/m5p_evaluate.py`, `result_exists`, exit 2); R-PF 2 forbids any second invocation to any path, which the runner does not.
 
 **If the run exits 2, or crashes before the result file exists,** it is not a run: the work halts and the full output is reported, with no retry.
+
+## 20. M5p P179b: the single in-sample evaluation, FAIL, scored against section 19 (R-PF)
+
+An observation log, so this section only adds; a citation names its file. **One invocation was made and it counted** (R-PF 2): the result file was written. The runner was not invoked again, and nothing outside this file and the result file changed.
+
+### 1. The run
+
+Made from the repository root with PowerShell, at HEAD `4498ac51a9a4af18b8bd9befe4b8fc6645536ba1` (section 19's commit, pushed first), with nothing else running:
+
+`.venv\Scripts\python.exe -B scripts\m5p_evaluate.py --out docs\research\m5p\RESULT_IN_SAMPLE.json`
+
+Start `2026-12-11T09:49:57.262Z`, end `2026-12-11T09:50:02.848Z`, so 5.586 s of wall time for the runner and its two sensitivity worlds. **Exit code 0.** Memory was not measured. The result file is 7,877 bytes; `Get-FileHash` SHA-256 `c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5` equals the printed `result_sha256`. MEASURED.
+
+**The console, verbatim** (the first two and last two lines are the invoking command's own, around the runner's):
+
+```
+START_UTC=2026-12-11T09:49:57.262Z
+HEAD=4498ac51a9a4af18b8bd9befe4b8fc6645536ba1
+M5p in-sample evaluation [2020-01-01, 2024-01-01)
+trials N=227 (ledger 223 + 4); SR0 daily 0.117408, annualised 2.2431
+benchmark annualised Sharpe 1.1820
+mom_k3_l2w k=3 lookback=2w weeks=121 sharpe=1.4895 boot_p5=0.6249 dsr=0.058916 FAILED (dsr)
+mom_k3_l4w k=3 lookback=4w weeks=121 sharpe=1.6125 boot_p5=0.6319 dsr=0.093401 FAILED (dsr)
+mom_k5_l2w k=5 lookback=2w weeks=121 sharpe=1.4961 boot_p5=0.5823 dsr=0.065780 FAILED (dsr)
+mom_k5_l4w k=5 lookback=4w weeks=121 sharpe=1.6770 boot_p5=0.7767 dsr=0.125303 FAILED (dsr)
+outcome=FAIL selected=None
+sensitivity slip_0.25: would_select=none flips=0
+sensitivity fee_0.075: would_select=none flips=0
+result_file=docs\research\m5p\RESULT_IN_SAMPLE.json
+result_sha256=c469d306dc04d6e5ee67929e66be190bafa3ae6c32f4fccbbc371f8b9cb502b5
+EXIT=0
+END_UTC=2026-12-11T09:50:02.848Z
+```
+
+### 2. The result, from the file
+
+Window `[2020-01-01, 2024-01-01)`; `trials` 227; `sr0_daily` 0.1174077748; `benchmark_sharpe_annual` 1.1819711766; `outcome` FAIL; `selected` None; `tied` empty. Every candidate has `days` 1461 and `boot_error` None. Gates are (a) `weeks`, (b) `bootstrap`, (c) `dsr`, (d) `benchmark`.
+
+| candidate | invested_weeks | sharpe_annual | boot_p5 | dsr | (a) | (b) | (c) | (d) | status |
+|---|---|---|---|---|---|---|---|---|---|
+| mom_k3_l2w | 121 | 1.4895149849 | 0.6248560568 | 0.058915965 | pass | pass | FAIL | pass | FAILED (dsr) |
+| mom_k3_l4w | 121 | 1.612512793 | 0.6319124823 | 0.0934010378 | pass | pass | FAIL | pass | FAILED (dsr) |
+| mom_k5_l2w | 121 | 1.4960541427 | 0.5822900494 | 0.0657798688 | pass | pass | FAIL | pass | FAILED (dsr) |
+| mom_k5_l4w | 121 | 1.6770117683 | 0.776725482 | 0.1253031824 | pass | pass | FAIL | pass | FAILED (dsr) |
+
+**Sensitivities** (never deciding; each judged by the same code with V recomputed from its own four). Both have `would_select` = the string `none`, `flips` empty and `outcome` FAIL.
+
+| sensitivity | fee | slippage | benchmark Sharpe | sr0_daily | candidate: Sharpe (base) change, dsr |
+|---|---|---|---|---|---|
+| slip_0.25 | 0.001 | 0.0025 | 1.1808281203 | 0.1139805859 | k3_l2w 1.4291815887 (-0.0603333962), 0.0604445395; k3_l4w 1.5637062398 (-0.0488065532), 0.0996348888; k5_l2w 1.4365632335 (-0.0594909092), 0.0673938911; k5_l4w 1.6345324221 (-0.0424793462), 0.1352635741 |
+| fee_0.075 | 0.00075 | 0.001 | 1.1821829347 | 0.1179807512 | k3_l2w 1.4992784871 (+0.0097635022), 0.0585910104; k3_l4w 1.6206613529 (+0.0081485599), 0.0923829579; k5_l2w 1.5060750309 (+0.0100208882), 0.0655305788; k5_l4w 1.6841097001 (+0.0070979318), 0.1236872475 |
+
+All eight sensitivity candidates read `FAILED (dsr)`. MEASURED.
+
+### 3. R-PD item 4's void test, by code (R-PF 3)
+
+The run is void if the result shows any order or holding for a symbol with no in-window bar (BCHABCUSDT). The result file records no fills (M5p-086), so the check is the code, quoted by path and line at HEAD `4498ac5`. A symbol with no bar is outside the book, so it is unrankable and unbuyable:
+
+- `src/trading_bot/backtesting/m5p/rebalance.py:294-295`: `if table:` / `self.by_day[symbol] = table`. A symbol whose series is empty is never entered in `by_day`, so it has no closes (`:296-299`) and no last day (`:300`).
+- `rebalance.py:456`: `tradable = frozenset(symbol for symbol, table in book.by_day.items() if day in table)`. A symbol with no bar on a day is not tradable that day, and BCHABCUSDT has no bar on any day of the window.
+- `candidates.py:102-103`: `if symbol not in today.tradable: continue`. A symbol that is not tradable is skipped before its momentum is computed, so it cannot be ranked.
+- `ranking.py:40-43`: `lookback_return` returns `None` when the latest or base close is absent (D11), and `candidates.py:105-106` adds a symbol to the ranking only when its momentum is not `None`. A second, independent route to unrankable.
+- `rebalance.py:415-416` and `:425-426`: a symbol that is chosen without a bar that day raises `SimulationError("... was chosen on {day} and has no bar that day")`, so a buy of such a symbol cannot be made quietly: it would stop the run, and the run did not stop (exit 0).
+- `rebalance.py:399`: the open prices read for a rebalance come only from `tradable`.
+
+The rest of the window's symbols each have 1,461 bars (section 18). **The check is met: BCHABCUSDT cannot be ranked, bought or held, and the run is not void on this ground.** The citation is the check, as R-PF 3 rules; no run output shows an order or holding either way. REASONED from the code, with the exit-0 completion as MEASURED corroboration.
+
+### 4. The scorecard
+
+Each prediction of section 19, scored against section 2 above and the readings fixed in section 19 before the run.
+
+| id | prediction | observed | score |
+|---|---|---|---|
+| P1 | invested_weeks in [95, 150] for every candidate; gate (a) PASS for all 4 | 121, 121, 121, 121; (a) true for all 4 | HIT |
+| P2 | benchmark_sharpe_annual in [0.9, 1.4] | 1.1819711766 | HIT |
+| P3 | sharpe_annual of every candidate in [0.8, 2.2] | 1.4895, 1.6125, 1.4961, 1.6770 | HIT |
+| P4 | gate (b) PASS for at least 3 of the 4 | 4 of 4 | HIT |
+| P5 | gate (d) PASS for at least 2 of the 4 | 4 of 4 | HIT |
+| P6 | gate (c) FAIL for all 4; every dsr below 0.60 | (c) false for all 4; dsr 0.0589, 0.0934, 0.0658, 0.1253 | HIT |
+| P7 | outcome = FAIL, and gate (c) the only failed gate for at least 2 candidates | outcome FAIL; (c) the only failed gate for all 4 | HIT |
+| P8 | neither sensitivity changes the outcome (would_select null in both); slippage 0.25 percent lowers every candidate's sharpe_annual; fee 0.075 percent raises every candidate's sharpe_annual | outcome FAIL in both, `would_select` the string `none` in both (the value the runner writes for no selection; not JSON null); slippage lowered all 4 (deltas -0.0425 to -0.0603); fee raised all 4 (deltas +0.0071 to +0.0100) | HIT, under reading (2) of section 19 |
+| P9 | exit code 0 | 0 | HIT |
+
+**9 of 9 HIT.** No prediction missed.
+
+### 5. What this section does not do
+
+It gives no reading of why the figures are what they are. Under R-PF 6, an in-sample outcome of FAIL means M5p records FAIL at this stage and `[2024-01-01, 2026-10-01)` **stays unread by M5p**: no out-of-sample runner exists, none was built, and nothing for that window was opened by this run (the guard's `check_span` and the loader's month check refuse it before any file is opened). Per R-PF 4, pre-registration item 9's context benchmark and item 7's in-sample maximum drawdown are **NOT PRODUCED** by the frozen runner (M5p-087); computing either later needs a ruling and would be disclosed as post hoc.

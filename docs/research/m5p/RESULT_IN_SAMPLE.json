@@ -1,0 +1,326 @@
+{
+ "frozen": {
+  "docs/M5P_PREREGISTRATION.md": "2243332c8d15f64f62a1e5e5d63dcddfe2ff48d23c8b1430b8a94bf3e6c48403",
+  "docs/research/m5p/MANIFEST_1d.jsonl": "005e4acaa384f5670e92e57338df2797e8b3f5fe24239a057b2d38d664be7603",
+  "docs/research/m5p/RULES.json": "c1ce440d70b66221ed5a0f49b4b6451c9f94437d54c5553f72544df6baa90a21",
+  "scripts/m5p_evaluate.py": "c86e0098a7f091f0c525aaeb238affb95345448d379df64d8f116bdde8bf27a4",
+  "src/trading_bot/backtesting/m5p/candidates.py": "f8ce479e0bd78babceb02d369530e1e341578a104bb13959a7df220706f4849d",
+  "src/trading_bot/backtesting/m5p/ranking.py": "1b74af0e8e64b0862ab7907659b6f7b978178e8876a9cb2ac7bf752619ad548a",
+  "src/trading_bot/backtesting/m5p/rebalance.py": "afa7640af139dd655db3b784f1392ca3dac5a0829f1b7b94ca6afdad8cea76ae",
+  "src/trading_bot/backtesting/sharpe_stats.py": "2b55991c0207fc2938e6f03b33e0b9cfec3754d486af7002d5adee4ee88dda82"
+ },
+ "judgement": {
+  "benchmark_sharpe_annual": 1.1819711766,
+  "candidates": [
+   {
+    "boot_error": null,
+    "boot_p5": 0.6248560568,
+    "days": 1461,
+    "dsr": 0.058915965,
+    "gates": {
+     "benchmark": true,
+     "bootstrap": true,
+     "dsr": false,
+     "weeks": true
+    },
+    "invested_weeks": 121,
+    "k": 3,
+    "kurtosis": 13.5615271436,
+    "lookback_weeks": 2,
+    "name": "mom_k3_l2w",
+    "sharpe_annual": 1.4895149849,
+    "sharpe_daily": 0.0779647776,
+    "skew": 1.159966535,
+    "status": "FAILED (dsr)"
+   },
+   {
+    "boot_error": null,
+    "boot_p5": 0.6319124823,
+    "days": 1461,
+    "dsr": 0.0934010378,
+    "gates": {
+     "benchmark": true,
+     "bootstrap": true,
+     "dsr": false,
+     "weeks": true
+    },
+    "invested_weeks": 121,
+    "k": 3,
+    "kurtosis": 13.7521841905,
+    "lookback_weeks": 4,
+    "name": "mom_k3_l4w",
+    "sharpe_annual": 1.612512793,
+    "sharpe_daily": 0.0844027771,
+    "skew": 1.3041174546,
+    "status": "FAILED (dsr)"
+   },
+   {
+    "boot_error": null,
+    "boot_p5": 0.5822900494,
+    "days": 1461,
+    "dsr": 0.0657798688,
+    "gates": {
+     "benchmark": true,
+     "bootstrap": true,
+     "dsr": false,
+     "weeks": true
+    },
+    "invested_weeks": 121,
+    "k": 5,
+    "kurtosis": 10.2286174373,
+    "lookback_weeks": 2,
+    "name": "mom_k5_l2w",
+    "sharpe_annual": 1.4960541427,
+    "sharpe_daily": 0.0783070528,
+    "skew": 0.4157282578,
+    "status": "FAILED (dsr)"
+   },
+   {
+    "boot_error": null,
+    "boot_p5": 0.776725482,
+    "days": 1461,
+    "dsr": 0.1253031824,
+    "gates": {
+     "benchmark": true,
+     "bootstrap": true,
+     "dsr": false,
+     "weeks": true
+    },
+    "invested_weeks": 121,
+    "k": 5,
+    "kurtosis": 9.9052100853,
+    "lookback_weeks": 4,
+    "name": "mom_k5_l4w",
+    "sharpe_annual": 1.6770117683,
+    "sharpe_daily": 0.0877788078,
+    "skew": 0.5253151776,
+    "status": "FAILED (dsr)"
+   }
+  ],
+  "outcome": "FAIL",
+  "selected": null,
+  "sr0_daily": 0.1174077748,
+  "tied": [],
+  "trials": 227
+ },
+ "parameters": {
+  "bootstrap_p": 0.05,
+  "dsr_min": 0.95,
+  "fee": "0.001",
+  "ledger_trials": 223,
+  "m5p_trials": 4,
+  "min_invested_weeks": 52,
+  "resamples": 10000,
+  "seed": 20261121,
+  "slippage": "0.001"
+ },
+ "schema": 1,
+ "sensitivities": [
+  {
+   "fee": "0.001",
+   "flips": [],
+   "judgement": {
+    "benchmark_sharpe_annual": 1.1808281203,
+    "candidates": [
+     {
+      "boot_error": null,
+      "boot_p5": 0.5586745563,
+      "days": 1461,
+      "dsr": 0.0604445395,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 3,
+      "kurtosis": 13.5622787602,
+      "lookback_weeks": 2,
+      "name": "mom_k3_l2w",
+      "sharpe_annual": 1.4291815887,
+      "sharpe_daily": 0.0748067833,
+      "skew": 1.1532541925,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.5795568541,
+      "days": 1461,
+      "dsr": 0.0996348888,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 3,
+      "kurtosis": 13.7586644604,
+      "lookback_weeks": 4,
+      "name": "mom_k3_l4w",
+      "sharpe_annual": 1.5637062398,
+      "sharpe_daily": 0.0818481254,
+      "skew": 1.3012041798,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.5181336792,
+      "days": 1461,
+      "dsr": 0.0673938911,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 5,
+      "kurtosis": 10.2286791941,
+      "lookback_weeks": 2,
+      "name": "mom_k5_l2w",
+      "sharpe_annual": 1.4365632335,
+      "sharpe_daily": 0.0751931563,
+      "skew": 0.4110937848,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.7303751779,
+      "days": 1461,
+      "dsr": 0.1352635741,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 5,
+      "kurtosis": 9.9039790165,
+      "lookback_weeks": 4,
+      "name": "mom_k5_l4w",
+      "sharpe_annual": 1.6345324221,
+      "sharpe_daily": 0.0855553372,
+      "skew": 0.5216254224,
+      "status": "FAILED (dsr)"
+     }
+    ],
+    "outcome": "FAIL",
+    "selected": null,
+    "sr0_daily": 0.1139805859,
+    "tied": [],
+    "trials": 227
+   },
+   "name": "slip_0.25",
+   "slippage": "0.0025",
+   "would_select": "none"
+  },
+  {
+   "fee": "0.00075",
+   "flips": [],
+   "judgement": {
+    "benchmark_sharpe_annual": 1.1821829347,
+    "candidates": [
+     {
+      "boot_error": null,
+      "boot_p5": 0.6353088775,
+      "days": 1461,
+      "dsr": 0.0585910104,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 3,
+      "kurtosis": 13.5625308235,
+      "lookback_weeks": 2,
+      "name": "mom_k3_l2w",
+      "sharpe_annual": 1.4992784871,
+      "sharpe_daily": 0.0784758227,
+      "skew": 1.1604282175,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.6403947251,
+      "days": 1461,
+      "dsr": 0.0923829579,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 3,
+      "kurtosis": 13.7507543007,
+      "lookback_weeks": 4,
+      "name": "mom_k3_l4w",
+      "sharpe_annual": 1.6206613529,
+      "sharpe_daily": 0.0848292923,
+      "skew": 1.304559724,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.592069437,
+      "days": 1461,
+      "dsr": 0.0655305788,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 5,
+      "kurtosis": 10.228960447,
+      "lookback_weeks": 2,
+      "name": "mom_k5_l2w",
+      "sharpe_annual": 1.5060750309,
+      "sharpe_daily": 0.07883157,
+      "skew": 0.4167329395,
+      "status": "FAILED (dsr)"
+     },
+     {
+      "boot_error": null,
+      "boot_p5": 0.7843304252,
+      "days": 1461,
+      "dsr": 0.1236872475,
+      "gates": {
+       "benchmark": true,
+       "bootstrap": true,
+       "dsr": false,
+       "weeks": true
+      },
+      "invested_weeks": 121,
+      "k": 5,
+      "kurtosis": 9.9049949384,
+      "lookback_weeks": 4,
+      "name": "mom_k5_l4w",
+      "sharpe_annual": 1.6841097001,
+      "sharpe_daily": 0.0881503305,
+      "skew": 0.5259044529,
+      "status": "FAILED (dsr)"
+     }
+    ],
+    "outcome": "FAIL",
+    "selected": null,
+    "sr0_daily": 0.1179807512,
+    "tied": [],
+    "trials": 227
+   },
+   "name": "fee_0.075",
+   "slippage": "0.001",
+   "would_select": "none"
+  }
+ ],
+ "window": [
+  "2020-01-01",
+  "2024-01-01"
+ ]
+}
